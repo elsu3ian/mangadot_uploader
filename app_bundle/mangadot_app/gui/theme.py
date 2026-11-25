@@ -688,6 +688,7 @@ QListWidget, QListView {{
 }}
 QListWidget::item, QListView::item {{
     padding: 8px 10px;
+    border: 1px solid transparent;   /* same box as the selected row's border: no text reflow */
     border-radius: {RADIUS_MD}px;
     margin: 2px;
 }}
