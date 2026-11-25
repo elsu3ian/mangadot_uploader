@@ -5,12 +5,21 @@ QSS stylesheet. Every screen imports from here instead of hardcoding
 ad-hoc setStyleSheet() calls, so the whole app reads as one consistent
 product instead of a pile of default Qt widgets.
 
+The look is "dark glass": translucent panels with a bright top hairline over
+the gradient backdrop (widgets.Backdrop, two soft light spots), glossy cyan
+primary buttons with a glow. Qt has no real blur-behind, so "glass" is tint +
+hairline; popups, menus and cell editors stay opaque on purpose.
+
 Usage:
     from . import theme
     app.setStyleSheet(theme.stylesheet())
     app.setFont(theme.base_font())
 """
+from pathlib import Path
+
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 
 # ==============================================================================
@@ -86,6 +95,26 @@ SPACE_SM = 8
 SPACE_MD = 16
 SPACE_LG = 24
 SPACE_XL = 32
+
+
+# Glass: translucent layers over the gradient backdrop (widgets.Backdrop paints it).
+# Qt has no real blur-behind, so "glass" here is tint + a hairline border with a
+# brighter top edge, the same trick the uploader's glossy buttons use.
+GLASS_BG         = "rgba(255, 255, 255, 10)"
+GLASS_BG_HOVER   = "rgba(255, 255, 255, 20)"
+GLASS_BG_PRESSED = "rgba(255, 255, 255, 6)"
+GLASS_BORDER     = "rgba(255, 255, 255, 20)"
+GLASS_HILITE     = "rgba(255, 255, 255, 38)"
+GLASS_PANEL      = "rgba(24, 30, 38, 165)"
+TABLE_BG         = "rgba(16, 20, 26, 175)"
+INPUT_BG         = "rgba(8, 11, 15, 150)"
+INPUT_BG_FOCUS   = "rgba(8, 11, 15, 210)"
+
+# Backdrop gradient + the two soft light spots behind the glass
+BACKDROP_TOP     = "#0d1117"
+BACKDROP_BOTTOM  = "#0a0d11"
+GLOW_CYAN        = (92, 225, 230, 46)
+GLOW_VIOLET      = (167, 139, 250, 30)
 
 
 def dark_input_style() -> str:
@@ -241,22 +270,34 @@ def dark_palette() -> QPalette:
 
 
 def stylesheet() -> str:
+    """The app-wide QSS: dark glass panels over the gradient backdrop (see widgets.Backdrop).
+
+    Nothing paints an opaque background by default: pages, stacks and scroll areas are
+    transparent so the backdrop shows through, and every surface that must be solid
+    (dialogs, menus, popups, tooltips) gets its own background below."""
     C = Color
+    A = ASSETS.as_posix()
     return f"""
 /* ============================== Base ============================== */
 QWidget {{
-    background-color: {C.BG_APP};
     color: {C.TEXT_PRIMARY};
     selection-background-color: {C.ACCENT_SOFT};
     selection-color: {C.TEXT_PRIMARY};
 }}
-
-QMainWindow, QDialog {{
+QMainWindow {{
     background-color: {C.BG_APP};
 }}
-
+QDialog, QMessageBox {{
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #151b23, stop:1 {C.BG_APP});
+}}
+QStackedWidget, QScrollArea, QTabWidget > QStackedWidget {{
+    background: transparent;
+}}
+QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{
+    background: transparent;
+}}
 QToolTip {{
-    background-color: {C.ACCENT_SOFT};
+    background-color: {C.BG_RAISED};
     color: {C.TEXT_PRIMARY};
     border: 1px solid {C.ACCENT_SOFT_BORDER};
     border-radius: {RADIUS_SM}px;
@@ -269,85 +310,108 @@ QLabel {{
     color: {C.TEXT_PRIMARY};
 }}
 QLabel[role="heading"] {{
-    font-size: 20px;
+    font-size: 22px;
     font-weight: 700;
-    color: {C.TEXT_PRIMARY};
+    color: {C.TEXT_BRIGHT};
 }}
 QLabel[role="subheading"] {{
     font-size: 13px;
     color: {C.TEXT_SECONDARY};
 }}
 QLabel[role="section"] {{
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 11px;
+    font-weight: 700;
     color: {C.TEXT_SECONDARY};
-    letter-spacing: 0.5px;
+    letter-spacing: 1px;
 }}
 QLabel[role="muted"] {{
     color: {C.TEXT_MUTED};
 }}
 QLabel[role="hint"] {{
     color: {C.TEXT_MUTED};
-    font-style: italic;
-    font-size: 11px;
+    font-size: 12px;
 }}
 QLabel[role="success"] {{ color: {C.SUCCESS}; }}
 QLabel[role="warning"] {{ color: {C.WARNING}; }}
 QLabel[role="danger"]  {{ color: {C.DANGER}; }}
 QLabel[role="accent"]  {{ color: {C.ACCENT}; font-weight: 600; }}
+QLabel[role="brand"] {{
+    font-size: 15px;
+    font-weight: 700;
+    color: {C.TEXT_BRIGHT};
+}}
+QLabel[role="chip"] {{
+    background-color: {GLASS_BG};
+    border: 1px solid {GLASS_BORDER};
+    border-radius: 10px;
+    padding: 2px 9px;
+    color: {C.TEXT_SECONDARY};
+    font-size: 11px;
+}}
 
 /* =========================== Buttons =========================== */
 QPushButton {{
-    background-color: {C.BG_RAISED};
+    background-color: {GLASS_BG};
     color: {C.TEXT_PRIMARY};
-    border: 1px solid {C.BORDER};
+    border: 1px solid {GLASS_BORDER};
+    border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_MD}px;
-    padding: 8px 18px;
+    padding: 7px 16px;
     font-weight: 600;
+    min-height: 20px;
 }}
 QPushButton:hover {{
-    background-color: {C.BG_HOVER};
+    background-color: {GLASS_BG_HOVER};
     border-color: {C.ACCENT_SOFT_BORDER};
 }}
 QPushButton:pressed {{
-    background-color: {C.BG_PRESSED};
+    background-color: {GLASS_BG_PRESSED};
 }}
 QPushButton:disabled {{
     color: {C.TEXT_DISABLED};
-    background-color: {C.BG_SURFACE};
-    border-color: {C.BORDER_SOFT};
+    background-color: rgba(255, 255, 255, 5);
+    border-color: rgba(255, 255, 255, 10);
 }}
 QPushButton:focus {{
-    border: 1px solid {C.ACCENT};
+    border: 1px solid {C.ACCENT_SOFT_BORDER};
 }}
 
 QPushButton[variant="primary"] {{
-    background-color: {C.ACCENT};
-    color: {C.TEXT_ON_ACCENT};
-    border: 1px solid {C.ACCENT};
+    color: #eafffb;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(103, 232, 249, 70), stop:1 rgba(103, 232, 249, 30));
+    border: 1px solid rgba(103, 232, 249, 120);
+    border-top: 1px solid rgba(190, 248, 255, 160);
 }}
 QPushButton[variant="primary"]:hover {{
-    background-color: {C.ACCENT_HOVER};
-    border-color: {C.ACCENT_HOVER};
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(103, 232, 249, 95), stop:1 rgba(103, 232, 249, 50));
+    border: 1px solid rgba(103, 232, 249, 180);
+    border-top: 1px solid rgba(210, 252, 255, 200);
 }}
 QPushButton[variant="primary"]:pressed {{
-    background-color: {C.ACCENT_PRESSED};
-    border-color: {C.ACCENT_PRESSED};
+    background-color: rgba(103, 232, 249, 85);
 }}
 QPushButton[variant="primary"]:disabled {{
-    background-color: {C.BG_SURFACE};
-    color: {C.TEXT_DISABLED};
-    border-color: {C.BORDER_SOFT};
+    color: rgba(234, 255, 251, 80);
+    background-color: rgba(103, 232, 249, 12);
+    border: 1px solid rgba(103, 232, 249, 36);
 }}
 
 QPushButton[variant="danger"] {{
-    background-color: transparent;
-    color: {C.DANGER};
-    border: 1px solid #5a2c2c;
+    color: #ffd6d6;
+    background-color: rgba(248, 113, 113, 22);
+    border: 1px solid rgba(248, 113, 113, 90);
+    border-top: 1px solid rgba(255, 190, 190, 110);
 }}
 QPushButton[variant="danger"]:hover {{
-    background-color: {C.DANGER_SOFT};
-    border-color: {C.DANGER};
+    background-color: rgba(248, 113, 113, 45);
+    border-color: rgba(248, 113, 113, 160);
+}}
+QPushButton[variant="danger"]:disabled {{
+    color: rgba(255, 214, 214, 70);
+    background-color: rgba(248, 113, 113, 8);
+    border: 1px solid rgba(248, 113, 113, 30);
 }}
 
 QPushButton[variant="flat"] {{
@@ -358,16 +422,17 @@ QPushButton[variant="flat"] {{
 }}
 QPushButton[variant="flat"]:hover {{
     color: {C.TEXT_PRIMARY};
-    background-color: {C.BG_HOVER};
+    background-color: {GLASS_BG_HOVER};
 }}
 
 /* ====================== Line edits / spin boxes ====================== */
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
-    background-color: {C.BG_INPUT};
+    background-color: {INPUT_BG};
     color: {C.TEXT_PRIMARY};
-    border: 1px solid {C.BORDER};
-    border-radius: {RADIUS_SM}px;
-    padding: 7px 10px;
+    border: 1px solid {GLASS_BORDER};
+    border-radius: {RADIUS_MD}px;
+    padding: 7px 11px;
+    min-height: 20px;
     selection-background-color: {C.ACCENT_SOFT};
 }}
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
@@ -375,18 +440,33 @@ QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border: 1px solid {C.ACCENT};
+    background-color: {INPUT_BG_FOCUS};
 }}
 QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{
     color: {C.TEXT_DISABLED};
-    background-color: {C.BG_SURFACE};
+    background-color: rgba(255, 255, 255, 4);
 }}
 QLineEdit[echoMode="2"] {{
     lineedit-password-character: 9679;
 }}
+QLineEdit[role="search"] {{
+    padding-left: 12px;
+    font-size: 14px;
+    border-radius: 12px;
+}}
 
+QComboBox {{
+    combobox-popup: 0;                 /* a scrolling list (max ~10 rows), not a screen-tall menu */
+}}
 QComboBox::drop-down {{
     border: none;
-    width: 26px;
+    width: 28px;
+}}
+QComboBox::down-arrow {{
+    image: url({A}/chevron_down.svg);
+    width: 10px;
+    height: 6px;
+    margin-right: 10px;
 }}
 QComboBox QAbstractItemView {{
     background-color: {C.BG_RAISED};
@@ -401,25 +481,39 @@ QComboBox QAbstractItemView {{
 
 QSpinBox::up-button, QSpinBox::down-button,
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
-    width: 18px;
+    width: 16px;
     background: transparent;
     border: none;
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url({A}/chevron_up.svg);
+    width: 9px;
+    height: 6px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url({A}/chevron_down.svg);
+    width: 9px;
+    height: 6px;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
+    background-color: rgba(255, 255, 255, 14);
+    border-radius: 4px;
 }}
 
 /* =============================== Checkboxes / radios =============================== */
 QCheckBox, QRadioButton {{
-    spacing: 8px;
+    spacing: 9px;
     color: {C.TEXT_PRIMARY};
     background: transparent;
 }}
 QCheckBox::indicator, QRadioButton::indicator {{
-    width: 17px;
-    height: 17px;
+    width: 18px;
+    height: 18px;
     border: 1px solid {C.BORDER};
-    background-color: {C.BG_INPUT};
+    background-color: {INPUT_BG};
 }}
 QCheckBox::indicator {{
-    border-radius: 4px;
+    border-radius: 5px;
 }}
 QRadioButton::indicator {{
     border-radius: 9px;
@@ -428,106 +522,186 @@ QCheckBox::indicator:hover, QRadioButton::indicator:hover {{
     border-color: {C.ACCENT};
 }}
 QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
-    background-color: {C.ACCENT};
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {C.ACCENT_HOVER}, stop:1 {C.ACCENT_PRESSED});
     border-color: {C.ACCENT};
+}}
+QCheckBox::indicator:checked {{
+    image: url({A}/check.svg);
+}}
+QTableView::indicator, QListView::indicator {{
+    width: 18px;
+    height: 18px;
+    border: 1px solid {C.BORDER};
+    border-radius: 5px;
+    background-color: {INPUT_BG};
+}}
+QTableView::indicator:hover, QListView::indicator:hover {{
+    border-color: {C.ACCENT};
+}}
+QTableView::indicator:checked, QListView::indicator:checked {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {C.ACCENT_HOVER}, stop:1 {C.ACCENT_PRESSED});
+    border-color: {C.ACCENT};
+    image: url({A}/check.svg);
 }}
 QCheckBox:disabled, QRadioButton:disabled {{
     color: {C.TEXT_DISABLED};
 }}
 
-/* =============================== Group boxes =============================== */
-QGroupBox {{
-    background-color: {C.BG_SURFACE};
-    border: 1px solid {C.BORDER};
+/* =============================== Glass cards / group boxes =============================== */
+QFrame[card="true"], QFrame[glass="true"] {{
+    background-color: {GLASS_PANEL};
+    border: 1px solid {GLASS_BORDER};
+    border-top: 1px solid {GLASS_HILITE};
+    border-radius: {RADIUS_LG}px;
+}}
+QFrame[glass="info"] {{
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(92, 225, 230, 38), stop:1 rgba(92, 225, 230, 10));
+    border: 1px solid rgba(92, 225, 230, 70);
     border-radius: {RADIUS_MD}px;
-    margin-top: 14px;
-    padding: 16px 14px 14px 14px;
-    font-weight: 600;
+}}
+QGroupBox {{
+    background-color: {GLASS_PANEL};
+    border: 1px solid {GLASS_BORDER};
+    border-top: 1px solid {GLASS_HILITE};
+    border-radius: {RADIUS_LG}px;
+    margin-top: 0px;
+    padding: 32px 14px 10px 14px;
+    font-size: 11px;
+    font-weight: 700;
 }}
 QGroupBox::title {{
-    subcontrol-origin: margin;
+    subcontrol-origin: padding;
     subcontrol-position: top left;
-    left: 12px;
-    top: 2px;
-    padding: 0 6px;
-    color: {C.TEXT_SECONDARY};
-    background-color: {C.BG_APP};
+    left: 16px;
+    top: 11px;
+    color: {C.ACCENT};
+    background: transparent;
+    letter-spacing: 1px;
+}}
+QGroupBox QLabel, QGroupBox QCheckBox {{
+    font-size: 13px;
+    font-weight: normal;
+}}
+QGroupBox QLabel[role="hint"] {{
+    font-size: 12px;
 }}
 
-/* =============================== Frames / cards =============================== */
-QFrame[card="true"] {{
-    background-color: {C.BG_SURFACE};
-    border: none; 
-    border-radius: {RADIUS_LG}px;
+/* =============================== Sidebar =============================== */
+QFrame#sidebar {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(26, 32, 41, 215), stop:1 rgba(16, 20, 26, 215));
+    border: none;
+    border-right: 1px solid {GLASS_BORDER};
+}}
+QListWidget#nav {{
+    background: transparent;
+    border: none;
+    outline: none;
+    padding: 0px;
+}}
+
+/* =============================== Tabs (segmented) =============================== */
+QTabWidget::pane {{
+    border: none;
+    background: transparent;
+    top: 4px;
+}}
+QTabWidget::tab-bar {{
+    left: 0px;
+}}
+QTabBar {{
+    background: transparent;
+}}
+QTabBar::tab {{
+    background-color: {GLASS_BG};
+    color: {C.TEXT_SECONDARY};
+    border: 1px solid {GLASS_BORDER};
+    padding: 7px 20px;
+    margin-right: 6px;
+    border-radius: 10px;
+    font-weight: 600;
+}}
+QTabBar::tab:hover {{
+    color: {C.TEXT_PRIMARY};
+    border-color: {C.ACCENT_SOFT_BORDER};
+}}
+QTabBar::tab:selected {{
+    color: #eafffb;
+    background-color: rgba(103, 232, 249, 40);
+    border: 1px solid rgba(103, 232, 249, 120);
 }}
 
 /* =============================== Tables =============================== */
 QTableWidget, QTableView {{
-    background-color: {C.BG_SURFACE};
-    alternate-background-color: {C.ROW_ALT};
-    border: 1px solid {C.BORDER};
-    border-radius: {RADIUS_MD}px;
-    gridline-color: {C.BORDER_SOFT};
+    background-color: {TABLE_BG};
+    alternate-background-color: rgba(255, 255, 255, 6);
+    border: 1px solid {GLASS_BORDER};
+    border-top: 1px solid {GLASS_HILITE};
+    border-radius: {RADIUS_LG}px;
+    gridline-color: transparent;
     color: {C.TEXT_PRIMARY};
     outline: none;
-    selection-background-color: {C.ROW_SELECTED};
-    selection-color: {C.TEXT_PRIMARY};
+    selection-background-color: transparent;
+    selection-color: {C.TEXT_BRIGHT};
+    padding: 4px;
 }}
 QTableWidget::item, QTableView::item {{
-    padding: 7px 8px;
+    padding: 8px 10px;
     border: none;
 }}
 QTableWidget::item:selected, QTableView::item:selected {{
-    background-color: {C.ROW_SELECTED};
-    color: {C.TEXT_PRIMARY};
+    background-color: rgba(92, 225, 230, 34);
+    color: {C.TEXT_BRIGHT};
 }}
 QTableWidget::item:hover {{
-    background-color: {C.ROW_HOVER};
+    background-color: rgba(255, 255, 255, 12);
+}}
+QHeaderView {{
+    background: transparent;
 }}
 QHeaderView::section {{
-    background-color: {C.BG_RAISED};
-    color: {C.TEXT_SECONDARY};
-    padding: 9px 8px;
+    background-color: transparent;
+    color: {C.TEXT_MUTED};
+    padding: 10px 10px 8px 10px;
     border: none;
-    border-bottom: 1px solid {C.BORDER};
-    border-right: 1px solid {C.BORDER_SOFT};
-    font-weight: 600;
+    border-bottom: 1px solid {GLASS_BORDER};
+    font-weight: 700;
     font-size: 11px;
-    letter-spacing: 0.3px;
-}}
-QHeaderView::section:first {{
-    border-top-left-radius: {RADIUS_MD}px;
-}}
-QHeaderView::section:last {{
-    border-right: none;
+    letter-spacing: 0.6px;
 }}
 QTableCornerButton::section {{
-    background-color: {C.BG_RAISED};
+    background: transparent;
     border: none;
-    border-bottom: 1px solid {C.BORDER};
 }}
+QTableWidget QTableCornerButton::section {{ background: transparent; }}
 
 /* =============================== Lists =============================== */
 QListWidget, QListView {{
-    background-color: {C.BG_APP}; 
-    border: none; 
-    border-radius: {RADIUS_MD}px;
+    background-color: {TABLE_BG};
+    border: 1px solid {GLASS_BORDER};
+    border-top: 1px solid {GLASS_HILITE};
+    border-radius: {RADIUS_LG}px;
     color: {C.TEXT_PRIMARY};
     outline: none;
-    padding: 4px;
+    padding: 6px;
 }}
 QListWidget::item, QListView::item {{
     padding: 8px 10px;
-    border-radius: {RADIUS_SM}px;
-    margin: 1px 2px;
+    border-radius: {RADIUS_MD}px;
+    margin: 2px;
 }}
 QListWidget::item:hover, QListView::item:hover {{
-    background-color: {C.ROW_HOVER};
+    background-color: rgba(255, 255, 255, 12);
 }}
 QListWidget::item:selected, QListView::item:selected {{
-    background-color: {C.ACCENT_SOFT};
-    color: {C.TEXT_PRIMARY};
-    border: 1px solid {C.ACCENT_SOFT_BORDER};
+    background-color: rgba(92, 225, 230, 34);
+    color: {C.TEXT_BRIGHT};
+    border: 1px solid rgba(92, 225, 230, 110);
+}}
+QListWidget#coverGrid::item {{
+    padding: 8px 6px 6px 6px;
+    margin: 4px;
 }}
 
 QListWidget#TransparentList {{
@@ -555,13 +729,13 @@ QListWidget#TransparentList::item:selected {{
 /* =============================== Scrollbars =============================== */
 QScrollBar:vertical {{
     background: transparent;
-    width: 12px;
-    margin: 0px 2px 0px 0px;
+    width: 10px;
+    margin: 4px 2px 4px 0px;
 }}
 QScrollBar::handle:vertical {{
-    background: {C.BORDER};
-    min-height: 24px;
-    border-radius: 5px;
+    background: rgba(255, 255, 255, 30);
+    min-height: 28px;
+    border-radius: 4px;
 }}
 QScrollBar::handle:vertical:hover {{
     background: {C.ACCENT_SOFT_BORDER};
@@ -575,16 +749,15 @@ QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical {{
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: none;
 }}
-
 QScrollBar:horizontal {{
     background: transparent;
-    height: 12px;
-    margin: 0px 0px 2px 0px;
+    height: 10px;
+    margin: 0px 4px 2px 4px;
 }}
 QScrollBar::handle:horizontal {{
-    background: {C.BORDER};
-    min-width: 24px;
-    border-radius: 5px;
+    background: rgba(255, 255, 255, 30);
+    min-width: 28px;
+    border-radius: 4px;
 }}
 QScrollBar::handle:horizontal:hover {{
     background: {C.ACCENT_SOFT_BORDER};
@@ -601,24 +774,38 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
 
 /* =============================== Progress bars =============================== */
 QProgressBar {{
-    background-color: {C.BG_INPUT};
-    border: 1px solid {C.BORDER};
-    border-radius: {RADIUS_SM}px;
+    background-color: rgba(255, 255, 255, 10);
+    border: none;
+    border-radius: 4px;
     text-align: center;
     color: {C.TEXT_SECONDARY};
     font-size: 10px;
     font-weight: 600;
-    min-height: 18px;
+    max-height: 8px;
 }}
 QProgressBar::chunk {{
-    background-color: {C.ACCENT};
-    border-radius: {RADIUS_SM - 1}px;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {C.ACCENT_PRESSED}, stop:1 {C.ACCENT_HOVER});
+    border-radius: 4px;
 }}
 QProgressBar[state="success"]::chunk {{ background-color: {C.SUCCESS}; }}
 QProgressBar[state="danger"]::chunk  {{ background-color: {C.DANGER}; }}
 QProgressBar[state="warning"]::chunk {{ background-color: {C.WARNING}; }}
 
-/* =============================== Menus =============================== */
+/* =============================== Menus / menu bar / status bar =============================== */
+QMenuBar {{
+    background-color: transparent;
+    color: {C.TEXT_SECONDARY};
+    padding: 2px 6px;
+}}
+QMenuBar::item {{
+    background: transparent;
+    padding: 5px 10px;
+    border-radius: {RADIUS_SM}px;
+}}
+QMenuBar::item:selected {{
+    background-color: {GLASS_BG_HOVER};
+    color: {C.TEXT_PRIMARY};
+}}
 QMenu {{
     background-color: {C.BG_RAISED};
     border: 1px solid {C.BORDER};
@@ -639,23 +826,28 @@ QMenu::separator {{
     background: {C.BORDER};
     margin: 6px 8px;
 }}
-
-/* =============================== Message boxes / dialogs =============================== */
-QMessageBox {{
-    background-color: {C.BG_BASE};
+QStatusBar {{
+    background: transparent;
+    color: {C.TEXT_SECONDARY};
+    border-top: 1px solid {GLASS_BORDER};
 }}
+QStatusBar::item {{
+    border: none;
+}}
+
 QDialogButtonBox QPushButton {{
     min-width: 84px;
 }}
 
-/* =============================== Stacked widget / pages =============================== */
-QStackedWidget {{
-    background-color: {C.BG_APP};
-}}
-
 /* =============================== Splitters =============================== */
 QSplitter::handle {{
-    background-color: {C.BORDER};
+    background-color: transparent;
+}}
+QSplitter::handle:vertical {{
+    height: 10px;
+}}
+QSplitter::handle:horizontal {{
+    width: 10px;
 }}
 
 /* =============================== Form layout labels =============================== */
