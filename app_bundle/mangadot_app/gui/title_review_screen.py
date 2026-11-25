@@ -729,13 +729,13 @@ class TitleReviewScreen(QWidget):
         stats_row.addStretch(1)
 
         if not self.preview_only:
-            self.global_remove_btn = action_button("Remove phrase · all", "secondary", "edit",
+            self.global_remove_btn = action_button("Remove phrase", "secondary", "edit",
                                                    "Remove a word or phrase from every title")
             self.global_remove_btn.clicked.connect(self._on_global_remove)
-            self.ranged_remove_btn = action_button("Remove phrase · selected", "secondary", "edit",
+            self.ranged_remove_btn = action_button("Remove from selected", "secondary", "edit",
                                                    "Remove a word or phrase from the selected rows' titles")
             self.ranged_remove_btn.clicked.connect(self._on_ranged_remove)
-            self.redo_group_btn = action_button("Redo titles · selected", "secondary", "refresh",
+            self.redo_group_btn = action_button("Redo selected", "secondary", "refresh",
                                                 "Guess the selected rows' titles again")
             self.redo_group_btn.clicked.connect(self._on_redo_selected)
             for btn in (self.global_remove_btn, self.ranged_remove_btn, self.redo_group_btn):
@@ -904,6 +904,25 @@ class TitleReviewScreen(QWidget):
 
         self.table.setColumnWidth(COL_NUMBER, 90)
         self.table.setColumnWidth(COL_SIZE, 100)
+
+    _TITLE_MIN_WIDTH = 220
+
+    def _keep_title_visible(self):
+        """In a narrow window the stretching Title column was squeezed to
+        nothing by a wide Filename column. Narrow Filename (down to 160 px)
+        until Title has at least _TITLE_MIN_WIDTH again."""
+        table = getattr(self, "table", None)
+        if table is None:
+            return
+        others = sum(table.columnWidth(c) for c in range(table.columnCount()) if c != COL_TITLE)
+        title_room = table.viewport().width() - others
+        if title_room < self._TITLE_MIN_WIDTH:
+            fname = table.columnWidth(COL_FILENAME)
+            table.setColumnWidth(COL_FILENAME, max(160, fname - (self._TITLE_MIN_WIDTH - title_room)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._keep_title_visible()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Delete and not self.preview_only:
