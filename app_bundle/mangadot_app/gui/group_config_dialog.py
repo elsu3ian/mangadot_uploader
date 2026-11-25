@@ -12,7 +12,9 @@ from PySide6.QtWidgets import (
 from .. import parser as parser_mod
 from .. import net
 from . import thread_is_running, workers
-from .widgets import Card, heading, section_label, hint_label, make_primary, make_flat_link, GlassBox, GroupPillWidget
+from .widgets import (Card, heading, section_label, hint_label, make_primary, make_flat_link, GlassBox,
+                      GroupPillWidget, action_button, back_button, continue_button, choice_tile,
+                      ResponsiveRow, FooterBar, glyph_icon, icon_family, TitledCard)
 from . import theme
 from .theme import Color
 
@@ -103,130 +105,66 @@ class GroupConfigScreen(QWidget):
         self._detect_groups()
 
     def _build_ui(self):
-        # Wrapped in a scroll area so this screen's content (which can
-        # genuinely be tall - detected list + override box + search
-        # results, all at once) never gets clipped by the taskbar or the
-        # window's fixed height, regardless of how many groups/results
-        # are showing. NOT setAlignment(Qt.AlignHCenter) - see
-        # picker_screen.py's own scroll area for why that flag causes a
-        # vertical content-jump glitch when combined with
-        # setWidgetResizable(True).
+        # Scrolling page + a footer that stays put. NOT
+        # setAlignment(Qt.AlignHCenter) on the scroll area - see
+        # picker_screen.py for why that flag makes content jump.
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setStyleSheet("background: transparent;")
-        root_layout.addWidget(scroll)
+        root_layout.addWidget(scroll, 1)
 
         content = QWidget()
         scroll.setWidget(content)
 
         outer = QVBoxLayout(content)
-        outer.setContentsMargins(28, 20, 28, 24)
-        # Base spacing kept tight (was 16px uniformly, which left a
-        # visibly oversized gap under the heading - see screenshot) -
-        # the heading->mode_card gap now relies on just this base value,
-        # while the two gaps that benefit from more separation
-        # (mode_card->page_stack, page_stack->bottom_row) get their own
-        # explicit addSpacing() below instead of inheriting a value
-        # that was really only right for one of the three gaps.
-        outer.setSpacing(8)
+        outer.setContentsMargins(14, 10, 14, 12)
+        outer.setSpacing(12)
 
         outer.addWidget(heading("Credit this upload", "Attribute the chapters to a scan group, or upload under your own name."))
 
-        mode_card = Card()
-        # This card holds exactly one row of radio buttons - Card's
-        # default 24/20/24/20 margins are sized for cards with real
-        # content (like the two group-detection panels below), and on a
-        # single-row card that padding reads as a visible empty band
-        # above and below the row rather than intentional breathing room.
-        # Overriding just this instance's margins (not touching Card
-        # itself, which would affect every other card in the app).
-        mode_card.layout().setContentsMargins(24, 10, 24, 10)
+        # ---- who gets the credit: two choice tiles ----
         mode_row = QHBoxLayout()
-        mode_row.setSpacing(16)
-        self.group_radio = QRadioButton("Upload as a group")
-        self.individual_radio = QRadioButton("Upload as an individual scanlator")
+        mode_row.setSpacing(12)
+        self.group_radio = choice_tile("Upload as a group", "people", "Credit a scan group from MangaDot's directory")
+        self.individual_radio = choice_tile("Upload as an individual scanlator", "person",
+                                            "Credit a name you type in yourself")
         self.group_radio.setChecked(True)
         mode_group = QButtonGroup(self)
         mode_group.addButton(self.group_radio)
         mode_group.addButton(self.individual_radio)
         self.group_radio.toggled.connect(self._on_mode_changed)
-        mode_row.addWidget(self.group_radio)
-        mode_row.addWidget(self.individual_radio)
-        mode_row.addStretch(1)
-        mode_card.addLayout(mode_row)
-        outer.addWidget(mode_card)
-        outer.addSpacing(8)
+        mode_row.addWidget(self.group_radio, 1)
+        mode_row.addWidget(self.individual_radio, 1)
+        outer.addLayout(mode_row)
 
         self.page_stack = QStackedWidget()
         outer.addWidget(self.page_stack, 1)
 
-        group_page = Card()
-        # Trimmed top/bottom margins (Card's default is 20px each) -
-        # this card already has to fit two full columns of detection/
-        # search UI within the page_stack's share of a fixed-height
-        # window, and the full default padding was part of what pushed
-        # the Back/Continue row below the window's bottom edge.
-        group_page.layout().setContentsMargins(24, 10, 24, 10)
+        # ---- group page: what was detected (left) / find the group (right) ----
+        group_page = ResponsiveRow(breakpoint=760, spacing=12)
 
-        # --- Two-column layout: detected-groups/override (left) next to
-        # search-and-resolve (right), 50/50 split. Previously everything
-        # stacked in one column, which is what forced the taskbar-
-        # crowding/clipping this screen was seeing - splitting the two
-        # concerns side by side roughly halves the vertical space either
-        # column needs.
-        columns_row = QHBoxLayout()
-        columns_row.setSpacing(20)
+        left_container = TitledCard("Detected in filenames", "detectedCard")
+        right_container = TitledCard("Find the group", "findGroupCard")
+        left_col = left_container.layout()
+        left_col.setSpacing(10)
+        right_col = right_container.layout()
+        right_col.setSpacing(10)
 
-        # Both columns wrapped in GlassBox - the same reusable glowing
-        # cyan-bordered/tinted panel already used elsewhere on this exact
-        # screen (search_button_box, continue_box below) - previously
-        # this whole two-column area was built from a hand-rolled inline
-        # stylesheet on force_single_group_box only, with the rest of
-        # each column sitting on bare, unstyled QWidget containers. Using
-        # GlassBox for BOTH columns, with identical margins/spacing, is
-        # what actually makes them read as a matched, symmetrical pair
-        # instead of two differently-styled halves.
-        left_container = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 10)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        right_container = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 10)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-
-        left_col = QVBoxLayout(left_container)
-        left_col.setContentsMargins(16, 16, 16, 16)
-        left_col.setSpacing(12)
-        right_col = QVBoxLayout(right_container)
-        right_col.setContentsMargins(16, 16, 16, 16)
-        right_col.setSpacing(12)
-
-        self.detection_label = hint_label("Scanning filenames for group tags\u2026")
+        self.detection_label = hint_label("Scanning filenames for group tags…")
         self.detection_label.setWordWrap(True)
         left_col.addWidget(self.detection_label)
 
-        # Own visually distinct box (not just addWidget'd into the same
-        # flat stack as detection_label/detected_list) so it reads as a
-        # deliberate control the user should notice and decide on, rather
-        # than blending into the detection output above it. Hidden until
-        # _detect_groups() actually finds name(s) - offers an explicit
-        # way OUT of per-file detection/resolution, for cases where the
-        # detected tag(s) aren't real group credits, or the user just
-        # wants one group applied to every file regardless. Checking it
-        # disables the detected-names list below and makes the manual
-        # search box the sole source of truth at Continue time.
+        # Shown once detection finds name(s): an explicit way out of per-file
+        # resolution (apply one group to every file instead).
         self.force_single_group_box = QFrame()
-        self.force_single_group_box.setStyleSheet(
-            f"QFrame {{ background-color: {Color.ACCENT_SOFT}; "
-            f"border: 1px solid {Color.ACCENT_SOFT_BORDER}; border-radius: 8px; }}"
-        )
+        self.force_single_group_box.setProperty("glass", "info")
         force_single_group_layout = QVBoxLayout(self.force_single_group_box)
-        force_single_group_layout.setContentsMargins(14, 10, 14, 10)
+        force_single_group_layout.setContentsMargins(12, 9, 12, 9)
         self.force_single_group_checkbox = QCheckBox(
             "Apply one group to all files (ignore detected tags)"
         )
@@ -237,16 +175,11 @@ class GroupConfigScreen(QWidget):
         left_col.addWidget(self.force_single_group_box)
 
         self.detected_list = QListWidget()
-        # Kept modest rather than tall - this list sits inside a
-        # fixed-height window alongside the mode row, search column, and
-        # Back/Continue row, and a tall minimum here was what pushed
-        # those buttons below the window's bottom edge. It still shows
-        # several rows at once and scrolls internally beyond that.
-        self.detected_list.setMinimumHeight(120)
+        self.detected_list.setMinimumHeight(150)
         self.detected_list.setStyleSheet(
             f"QListWidget {{ background-color: {theme.INPUT_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 9px; }}"
-            f"QListWidget::item {{ padding: 3px 6px; }}"
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
+            f"QListWidget::item {{ padding: 7px 8px; }}"
             f"QListWidget::item:hover {{ background-color: {Color.ACCENT_SOFT}; }}"
         )
         self.detected_list.itemClicked.connect(self._on_detected_name_clicked)
@@ -257,22 +190,20 @@ class GroupConfigScreen(QWidget):
         folder_actions_layout = QHBoxLayout(self.folder_actions)
         folder_actions_layout.setContentsMargins(0, 2, 0, 0)
         folder_actions_layout.setSpacing(6)
-        self.folder_scanlator_btn = QPushButton("Credit as scanlator")
-        self.folder_scanlator_btn.setToolTip("Upload this folder's files credited to a scanlator name instead of a group")
+        self.folder_scanlator_btn = action_button("Credit as scanlator", "secondary", "person",
+                                                  "Upload this folder's files credited to a scanlator name instead of a group")
         self.folder_scanlator_btn.clicked.connect(self._on_folder_as_scanlator)
-        self.folder_skip_btn = QPushButton("Skip folder")
-        self.folder_skip_btn.setToolTip("Leave this folder's files out of the upload")
+        self.folder_skip_btn = action_button("Skip folder", "secondary", "close",
+                                             "Leave this folder's files out of the upload")
         self.folder_skip_btn.clicked.connect(self._on_folder_skip)
-        self.folder_reset_btn = QPushButton("Reset")
-        self.folder_reset_btn.setToolTip("Undo the scanlator/skip choice for this folder")
+        self.folder_reset_btn = action_button("Reset", "flat", "refresh",
+                                              "Undo the scanlator/skip choice for this folder")
         self.folder_reset_btn.clicked.connect(self._on_folder_reset)
         for b in (self.folder_scanlator_btn, self.folder_skip_btn, self.folder_reset_btn):
-            b.setCursor(Qt.PointingHandCursor)
             folder_actions_layout.addWidget(b)
         folder_actions_layout.addStretch(1)
         self.folder_actions.setVisible(False)
         left_col.addWidget(self.folder_actions)
-        left_col.addStretch(0)
 
         self.search_target_label = QLabel("")
         self.search_target_label.setWordWrap(True)
@@ -292,42 +223,35 @@ class GroupConfigScreen(QWidget):
         self.pills_scroll.setWidgetResizable(True)
         self.pills_scroll.setFrameShape(QFrame.NoFrame)
         self.pills_scroll.setStyleSheet(
-            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 8px;"
+            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
+            f"border-radius: {theme.RADIUS_MD}px;"
         )
         self.pills_scroll.setFixedHeight(46)
         self.pills_scroll.setWidget(self.pills_container)
         right_col.addWidget(self.pills_scroll)
 
-        right_col.addWidget(section_label("Search MangaDot's group directory"))
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search group by name, or enter numeric ID directly")
+        self.search_input.setPlaceholderText("Group name, or its numeric ID")
+        self.search_input.setMinimumHeight(38)
+        self.search_input.setClearButtonEnabled(True)
+        if icon_family():
+            self.search_input.addAction(glyph_icon("search", Color.TEXT_MUTED, 16), QLineEdit.LeadingPosition)
         self.search_input.returnPressed.connect(self._on_manual_search)
-        self.search_input.setStyleSheet(
-            f"QLineEdit {{ background-color: {theme.INPUT_BG}; "
-            f"border: 1px solid {Color.ACCENT_SOFT_BORDER}; border-radius: 6px; padding: 6px 8px; }}"
-            f"QLineEdit:focus {{ border: 1px solid {Color.ACCENT}; }}"
-        )
-        self.search_button = make_flat_link(QPushButton("Search"), color=Color.ACCENT, hover_color=Color.ACCENT_HOVER, bold=True)
+        self.search_button = action_button("Search", "primary", "search")
         self.search_button.clicked.connect(self._on_manual_search)
-        search_button_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        search_button_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        search_button_box_layout = QHBoxLayout(search_button_box)
-        search_button_box_layout.setContentsMargins(16, 4, 16, 4)
-        search_button_box_layout.addWidget(self.search_button)
         search_row.addWidget(self.search_input, 1)
-        search_row.addWidget(search_button_box)
+        search_row.addWidget(self.search_button)
         right_col.addLayout(search_row)
 
         self.search_results_list = QListWidget()
+        self.search_results_list.setMinimumHeight(150)
+        self.search_results_list.setToolTip("Double-click a group to assign it")
         self.search_results_list.itemDoubleClicked.connect(self._on_search_result_picked)
         self.search_results_list.setStyleSheet(
             f"QListWidget {{ background-color: {theme.INPUT_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 9px; }}"
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
         )
         right_col.addWidget(self.search_results_list, 1)
 
@@ -337,53 +261,44 @@ class GroupConfigScreen(QWidget):
         self.selected_group_label.setProperty("role", "muted")
         selected_row.addWidget(self.selected_group_label, 1)
 
-        self.clear_selected_btn = QPushButton("Clear")
-        self.clear_selected_btn.setCursor(Qt.PointingHandCursor)
-        self.clear_selected_btn.setStyleSheet(
-            f"color: {Color.TEXT_MUTED}; background: transparent; border: none; font-size: 11px; padding: 2px 6px;"
-        )
+        self.clear_selected_btn = action_button("Clear", "flat", "close", "Remove the assigned fallback group(s)")
+        self.clear_selected_btn.setMinimumHeight(30)
         self.clear_selected_btn.setVisible(False)
         self.clear_selected_btn.clicked.connect(self._on_clear_fallback_groups)
         selected_row.addWidget(self.clear_selected_btn)
         right_col.addLayout(selected_row)
 
-        # Equal stretch factor (1, 1) on identically-styled GlassBox
-        # containers is what makes the two columns align perfectly side
-        # by side and stay the same width as each other regardless of
-        # window size.
-        columns_row.addWidget(left_container, 1)
-        columns_row.addWidget(right_container, 1)
-
-        group_page.addLayout(columns_row)
-
+        group_page.addWidget(left_container, 1)
+        group_page.addWidget(right_container, 1)
         self.page_stack.addWidget(group_page)
 
-        individual_page = Card()
-        individual_page.addWidget(section_label("Scanlator credit"))
+        # ---- individual page ----
+        individual_page = TitledCard("Scanlator credit", "scanlatorCard")
         individual_page.addWidget(hint_label("Shown publicly as the uploader credit on every chapter."))
         self.scanlator_input = QLineEdit()
         self.scanlator_input.setPlaceholderText("Your scanlator / uploader name")
+        self.scanlator_input.setMinimumHeight(38)
         individual_page.addWidget(self.scanlator_input)
         individual_page.layout().addStretch(1)
-        self.page_stack.addWidget(individual_page)
+        individual_wrap = QWidget()
+        iw = QVBoxLayout(individual_wrap)
+        iw.setContentsMargins(0, 0, 0, 0)
+        iw.addWidget(individual_page)
+        iw.addStretch(1)
+        self.page_stack.addWidget(individual_wrap)
 
-        outer.addSpacing(8)
-        bottom_row = QHBoxLayout()
-        self.back_button = QPushButton("Back")
+        # ---- footer ----
+        footer = FooterBar("Next: check chapter numbers and titles.")
+        self.back_button = back_button()
         self.back_button.clicked.connect(self.back_requested.emit)
-        bottom_row.addWidget(self.back_button)
-        bottom_row.addStretch(1)
-        continue_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        continue_box_layout = QHBoxLayout(continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-        self.continue_button = make_flat_link(QPushButton("Continue"), bold=True)
+        footer.add_left(self.back_button)
+        self.continue_button = continue_button()
         self.continue_button.clicked.connect(self._on_continue)
-        continue_box_layout.addWidget(self.continue_button)
-        bottom_row.addWidget(continue_box)
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.continue_button)
+        footer_wrap = QHBoxLayout()
+        footer_wrap.setContentsMargins(14, 0, 14, 10)
+        footer_wrap.addWidget(footer)
+        root_layout.addLayout(footer_wrap)
 
     def _mark_group_selected(self, name):
         self.selected_group_label.setText(f"\u2705 Selected group: {name}")
