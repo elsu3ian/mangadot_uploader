@@ -265,7 +265,7 @@ class MainWindow(QMainWindow):
     def _fit_to_screen(self):
         """Open at a comfortable size, but never larger than the screen's free
         area (taskbar excluded) - small laptop screens included."""
-        screen = QApplication.primaryScreen()   # (self.screen() can abort Qt before the window exists)
+        screen = QApplication.primaryScreen()
         if screen is None:
             self.resize(1240, 760)
             return
