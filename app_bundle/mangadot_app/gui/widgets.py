@@ -16,9 +16,11 @@ from PySide6.QtGui import (QColor, QPainter, QPixmap, QIcon, QMovie, QPainterPat
                            QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QSvgWidget
+from PySide6.QtCore import QEvent, QRect
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
-    QGraphicsDropShadowEffect, QSizePolicy, QToolButton
+    QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout
 )
 
 from . import theme, thread_is_running, workers
@@ -103,23 +105,175 @@ def apply_glass_cyan_button(button):
     return button
 
 
-def heading(text, subtitle=None, parent=None):
-    """A page-level heading, optionally with a muted subtitle line below it."""
-    wrap = QWidget(parent)
-    layout = QVBoxLayout(wrap)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(4)
+# ==============================================================================
+# Icons from the Windows icon font (Segoe Fluent Icons on Windows 11, Segoe MDL2
+# Assets on Windows 10 - same code points). No image files; on a computer
+# without the font the icons are simply left out.
+# ==============================================================================
+GLYPHS = {
+    "search": "\uE721", "library": "\uE8F1", "people": "\uE716", "person": "\uE77B",
+    "list": "\uE8FD", "upload": "\uE898", "download": "\uE896", "check": "\uE73E",
+    "settings": "\uE713", "history": "\uE81C", "speed": "\uEC4A", "select_all": "\uE8B3",
+    "folder": "\uE838", "back": "\uE72B", "forward": "\uE72A", "open": "\uE8A7",
+    "edit": "\uE70F", "refresh": "\uE72C", "add": "\uE710", "flask": "\uE9A1",
+    "info": "\uE946", "warning": "\uE7BA", "close": "\uE711", "link": "\uE71B",
+    "globe": "\uE774", "sync": "\uE895",
+}
+_ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
+_icon_family = None
+_glyph_icon_cache = {}
 
+
+def icon_family():
+    """The icon font's family name, or '' when this computer has none."""
+    global _icon_family
+    if _icon_family is None:
+        fams = set(QFontDatabase.families())
+        _icon_family = next((f for f in _ICON_FAMILIES if f in fams), "")
+    return _icon_family
+
+
+def glyph_font(pixel_size):
+    f = QFont(icon_family())
+    f.setPixelSize(pixel_size)
+    return f
+
+
+def glyph_icon(name, color=Color.TEXT_SECONDARY, size=16):
+    """A crisp QIcon drawn from the icon font (an empty QIcon without the font)."""
+    key = (name, color, size)
+    if key in _glyph_icon_cache:
+        return _glyph_icon_cache[key]
+    ic = QIcon()
+    ch = GLYPHS.get(name)
+    if ch and icon_family():
+        scale = 2
+        pm = QPixmap(size * scale, size * scale)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.setFont(glyph_font(int(size * scale * 0.86)))
+        painter.setPen(QColor(color))
+        painter.drawText(QRect(0, 0, size * scale, size * scale), Qt.AlignCenter, ch)
+        painter.end()
+        pm.setDevicePixelRatio(scale)
+        ic = QIcon(pm)
+    _glyph_icon_cache[key] = ic
+    return ic
+
+
+def _glyph_css(color, pixel_size):
+    # the font goes in the style sheet too: a style sheet set on a parent
+    # would otherwise reset the label to the normal text font
+    return f"font-family: '{icon_family()}'; font-size: {pixel_size}px; color: {color};"
+
+
+def glyph_label(name, color=Color.TEXT_SECONDARY, pixel_size=18):
+    lb = QLabel(GLYPHS.get(name, "") if icon_family() else "")
+    lb.setFont(glyph_font(pixel_size))
+    lb.setStyleSheet(_glyph_css(color, pixel_size) + " background: transparent; border: none;")
+    lb.setAlignment(Qt.AlignCenter)
+    return lb
+
+
+def glyph_tile(name, color=Color.ACCENT, pixel_size=20, size=40, round_=False):
+    """An icon in a small tinted glass tile (a circle when round_)."""
+    lb = glyph_label(name, color, pixel_size)
+    lb.setFixedSize(size, size)
+    radius = size // 2 if round_ else max(8, size // 4)
+    lb.setStyleSheet(_glyph_css(color, pixel_size) +
+                     f" border-radius: {radius}px; border: 1px solid rgba(92, 225, 230, 70);"
+                     " background-color: rgba(92, 225, 230, 22);")
+    return lb
+
+
+class GlowButton(QPushButton):
+    """Glossy cyan primary button with a soft glow that dims while disabled
+    (follows the enabled state through changeEvent, no setEnabled patching)."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self._glow = QGraphicsDropShadowEffect(self)
+        self._glow.setBlurRadius(22)
+        self._glow.setOffset(0, 0)
+        self.setGraphicsEffect(self._glow)
+        self._sync_glow()
+
+    def _sync_glow(self):
+        self._glow.setColor(QColor(103, 232, 249, 120 if self.isEnabled() else 0))
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.EnabledChange:
+            self._sync_glow()
+        super().changeEvent(event)
+
+
+_BUTTON_ICON_COLOR = {"primary": "#eafffb", "danger": "#ffd6d6", "flat": Color.TEXT_SECONDARY}
+
+
+def action_button(text, variant="secondary", glyph=None, tooltip=""):
+    """The one button system: variant 'primary' (glowing cyan), 'secondary'
+    (glass), 'danger' (red glass) or 'flat' (text only); optional icon glyph."""
+    b = GlowButton(text) if variant == "primary" else QPushButton(text)
+    if variant != "secondary":
+        b.setProperty("variant", variant)
+    if glyph:
+        ic = glyph_icon(glyph, _BUTTON_ICON_COLOR.get(variant, Color.TEXT_PRIMARY), 16)
+        if not ic.isNull():
+            b.setIcon(ic)
+            b.setIconSize(QSize(16, 16))
+    if tooltip:
+        b.setToolTip(tooltip)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setMinimumHeight(38)
+    return b
+
+
+_HEADING_GLYPHS = (("sign in", "person"), ("before we start", "settings"), ("credit", "people"),
+                   ("history", "history"), ("optimiz", "speed"), ("preview", "list"), ("review", "list"),
+                   ("uploading", "upload"), ("finished", "check"), ("choose what", "library"),
+                   ("choose", "select_all"), ("select", "select_all"))
+
+
+def heading(text, subtitle=None, parent=None, glyph=None):
+    """A page header: a glowing icon tile, the title, and an optional muted
+    subtitle. The glyph is picked from the title's words when not given."""
+    wrap = QWidget(parent)
+    layout = QHBoxLayout(wrap)
+    layout.setContentsMargins(0, 0, 0, 2)
+    layout.setSpacing(14)
+
+    # title first: callers use wrap.findChild(QLabel) to reach the title label
     title = QLabel(text)
     title.setProperty("role", "heading")
-    layout.addWidget(title)
-
+    title.setWordWrap(True)
+    sub = None
     if subtitle:
         sub = QLabel(subtitle)
         sub.setProperty("role", "subheading")
         sub.setWordWrap(True)
-        layout.addWidget(sub)
 
+    if glyph is None:
+        low = (text or "").lower()
+        glyph = next((g for key, g in _HEADING_GLYPHS if key in low), "upload")
+    if icon_family():
+        tile = QFrame()
+        tile.setFixedSize(44, 44)
+        tile.setStyleSheet(
+            "QFrame { border-radius: 12px; border: 1px solid rgba(92, 225, 230, 90);"
+            " background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+            " stop:0 rgba(92, 225, 230, 60), stop:1 rgba(167, 139, 250, 34)); }")
+        tl = QVBoxLayout(tile)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(glyph_label(glyph, "#eafffb", 20))
+        layout.addWidget(tile, 0, Qt.AlignTop)
+
+    col = QVBoxLayout()
+    col.setSpacing(2)
+    col.addWidget(title)
+    if sub is not None:
+        col.addWidget(sub)
+    layout.addLayout(col, 1)
     return wrap
 
 
@@ -366,116 +520,231 @@ class StepBadge(QLabel):
             glow.setColor(QColor(0, 0, 0, 0))
 
 
-class StepStrip(QWidget):
+class StepStrip(QFrame):
+    """The window's left sidebar: MangaDot logo, the upload steps as a vertical
+    stepper (done = green check, current = glowing cyan, upcoming = muted),
+    and a footer with Upload History and the signed-in account.
+
+    API kept from the old top strip: set_current(index), setVisible().
+    history_requested is emitted by the footer's Upload History button."""
     STEPS = ["Sign in", "Manga", "Attribution", "Review", "Upload", "Done"]
+    HINTS = ["Your MangaDot account", "Folder and series", "Group or scanlator", "Titles and numbers",
+             "Sending chapters", "Summary"]
+    history_requested = Signal()
+    WIDE, COMPACT = 236, 72
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("stepStrip")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(
-            "QWidget#stepStrip { background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
-            "stop:0 rgba(26, 32, 41, 215), stop:1 rgba(18, 22, 29, 190)); "
-            f"border: none; border-bottom: 1px solid {theme.GLASS_BORDER}; }}"
-        )
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(20, 10, 24, 10)
-        layout.setSpacing(0)
+        self.setObjectName("sidebar")
+        self.setFixedWidth(self.WIDE)
+        self.compact = False
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 18, 14, 14)
+        outer.setSpacing(4)
+
+        logo = Path(__file__).resolve().parent.parent / "assets" / "mangadotnet-purple.svg"
+        self._brand = QWidget()
+        brow = QHBoxLayout(self._brand)
+        brow.setContentsMargins(6, 0, 0, 0)
+        if logo.is_file():
+            brand = QSvgWidget(str(logo))
+            size = brand.renderer().defaultSize()
+            h = 26
+            w = int(size.width() * h / size.height()) if size.height() > 0 else 130
+            brand.setFixedSize(min(w, 160), h)
+            brand.setStyleSheet("background: transparent;")
+            brow.addWidget(brand)
+        brow.addStretch(1)
+        outer.addWidget(self._brand)
+        self._brand_sub = QLabel("UPLOADER")
+        self._brand_sub.setProperty("role", "section")
+        self._brand_sub.setContentsMargins(8, 2, 0, 14)
+        outer.addWidget(self._brand_sub)
 
         self._badges = []
         self._connectors = []
-
-        logo = Path(__file__).resolve().parent.parent / "assets" / "mangadotnet-purple.svg"
-        if logo.is_file():
-            brand = QSvgWidget(str(logo))
-            renderer = brand.renderer()
-            size = renderer.defaultSize()
-            h = 22
-            w = int(size.width() * h / size.height()) if size.height() > 0 else 110
-            brand.setFixedSize(min(w, 140), h)
-            brand.setStyleSheet("background: transparent;")
-            layout.addWidget(brand)
-            sep = QFrame()
-            sep.setFixedSize(1, 22)
-            sep.setStyleSheet(f"background-color: {theme.GLASS_BORDER};")
-            layout.addSpacing(16)
-            layout.addWidget(sep)
-            layout.addSpacing(16)
-
+        self._rows = []
         for i, name in enumerate(self.STEPS):
-            item = QWidget()
-            item.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-            item_layout = QHBoxLayout(item)
-            item_layout.setContentsMargins(0, 0, 0, 0)
-            item_layout.setSpacing(6)
-
+            row = QFrame()
+            row.setObjectName("stepRow")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 8, 10, 8)
+            rl.setSpacing(12)
             badge = StepBadge(i + 1, name)
+            texts = QVBoxLayout()
+            texts.setSpacing(0)
             label = QLabel(name)
-            label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px; font-weight: 600;")
-            label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+            hint = QLabel(self.HINTS[i])
+            hint.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; background: transparent;")
+            texts.addWidget(label)
+            texts.addWidget(hint)
+            rl.addWidget(badge, 0, Qt.AlignVCenter)
+            rl.addLayout(texts, 1)
+            row.setToolTip(f"{name}: {self.HINTS[i]}")
+            outer.addWidget(row)
             self._badges.append((badge, label))
-
-            item_layout.addWidget(badge)
-            item_layout.addWidget(label)
-            layout.addWidget(item)
-
+            self._rows.append((row, label, hint))
             if i < len(self.STEPS) - 1:
                 conn = QFrame()
-                conn.setFixedHeight(2)
-                conn.setMinimumWidth(12)
-                conn.setStyleSheet(f"background-color: {theme.GLASS_BORDER}; border-radius: 1px;")
+                conn.setFixedSize(2, 10)
+                holder = QHBoxLayout()
+                holder.setContentsMargins(31, 0, 0, 0)
+                holder.addWidget(conn)
+                holder.addStretch(1)
+                outer.addLayout(holder)
                 self._connectors.append(conn)
-                layout.addWidget(conn, 1)
+        outer.addStretch(1)
 
-        layout.addStretch(0)
-        self.setFixedHeight(54)
-        self.setMinimumWidth(0)
+        self.history_button = QPushButton("Upload History")
+        self.history_button.setProperty("variant", "flat")
+        self.history_button.setCursor(Qt.PointingHandCursor)
+        ic = glyph_icon("history", Color.TEXT_SECONDARY, 16)
+        if not ic.isNull():
+            self.history_button.setIcon(ic)
+        self.history_button.setStyleSheet("text-align: left; padding-left: 12px;")
+        self.history_button.clicked.connect(self.history_requested)
+        outer.addWidget(self.history_button)
+
+        self.account = QLabel("")
+        self.account.setWordWrap(True)
+        self.account.setStyleSheet(
+            f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px;"
+            f" padding: 8px 10px; color: {Color.TEXT_SECONDARY}; font-size: 12px;")
+        self.account.hide()
+        outer.addWidget(self.account)
         self.set_current(0)
+
+    def set_account(self, text, warn=False):
+        """Who is signed in (or 'Dry run - nothing is uploaded'), under the steps."""
+        self.account.setText(text)
+        color = Color.WARNING if warn else Color.TEXT_SECONDARY
+        self.account.setStyleSheet(
+            f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px;"
+            f" padding: 8px 10px; color: {color}; font-size: 12px;")
+        self.account.setVisible(bool(text) and not self.compact)
+
+    def set_compact(self, compact):
+        """Badges only, for narrow windows (the page gets the room)."""
+        if compact == self.compact:
+            return
+        self.compact = compact
+        self.setFixedWidth(self.COMPACT if compact else self.WIDE)
+        self._brand.setVisible(not compact)
+        self._brand_sub.setVisible(not compact)
+        for row, label, hint in self._rows:
+            label.setVisible(not compact)
+            hint.setVisible(not compact)
+        self.history_button.setText("" if compact else "Upload History")
+        self.account.setVisible(bool(self.account.text()) and not compact)
 
     def set_current(self, index):
         for i, (badge, label) in enumerate(self._badges):
+            row = self._rows[i][0]
             if i < index:
                 badge.set_state("done")
-                label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-size: 12px; font-weight: 600;")
+                label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-size: 13px; font-weight: 600;"
+                                    " background: transparent;")
+                row.setStyleSheet("QFrame#stepRow { background: transparent; border: none; }")
             elif i == index:
                 badge.set_state("current")
-                label.setStyleSheet(f"color: {Color.TEXT_BRIGHT}; font-size: 12px; font-weight: 700;")
+                label.setStyleSheet(f"color: {Color.TEXT_BRIGHT}; font-size: 13px; font-weight: 700;"
+                                    " background: transparent;")
+                row.setStyleSheet(
+                    "QFrame#stepRow { border-radius: 12px; border: 1px solid rgba(92, 225, 230, 90);"
+                    " background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
+                    " stop:0 rgba(92, 225, 230, 55), stop:1 rgba(92, 225, 230, 10)); }")
             else:
                 badge.set_state("upcoming")
-                label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px; font-weight: 600;")
+                label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 13px; font-weight: 600;"
+                                    " background: transparent;")
+                row.setStyleSheet("QFrame#stepRow { background: transparent; border: none; }")
         for i, conn in enumerate(self._connectors):
-            if i < index:
-                style = ("background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-                         "stop:0 rgba(74, 222, 128, 140), stop:1 rgba(103, 232, 249, 140));")
-            else:
-                style = f"background-color: {theme.GLASS_BORDER};"
-            conn.setStyleSheet(style + " border-radius: 1px;")
+            color = "rgba(74, 222, 128, 150)" if i < index else theme.GLASS_BORDER
+            conn.setStyleSheet(f"background-color: {color}; border-radius: 1px;")
 
 
 class EmptyState(QWidget):
+    """A centred placeholder: an icon (a GLYPHS name, or any text such as an
+    emoji), a title and a muted line of help."""
+
     def __init__(self, icon="", title="Nothing here yet", subtitle="", parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignCenter)
         layout.setSpacing(6)
 
-        if icon:
+        if icon in GLYPHS:
+            if icon_family():
+                icon_lbl = glyph_tile(icon, Color.ACCENT, 26, 58, round_=True)
+                layout.addWidget(icon_lbl, 0, Qt.AlignHCenter)
+        elif icon:
             icon_lbl = QLabel(icon)
             icon_lbl.setAlignment(Qt.AlignCenter)
             icon_lbl.setStyleSheet("font-size: 32px;")
             layout.addWidget(icon_lbl)
 
-        title_lbl = QLabel(title)
-        title_lbl.setAlignment(Qt.AlignCenter)
-        title_lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-weight: 600; font-size: 13px;")
-        layout.addWidget(title_lbl)
+        self.title_label = QLabel(title)
+        self.title_label.setAlignment(Qt.AlignCenter)
+        self.title_label.setWordWrap(True)
+        self.title_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-weight: 600; font-size: 13px;")
+        layout.addWidget(self.title_label)
 
-        if subtitle:
-            sub_lbl = QLabel(subtitle)
-            sub_lbl.setAlignment(Qt.AlignCenter)
-            sub_lbl.setWordWrap(True)
-            sub_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px;")
-            layout.addWidget(sub_lbl)
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setAlignment(Qt.AlignCenter)
+        self.subtitle_label.setWordWrap(True)
+        self.subtitle_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px;")
+        self.subtitle_label.setVisible(bool(subtitle))
+        layout.addWidget(self.subtitle_label)
+
+    def set_text(self, title, subtitle=""):
+        self.title_label.setText(title)
+        self.subtitle_label.setText(subtitle)
+        self.subtitle_label.setVisible(bool(subtitle))
+
+
+class ResponsiveRow(QWidget):
+    """Puts its widgets side by side while it is at least `breakpoint` px wide
+    and stacks them when it is narrower, so nothing runs off the window."""
+
+    def __init__(self, breakpoint=860, spacing=12, parent=None):
+        super().__init__(parent)
+        self._breakpoint = breakpoint
+        self._box = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self._box.setContentsMargins(0, 0, 0, 0)
+        self._box.setSpacing(spacing)
+
+    def addWidget(self, widget, stretch=1):
+        self._box.addWidget(widget, stretch)
+
+    def is_stacked(self):
+        return self._box.direction() == QBoxLayout.TopToBottom
+
+    def resizeEvent(self, event):
+        direction = (QBoxLayout.LeftToRight if event.size().width() >= self._breakpoint
+                     else QBoxLayout.TopToBottom)
+        if self._box.direction() != direction:
+            self._box.setDirection(direction)
+        super().resizeEvent(event)
+
+
+class FooterBar(QFrame):
+    """The glass bar along the bottom of a screen: a muted note on the left,
+    the screen's main buttons on the right."""
+
+    def __init__(self, note="", parent=None):
+        super().__init__(parent)
+        self.setProperty("glass", "true")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(16, 8, 10, 8)
+        self._row.setSpacing(10)
+        self.note = QLabel(note)
+        self.note.setProperty("role", "muted")
+        self.note.setWordWrap(True)
+        self._row.addWidget(self.note, 1)
+
+    def addWidget(self, widget):
+        self._row.addWidget(widget, 0, Qt.AlignVCenter)
 
 
 class SegmentedToggle(QWidget):
