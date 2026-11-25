@@ -3,12 +3,13 @@ from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QRadioButton, QButtonGroup, QListWidget, QListWidgetItem, QStackedWidget,
-    QDialog, QFrame, QSizePolicy
+    QDialog, QFrame, QSizePolicy, QScrollArea
 )
 
 from .. import parser as parser_mod
 from . import theme
-from .widgets import Card, heading, section_label, hint_label, make_flat_link, GlassBox, StatusPill
+from .widgets import (Card, heading, section_label, hint_label, make_flat_link, GlassBox, StatusPill,
+                      TitledCard, StatCard, choice_tile, back_button, continue_button, FooterBar)
 from .theme import Color
 from .title_review_screen import _CandidatePickerDialog
 
@@ -59,30 +60,58 @@ class SubsetPickerScreen(QWidget):
         unit = "volume" if self.upload_type == "volume" else "chapter"
         unit_plural = f"{unit}{'s' if len(self.parsed_files) != 1 else ''}"
 
-        outer = QVBoxLayout(self)
-        
-        # THE FIX: Reduced outer margins so the Cards naturally expand outward 
-        # and take up ~3% more of the application window!
-        outer.setContentsMargins(16, 16, 16, 20) 
-        outer.setSpacing(18)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("background: transparent;")
+        root.addWidget(scroll, 1)
+        content = QWidget()
+        scroll.setWidget(content)
+
+        outer = QVBoxLayout(content)
+        outer.setContentsMargins(14, 10, 14, 12)
+        outer.setSpacing(12)
 
         outer.addWidget(heading(
             "Choose which files to upload",
             f"Found {len(self.parsed_files)} {unit_plural} in this folder."
         ))
 
-        # --- Card 1: Upload Plan (Naming Config) ---
-        plan_card = Card()
+        # ---- at a glance ----
+        numbers = []
+        for f in self.parsed_files:
+            try:
+                numbers.append(float(f.get("number")))
+            except (TypeError, ValueError):
+                pass
+
+        def _fmt(n):
+            return str(int(n)) if float(n).is_integer() else f"{n:g}"
+
+        span = f"{_fmt(min(numbers))} – {_fmt(max(numbers))}" if numbers else "–"
+        stats = QHBoxLayout()
+        stats.setSpacing(12)
+        self._stat_files = StatCard(str(len(self.parsed_files)), f"{unit_plural} found", "accent",
+                                    glyph="library", clickable=False)
+        self._stat_patterns = StatCard("–", "naming patterns", "neutral", glyph="tag", clickable=False)
+        self._stat_span = StatCard(span, f"{unit} numbers", "neutral", glyph="list", clickable=False)
+        for card in (self._stat_files, self._stat_patterns, self._stat_span):
+            stats.addWidget(card, 1)
+        outer.addLayout(stats)
+
+        # ---- Upload plan: one row per naming pattern ----
+        plan_card = TitledCard("Upload plan", "planCard")
         plan_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        plan_card.addWidget(section_label("Upload plan"))
 
         naming_header_row = QHBoxLayout()
         self.naming_count_label = QLabel("")
         self.naming_count_label.setProperty("role", "subheading")
-        
         naming_header_row.addWidget(self.naming_count_label)
         naming_header_row.addStretch(1)
-        naming_hint = hint_label("Double-click a group to change its title.")
+        naming_hint = hint_label("Double-click a pattern to change its title.")
         naming_hint.setWordWrap(False)
         naming_header_row.addWidget(naming_hint)
         plan_card.addLayout(naming_header_row)
@@ -93,26 +122,22 @@ class SubsetPickerScreen(QWidget):
         self.naming_list.itemDoubleClicked.connect(self._on_naming_group_picked)
         self.naming_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         plan_card.addWidget(self.naming_list)
-        
         outer.addWidget(plan_card)
 
-        # --- Card 2: Chapter Selection ---
-        subset_card = Card()
+        # ---- What to upload: two choice tiles ----
+        subset_card = TitledCard(f"{unit.title()} selection", "subsetCard")
         subset_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        subset_card.addWidget(section_label("Chapter selection"))
 
         mode_row = QHBoxLayout()
-        mode_row.setSpacing(16)
+        mode_row.setSpacing(12)
         self.mode_group = QButtonGroup(self)
-        self.radio_all = QRadioButton(f"Upload all {len(self.parsed_files)} file(s)")
-        self.radio_range = QRadioButton("Choose a range")
+        self.radio_all = choice_tile(f"Upload all {len(self.parsed_files)} file(s)", "select_all",
+                                     "Every detected file is queued")
+        self.radio_range = choice_tile("Choose a range", "filter", f"Only some {unit} numbers")
         self.radio_all.setChecked(True)
-        
         for i, rb in enumerate((self.radio_all, self.radio_range)):
             self.mode_group.addButton(rb, i)
-            mode_row.addWidget(rb)
-            
-        mode_row.addStretch(1)
+            mode_row.addWidget(rb, 1)
         self.mode_group.idClicked.connect(self._on_mode_changed)
         subset_card.addLayout(mode_row)
 
@@ -143,9 +168,13 @@ class SubsetPickerScreen(QWidget):
         range_layout.setSpacing(8)
 
         range_row = QHBoxLayout()
-        range_row.addWidget(QLabel(f"{unit.title()}s:"))
+        range_row.setSpacing(10)
+        range_cap = QLabel(f"{unit.title()}s")
+        range_cap.setProperty("role", "muted")
+        range_row.addWidget(range_cap)
         self.range_input = QLineEdit()
         self.range_input.setPlaceholderText("e.g. 103-108,110,115-117")
+        self.range_input.setMinimumHeight(38)
         self.range_input.textChanged.connect(self._on_range_changed)
         range_row.addWidget(self.range_input, 1)
         range_layout.addLayout(range_row)
@@ -158,43 +187,25 @@ class SubsetPickerScreen(QWidget):
         outer.addWidget(subset_card)
 
         self._populate_naming_list()
+        self._stat_patterns.set_value(str(self.naming_list.count()))
 
-        # Absorbs the leftover vertical space in the (fixed-size) window
-        # between the cards and the Back/Continue row - without this, the
-        # stretch that used to sit AFTER bottom_row (see below) left an
-        # empty gap floating between the last card and the button row
-        # instead of pushing content to fill the window naturally, since
-        # both cards above are QSizePolicy.Fixed height and this screen's
-        # actual content is shorter than the window on most file counts.
         outer.addStretch(1)
 
-        # --- Bottom Action Row ---
-        bottom_row = QHBoxLayout()
-        
-        self.back_button = QPushButton("Back")
+        # ---- footer ----
+        footer = FooterBar("Next: credit a scan group.")
+        self.back_button = back_button()
         self.back_button.clicked.connect(self.back_requested.emit)
-        bottom_row.addWidget(self.back_button)
-        
-        bottom_row.addStretch(1)
-        
+        footer.add_left(self.back_button)
         self.error_label = QLabel("")
         self.error_label.setProperty("role", "danger")
-        bottom_row.addWidget(self.error_label)
-        
-        continue_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color="#2f545a",
-        )
-        continue_box_layout = QHBoxLayout(continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-        
-        self.continue_button = make_flat_link(QPushButton("Continue"), bold=True)
+        footer.addWidget(self.error_label)
+        self.continue_button = continue_button()
         self.continue_button.clicked.connect(self._on_continue)
-        continue_box_layout.addWidget(self.continue_button)
-        
-        bottom_row.addWidget(continue_box)
-        
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.continue_button)
+        footer_wrap = QHBoxLayout()
+        footer_wrap.setContentsMargins(14, 0, 14, 10)
+        footer_wrap.addWidget(footer)
+        root.addLayout(footer_wrap)
 
     def _on_mode_changed(self, idx):
         self.subset_pages.setCurrentIndex(idx)
