@@ -5,10 +5,16 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
-- **New look (GUI):** a modern dark "glass" design - translucent panels over a soft gradient backdrop, glossy cyan buttons with a glow, a glass step bar with the MangaDot logo, glass stat tiles and toggles, cleaner tables and inputs. Nothing about how uploading works has changed.
+- **New look (GUI):** every screen is redesigned in a dark "glass" style - translucent cards over a soft gradient backdrop, icons, glowing primary buttons, and stat tiles. Nothing about how uploading works has changed.
+  - The steps are now a sidebar on the left (logo, steps with hints, Upload History, and who is signed in / dry run). It folds to icons in a narrow window.
+  - The window opens at a size that fits the screen, and every screen fits or scrolls instead of running off the window. Next / Back buttons sit in a bar along the bottom that stays visible.
+  - Settings is a compact two-column window; sign-in, the manga picker, group credit, chapter picker, title review, upload progress, summary, optimizer, folder language and upload history all have new layouts.
 
 ### Fixed
 - The startup settings showed "Network _Debugging" instead of "Network & Debugging".
+- A selected two-line list row (e.g. a search result) lost its second line.
+- The summary's average speed showed raw decimals (e.g. "0.9263157894736842 B/s").
+- A possible crash when Python freed old screens from a background thread: garbage collection now runs on the GUI thread only.
 
 ## [2.2.0] - 2026-11-13
 
