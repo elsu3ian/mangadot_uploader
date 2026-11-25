@@ -1,11 +1,13 @@
 """Post-upload summary screen."""
+import os
 import webbrowser
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
-    QTableWidgetItem, QAbstractItemView, QHeaderView, QSizePolicy, QButtonGroup
+    QTableWidgetItem, QAbstractItemView, QHeaderView, QSizePolicy, QButtonGroup,
+    QScrollArea, QFrame, QGridLayout
 )
 from PySide6.QtGui import QPixmap
 from PySide6.QtSvgWidgets import QSvgWidget
@@ -15,6 +17,7 @@ from ..parser import norm_filepath
 from .. import util
 from . import theme
 from .widgets import heading, StatCard, hint_label, GlassBox, make_flat_link
+from .widgets import (action_button, FooterBar, TitledCard, SegmentedToggle)
 from .theme import Color
 
 COL_NUMBER = 0
@@ -119,51 +122,13 @@ class SummaryScreen(QWidget):
         return ", ".join(f["groups"]) if f.get("groups") else (self.group_label or "-")
 
     def _build_sort_toggle(self):
-        """Two-button Newest/Oldest segmented toggle for the uploaded-
-        chapters table, matching the equivalent control on the site's own
-        chapter list. Returns a layout ready to drop into the header row."""
+        """Newest/Oldest switch for the uploaded-chapters table (the same
+        order choice as the site's own chapter list)."""
         row = QHBoxLayout()
         row.setSpacing(0)
-
-        self._sort_group = QButtonGroup(self)
-        self._sort_group.setExclusive(True)
-
-        toggle_box = GlassBox(tint_rgba="rgba(92, 225, 230, 10)", border_color=Color.ACCENT_SOFT_BORDER)
-        toggle_layout = QHBoxLayout(toggle_box)
-        toggle_layout.setContentsMargins(3, 3, 3, 3)
-        toggle_layout.setSpacing(2)
-
-        def _make_toggle_button(label, order):
-            btn = QPushButton(label)
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setChecked(order == self._sort_order)
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: transparent;
-                    border: none;
-                    border-radius: {theme.RADIUS_SM}px;
-                    color: {Color.TEXT_SECONDARY};
-                    padding: 5px 12px;
-                    font-weight: 600;
-                }}
-                QPushButton:checked {{
-                    background-color: {Color.ACCENT_SOFT};
-                    color: {Color.ACCENT};
-                }}
-                QPushButton:hover:!checked {{
-                    color: {Color.TEXT_PRIMARY};
-                }}
-            """)
-            btn.clicked.connect(lambda: self._on_sort_changed(order))
-            self._sort_group.addButton(btn)
-            toggle_layout.addWidget(btn)
-            return btn
-
-        self._sort_newest_btn = _make_toggle_button("Newest", "newest")
-        self._sort_oldest_btn = _make_toggle_button("Oldest", "oldest")
-
-        row.addWidget(toggle_box)
+        self.sort_toggle = SegmentedToggle([("newest", "Newest"), ("oldest", "Oldest")], current=self._sort_order)
+        self.sort_toggle.changed.connect(self._on_sort_changed)
+        row.addWidget(self.sort_toggle)
         return row
 
     def _on_sort_changed(self, order):
@@ -195,9 +160,20 @@ class SummaryScreen(QWidget):
             self.uploaded_table.setItem(row, COL_GROUP, QTableWidgetItem(group_str))
 
     def _build_ui(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 20, 28, 24)
-        outer.setSpacing(16)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("background: transparent;")
+        root.addWidget(scroll, 1)
+        content = QWidget()
+        scroll.setWidget(content)
+
+        outer = QVBoxLayout(content)
+        outer.setContentsMargins(14, 10, 14, 12)
+        outer.setSpacing(12)
 
         total = len(self.all_files)
         uploaded = total - len(self.failed_set)
@@ -205,197 +181,138 @@ class SummaryScreen(QWidget):
 
         successful_files = [f for f in self.all_files if f["filename"] not in self.failed_set]
         self._successful_files = successful_files
-        
+
         total_bytes = sum(f.get("size", 0) for f in self._successful_files)
         avg_speed = (total_bytes / self.elapsed) if self.elapsed > 0 else 0
-        speed_str = f"{util.fmt_size(avg_speed)}/s"
+        speed_str = f"{util.fmt_size(int(round(avg_speed)))}/s"
 
-        # ---- Header Section with Inline Logo ----
-        header_vbox = QVBoxLayout()
-        header_vbox.setSpacing(4)
-        header_vbox.setAlignment(Qt.AlignHCenter)
+        unit = "volume" if self.upload_type == "volume" else "chapter"
+        outer.addWidget(heading(
+            "Upload complete" if all_ok else "Upload finished with some failures",
+            f"{uploaded} of {total} {unit}(s) processed in {util.fmt_duration(self.elapsed)}.",
+            glyph="check" if all_ok else "warning",
+        ))
 
-        header_top_hbox = QHBoxLayout()
-        header_top_hbox.setAlignment(Qt.AlignHCenter)
-        header_top_hbox.setSpacing(8)
+        # ---- the numbers ----
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(10)
+        stats_row.addWidget(StatCard(str(uploaded), "Uploaded", kind="success", glyph="check", clickable=False), 1)
+        if self.failed_set:
+            stats_row.addWidget(StatCard(str(len(self.failed_set)), "Failed", kind="danger", glyph="error",
+                                         clickable=False), 1)
+        stats_row.addWidget(StatCard(util.fmt_duration(self.elapsed), "Time taken", kind="accent", glyph="clock",
+                                     clickable=False), 1)
+        stats_row.addWidget(StatCard(speed_str, "Avg speed", kind="neutral", glyph="speed", clickable=False), 1)
+        outer.addLayout(stats_row)
 
-        title_lbl = QLabel("\U0001F389 Upload completed on" if all_ok else "Upload finished with some failures")
-        title_lbl.setProperty("role", "heading")
-        header_top_hbox.addWidget(title_lbl, 0, Qt.AlignVCenter)
+        if self.failed_set:
+            names = sorted(os.path.basename(f) for f in self.failed_set)
+            fail_label = QLabel(
+                "<b>Failed:</b> " + ", ".join(names[:10]) +
+                (f"  (+{len(names) - 10} more)" if len(names) > 10 else "")
+            )
+            fail_label.setWordWrap(True)
+            fail_label.setToolTip("\n".join(sorted(self.failed_set)))
+            fail_label.setStyleSheet(
+                f"color: {Color.DANGER}; background-color: rgba(248, 113, 113, 18);"
+                f" border: 1px solid rgba(248, 113, 113, 90); border-radius: {theme.RADIUS_MD}px; padding: 9px 12px;")
+            outer.addWidget(fail_label)
 
-        if all_ok:
-            _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
-            _LOGO_PATH = _ASSETS_DIR / "mangadotnet-purple.svg"
-            logo = QSvgWidget(str(_LOGO_PATH))
-            logo.setFixedSize(120, 24)
-            
-            logo.setCursor(Qt.PointingHandCursor)
-            logo.mousePressEvent = lambda _: webbrowser.open("https://mangadot.net")
-            
-            header_top_hbox.addWidget(logo, 0, Qt.AlignVCenter)
-
-        header_vbox.addLayout(header_top_hbox)
-
-        subtitle_lbl = QLabel(f"{uploaded} of {total} {self.upload_type}(s) processed in {util.fmt_duration(self.elapsed)}.")
-        subtitle_lbl.setProperty("role", "subheading")
-        subtitle_lbl.setAlignment(Qt.AlignHCenter)
-        header_vbox.addWidget(subtitle_lbl)
-
-        outer.addLayout(header_vbox)
-
-        # ---- Middle Section: Cover + Metadata + Synopsis (Left) & Stats/Action (Right) ----
-        middle_row = QHBoxLayout()
-        middle_row.setSpacing(24)
-
-        left_vbox = QVBoxLayout()
-        left_vbox.setSpacing(12)
-
+        # ---- the manga: cover, details, links ----
+        manga_card = TitledCard("Manga", "mangaCard")
         cover_meta_hbox = QHBoxLayout()
         cover_meta_hbox.setSpacing(16)
 
-        # 1. Cover (Top-aligned)
         self.cover_label = QLabel()
-        self.cover_label.setMinimumSize(90, 130)
-        self.cover_label.setMaximumSize(120, 170)
+        self.cover_label.setFixedSize(96, 136)
         self.cover_label.setScaledContents(False)
         self.cover_label.setAlignment(Qt.AlignCenter)
-        self.cover_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.cover_label.setStyleSheet(
             f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
             f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 11px;"
         )
-        self.cover_label.setText("Loading\u2026")
+        self.cover_label.setText("Loading…")
         cover_meta_hbox.addWidget(self.cover_label, 0, Qt.AlignTop)
 
-        # 2. Metadata (Top-aligned next to cover)
         meta_col = QVBoxLayout()
-        meta_col.setSpacing(4)
+        meta_col.setSpacing(3)
         meta_col.setAlignment(Qt.AlignTop)
-        
-        self.title_label = QLabel("Fetching manga details\u2026")
+
+        self.title_label = QLabel("Fetching manga details…")
         self.title_label.setProperty("role", "muted")
         self.title_label.setWordWrap(True)
         meta_col.addWidget(self.title_label)
-        
+
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
-        meta_col.addWidget(self.status_label)
-        
         self.genre_label = QLabel("")
         self.genre_label.setWordWrap(True)
-        meta_col.addWidget(self.genre_label)
-        
         self.origin_label = QLabel("")
         self.origin_label.setWordWrap(True)
-        meta_col.addWidget(self.origin_label)
-
         self.author_label = QLabel("")
         self.author_label.setWordWrap(True)
-        meta_col.addWidget(self.author_label)
-
         self.artist_label = QLabel("")
         self.artist_label.setWordWrap(True)
-        meta_col.addWidget(self.artist_label)
-
         self.rating_label = QLabel("")
         self.rating_label.setWordWrap(True)
-        meta_col.addWidget(self.rating_label)
-
         self.attribution_label = QLabel(f"<b><i>Attribution:</i></b> {self.group_label or '-'}")
         self.attribution_label.setWordWrap(True)
-        meta_col.addWidget(self.attribution_label)
 
-        cover_meta_hbox.addLayout(meta_col, 1)
-        left_vbox.addLayout(cover_meta_hbox)
+        # details in two columns so the card stays short
+        details_grid = QGridLayout()
+        details_grid.setHorizontalSpacing(24)
+        details_grid.setVerticalSpacing(3)
+        for i, lb in enumerate((self.status_label, self.genre_label, self.origin_label,
+                                self.author_label, self.artist_label, self.rating_label)):
+            details_grid.addWidget(lb, i // 2, i % 2)
+        details_grid.addWidget(self.attribution_label, 3, 0, 1, 2)
+        details_grid.setColumnStretch(0, 1)
+        details_grid.setColumnStretch(1, 1)
+        meta_col.addLayout(details_grid)
 
-        # 3. Synopsis (Single line under cover + metadata)
         self.synopsis_label = QLabel("")
-        self.synopsis_label.setWordWrap(False)
+        self.synopsis_label.setWordWrap(True)
         self.synopsis_label.setProperty("role", "muted")
-        left_vbox.addWidget(self.synopsis_label)
-        left_vbox.addStretch(1)
-
-        middle_row.addLayout(left_vbox, 1)
-        middle_row.setAlignment(left_vbox, Qt.AlignTop)
-
-        # 4. Stats & Action (Right)
-        right_col = QVBoxLayout()
-        right_col.setSpacing(16)
-        right_col.setAlignment(Qt.AlignTop | Qt.AlignRight)
-
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(10)
-        stats_row.addWidget(StatCard(str(uploaded), "Uploaded", kind="success"))
-        stats_row.addWidget(StatCard(util.fmt_duration(self.elapsed), "Time taken", kind="accent"))
-        stats_row.addWidget(StatCard(speed_str, "Avg Speed", kind="neutral"))
-        right_col.addLayout(stats_row)
+        meta_col.addWidget(self.synopsis_label)
 
         button_row = QHBoxLayout()
-        button_row.addStretch(1)
-        
-        # New Edit Uploads Button
-        edit_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)", 
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        edit_box_layout = QHBoxLayout(edit_box)
-        edit_box_layout.setContentsMargins(14, 6, 14, 6)
-        
-        self.edit_manga_button = make_flat_link(QPushButton("Edit uploads"), bold=True)
-        self.edit_manga_button.clicked.connect(
-            lambda: webbrowser.open(f"https://mangadot.net/user/{self.username}/uploads?series={self.manga_id}")
-        )
-        edit_box_layout.addWidget(self.edit_manga_button)
-        button_row.addWidget(edit_box)
-
-        # Existing Open Manga Page Button
-        proceed_box = GlassBox(
-            tint_rgba="rgba(74, 222, 128, 18)", 
-            border_color=Color.SUCCESS, 
-        )
-        proceed_box_layout = QHBoxLayout(proceed_box)
-        proceed_box_layout.setContentsMargins(14, 6, 14, 6)
-        
-        self.open_manga_button = make_flat_link(QPushButton("Open manga page"), bold=True)
+        button_row.setSpacing(8)
+        self.open_manga_button = action_button("Open manga page", "primary", "open")
         self.open_manga_button.clicked.connect(
             lambda: webbrowser.open(f"https://mangadot.net/manga/{self.manga_id}")
         )
-        proceed_box_layout.addWidget(self.open_manga_button)
-        button_row.addWidget(proceed_box)
-
-        right_col.addLayout(button_row)
-        middle_row.addLayout(right_col, 0)
-        middle_row.setAlignment(right_col, Qt.AlignTop)
-
-        outer.addLayout(middle_row)
-
-        if self.failed_set:
-            fail_label = QLabel(
-                "<b>Failed:</b> " + ", ".join(sorted(self.failed_set)[:10]) +
-                (f"  (+{len(self.failed_set) - 10} more)" if len(self.failed_set) > 10 else "")
-            )
-            fail_label.setWordWrap(True)
-            fail_label.setProperty("role", "warning")
-            outer.addWidget(fail_label)
-
-        list_header_row = QHBoxLayout()
-        list_header_row.addWidget(
-            hint_label("Uploaded chapters below \u2014 double-click any row to open it on MangaDot."), 1
+        button_row.addWidget(self.open_manga_button)
+        self.edit_manga_button = action_button("Edit uploads", "secondary", "edit",
+                                               "Your uploads of this series on MangaDot")
+        self.edit_manga_button.clicked.connect(
+            lambda: webbrowser.open(f"https://mangadot.net/user/{self.username}/uploads?series={self.manga_id}")
         )
-        list_header_row.addLayout(self._build_sort_toggle())
-        outer.addLayout(list_header_row)
+        button_row.addWidget(self.edit_manga_button)
+        button_row.addStretch(1)
+        meta_col.addSpacing(4)
+        meta_col.addLayout(button_row)
 
-        # ---- Table Section ----
+        cover_meta_hbox.addLayout(meta_col, 1)
+        manga_card.addLayout(cover_meta_hbox)
+        outer.addWidget(manga_card)
+
+        # ---- what went up ----
+        list_card = TitledCard(f"Uploaded {unit}s", "uploadedCard")
+        list_header_row = QHBoxLayout()
+        list_header_row.addWidget(hint_label("Double-click a row to open it on MangaDot."), 1)
+        list_header_row.addLayout(self._build_sort_toggle())
+        list_card.addLayout(list_header_row)
+
         self.uploaded_table = QTableWidget()
         self.uploaded_table.setColumnCount(3)
         self.uploaded_table.setHorizontalHeaderLabels(["Number", "Title", "Group"])
         self.uploaded_table.verticalHeader().setVisible(False)
-        self.uploaded_table.verticalHeader().setDefaultSectionSize(32)
+        self.uploaded_table.verticalHeader().setDefaultSectionSize(34)
         self.uploaded_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.uploaded_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.uploaded_table.setAlternatingRowColors(True)
         self.uploaded_table.setShowGrid(False)
-        
+        self.uploaded_table.setMinimumHeight(180)
         self.uploaded_table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         header = self.uploaded_table.horizontalHeader()
@@ -407,45 +324,23 @@ class SummaryScreen(QWidget):
         self._populate_uploaded_table()
 
         self.uploaded_table.itemDoubleClicked.connect(self._on_row_double_clicked)
-        outer.addWidget(self.uploaded_table, 1)
+        list_card.addWidget(self.uploaded_table)
+        outer.addWidget(list_card, 1)
 
-        bottom_row = QHBoxLayout()
-        
-        # --- Upload Again Button (Left) ---
-        again_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        again_box_layout = QHBoxLayout(again_box)
-        again_box_layout.setContentsMargins(14, 6, 14, 6)
-        self.upload_again_button = make_flat_link(QPushButton("Upload again"), bold=True)
+        # ---- footer ----
+        footer = FooterBar("Upload another folder, or close the uploader.")
+        self.upload_again_button = action_button("Upload again", "secondary", "refresh")
         self.upload_again_button.clicked.connect(self.upload_again_requested.emit)
-        again_box_layout.addWidget(self.upload_again_button)
-        bottom_row.addWidget(again_box)
-        
-        # --- Spacer pushes everything else to the right ---
-        bottom_row.addStretch(1)
-        
-        # --- Close Button (Right) ---
-        self.close_button = QPushButton("Close")
-        self.close_button.setCursor(Qt.PointingHandCursor)
+        footer.add_left(self.upload_again_button)
+        self.close_button = action_button("Close", "primary", "check")
+        self.close_button.setMinimumWidth(120)
         self.close_button.setAutoDefault(False)
-        self.close_button.setStyleSheet(f"""
-            QPushButton {{
-                background-color: transparent; 
-                color: {Color.TEXT_PRIMARY}; 
-                border: 1px solid {Color.BORDER}; 
-                border-radius: {theme.RADIUS_SM}px; 
-                padding: 6px 18px;
-            }}
-            QPushButton:hover {{
-                background-color: {theme.GLASS_BG_HOVER};
-            }}
-        """)
         self.close_button.clicked.connect(self.done_requested.emit)
-        
-        bottom_row.addWidget(self.close_button)
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.close_button)
+        footer_wrap = QHBoxLayout()
+        footer_wrap.setContentsMargins(14, 0, 14, 10)
+        footer_wrap.addWidget(footer)
+        root.addLayout(footer_wrap)
 
     def set_details(self, details, cover_bytes, chapter_map):
         self.chapter_map = chapter_map
