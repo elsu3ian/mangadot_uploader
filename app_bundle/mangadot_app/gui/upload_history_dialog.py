@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QHeaderView, QWidget, QFrame,
-    QMessageBox, QAbstractItemView, QSpacerItem, QSizePolicy
+    QMessageBox, QAbstractItemView, QSpacerItem, QSizePolicy, QStackedWidget
 )
 
 from .. import config as config_mod
@@ -20,6 +20,7 @@ from .. import net
 from . import theme, workers, thread_is_running
 from .theme import Color
 from .widgets import heading, hint_label, make_flat, make_flat_link, GlassBox, StatCard, StatusPill
+from .widgets import action_button, EmptyState, FooterBar, glyph_icon, icon_family
 
 
 class _ApiSyncWorker(QObject):
@@ -149,37 +150,39 @@ class UploadHistoryDialog(QDialog):
         stats_row = QHBoxLayout()
         stats_row.setSpacing(12)
 
-        self.stat_series = StatCard("0", "Series Tracked", kind="accent")
-        self.stat_chapters = StatCard("0", "Chapters Uploaded", kind="success")
-        
+        self.stat_series = StatCard("0", "Series Tracked", kind="accent", glyph="library", clickable=False)
+        self.stat_chapters = StatCard("0", "Chapters Uploaded", kind="success", glyph="upload", clickable=False)
+
         user_display = self.username or "elsu"
-        self.stat_user = StatCard(user_display, "Active Account", kind="neutral")
+        self.stat_user = StatCard(user_display, "Active Account", kind="neutral", glyph="person")
+        self.stat_user.setToolTip("Open your uploads on MangaDot")
         self.stat_user.clicked.connect(self._on_open_user_uploads)
 
-        stats_row.addWidget(self.stat_series)
-        stats_row.addWidget(self.stat_chapters)
-        stats_row.addWidget(self.stat_user)
+        stats_row.addWidget(self.stat_series, 1)
+        stats_row.addWidget(self.stat_chapters, 1)
+        stats_row.addWidget(self.stat_user, 1)
         outer.addLayout(stats_row)
 
         # 3. Filter & Action Bar
         action_row = QHBoxLayout()
-        action_row.setSpacing(10)
+        action_row.setSpacing(8)
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("🔍  Search by title, alt title, manga ID, or group...")
+        self.search_input.setPlaceholderText("Search by title, alt title, manga ID, or group…")
         self.search_input.setStyleSheet(self._dark_input_style)
+        self.search_input.setMinimumHeight(38)
+        self.search_input.setClearButtonEnabled(True)
+        if icon_family():
+            self.search_input.addAction(glyph_icon("search", Color.TEXT_MUTED, 16), QLineEdit.LeadingPosition)
         self.search_input.textChanged.connect(self._apply_filter)
         action_row.addWidget(self.search_input, 1)
 
-        self.btn_open_uploads = make_flat_link(
-            QPushButton("🌐 Open My MangaDot Uploads"),
-            color=Color.ACCENT,
-            hover_color=Color.ACCENT_HOVER
-        )
+        self.btn_open_uploads = action_button("My uploads on MangaDot", "secondary", "globe")
         self.btn_open_uploads.clicked.connect(self._on_open_user_uploads)
         action_row.addWidget(self.btn_open_uploads)
 
-        self.btn_sync = make_flat(QPushButton("🔄 Sync from MangaDot API"))
+        self.btn_sync = action_button("Sync from MangaDot", "primary", "sync",
+                                      "Fetch your uploads from MangaDot and refresh series details")
         self.btn_sync.clicked.connect(self._on_sync_from_api)
         action_row.addWidget(self.btn_sync)
 
@@ -218,22 +221,22 @@ class UploadHistoryDialog(QDialog):
         header.setSectionResizeMode(6, QHeaderView.Fixed)  # Actions
         self.table.setColumnWidth(6, 215)
 
-        outer.addWidget(self.table, 1)
+        # the table, or a hint while nothing is recorded yet
+        self._table_stack = QStackedWidget()
+        self._empty = EmptyState("history", "No uploads recorded yet",
+                                 "Series you upload show up here. Sync from MangaDot to pull in earlier uploads.")
+        self._table_stack.addWidget(self._empty)
+        self._table_stack.addWidget(self.table)
+        outer.addWidget(self._table_stack, 1)
 
         # 5. Bottom Status and Control Row
-        bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(10)
-
-        self.status_label = QLabel("")
-        self.status_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-size: 12px;")
-        bottom_row.addWidget(self.status_label)
-        bottom_row.addStretch(1)
-
-        self.close_btn = QPushButton("Close")
+        footer = FooterBar("")
+        self.status_label = footer.note
+        self.close_btn = action_button("Close", "secondary")
+        self.close_btn.setMinimumWidth(100)
         self.close_btn.clicked.connect(self.accept)
-        bottom_row.addWidget(self.close_btn)
-
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.close_btn)
+        outer.addWidget(footer)
 
     def _load_data(self):
         """Loads all tracked series from storage and populates the table."""
@@ -292,19 +295,15 @@ class UploadHistoryDialog(QDialog):
 
             # Column 0: Origin Pill
             origin_kind = "neutral"
-            flag = "🌐 "
+            flag = ""
             if origin in ("KR", "KOREA", "KOREAN"):
                 origin_kind = "violet"
-                flag = "🇰🇷 "
             elif origin in ("JP", "JAPAN", "JAPANESE"):
                 origin_kind = "danger"
-                flag = "🇯🇵 "
             elif origin in ("CN", "CHINA", "CHINESE"):
                 origin_kind = "warning"
-                flag = "🇨🇳 "
             elif origin in ("EN", "ENGLISH"):
                 origin_kind = "info"
-                flag = "🇬🇧 "
 
             origin_pill = StatusPill(f"{flag}{origin}", kind=origin_kind)
             origin_container = self._center_widget(origin_pill)
@@ -367,13 +366,15 @@ class UploadHistoryDialog(QDialog):
             act_layout.setContentsMargins(6, 4, 6, 4)
             act_layout.setSpacing(6)
 
-            btn_page = make_flat_link(QPushButton("📖 Series"), color=Color.TEXT_PRIMARY)
-            btn_page.setFixedHeight(28)
+            btn_page = action_button("Series", "flat", "book", "Open the series page on MangaDot")
+            btn_page.setMinimumHeight(30)
+            btn_page.setFixedHeight(30)
             btn_page.clicked.connect(lambda _, m=mid: webbrowser.open(f"https://mangadot.net/manga/{m}"))
             act_layout.addWidget(btn_page)
 
-            btn_manage = make_flat_link(QPushButton("📤 Manage"), color=Color.ACCENT)
-            btn_manage.setFixedHeight(28)
+            btn_manage = action_button("Manage", "flat", "edit", "Your uploads of this series on MangaDot")
+            btn_manage.setMinimumHeight(30)
+            btn_manage.setFixedHeight(30)
             user_target = self.username or "elsu"
             btn_manage.clicked.connect(
                 lambda _, u=user_target, m=mid: webbrowser.open(f"https://mangadot.net/user/{u}/uploads?series={m}")
@@ -384,6 +385,8 @@ class UploadHistoryDialog(QDialog):
             self.table.setRowHeight(row, 54 if alt_titles else 46)
 
         self.status_label.setText(f"Showing {len(self._filtered_series)} of {len(self._all_series)} tracked series")
+        if hasattr(self, "_table_stack"):
+            self._table_stack.setCurrentIndex(1 if self._all_series else 0)
 
     def _center_widget(self, widget: QWidget) -> QWidget:
         wrap = QWidget()
@@ -424,7 +427,7 @@ class UploadHistoryDialog(QDialog):
 
     def _on_sync_finished(self):
         self.btn_sync.setEnabled(True)
-        self.status_label.setText("✅ MangaDot API sync completed successfully.")
+        self.status_label.setText("MangaDot sync finished.")
         
         if self._sync_thread is not None:
             self._sync_thread.quit()

@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QObject
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QProgressBar, QAbstractItemView, QMessageBox, QHeaderView,
-    QSizePolicy
+    QSizePolicy, QFrame
 )
 
 from .. import optimizer
@@ -15,6 +15,7 @@ from .. import config as config_mod
 from ..util import fmt_size, fmt_duration
 from . import thread_is_running, workers
 from .widgets import heading, StatCard, StatusPill, make_flat_link, GlassBox
+from .widgets import action_button, continue_button, FooterBar, TitledCard
 from .theme import Color
 
 COL_FILENAME = 0
@@ -138,36 +139,44 @@ class OptimizerProgressScreen(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 20, 28, 24)
-        outer.setSpacing(14)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(12)
 
         mode_desc = {
-            "standalone": "Optimizing images in place \u2014 no upload will follow.",
+            "standalone": "Optimizing images in place — no upload will follow.",
             "chained": "Optimizing images before upload continues.",
         }.get(self.settings.opt_mode, "")
-        outer.addWidget(heading("Optimizing archives", mode_desc))
+        outer.addWidget(heading("Optimizing archives", mode_desc, glyph="speed"))
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(10)
-        self.stat_optimized = StatCard("0", "Optimized", kind="success")
-        self.stat_skipped = StatCard("0", "Skipped")
-        self.stat_errors = StatCard("0", "Errors", kind="danger")
-        self.stat_saved = StatCard("0 B", "Saved", kind="accent")
+        self.stat_optimized = StatCard("0", "Optimized", kind="success", glyph="check", clickable=False)
+        self.stat_skipped = StatCard("0", "Skipped", glyph="forward", clickable=False)
+        self.stat_errors = StatCard("0", "Errors", kind="danger", glyph="error", clickable=False)
+        self.stat_saved = StatCard("0 B", "Saved", kind="accent", glyph="download", clickable=False)
         for card in (self.stat_optimized, self.stat_skipped, self.stat_errors, self.stat_saved):
-            stats_row.addWidget(card)
+            stats_row.addWidget(card, 1)
         outer.addLayout(stats_row)
 
-        self.status_label = QLabel("Initializing optimizer\u2026")
+        progress_panel = QFrame()
+        progress_panel.setProperty("glass", "true")
+        panel = QVBoxLayout(progress_panel)
+        panel.setContentsMargins(14, 10, 14, 12)
+        panel.setSpacing(8)
+        self.status_label = QLabel("Initializing optimizer…")
         self.status_label.setWordWrap(True)
         self.status_label.setProperty("role", "subheading")
-        outer.addWidget(self.status_label)
+        panel.addWidget(self.status_label)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("%v / %m files")
         self.progress_bar.setFixedHeight(22)
-        outer.addWidget(self.progress_bar)
+        panel.addWidget(self.progress_bar)
+        outer.addWidget(progress_panel)
+
+        files_card = TitledCard("Archives", "archivesCard")
 
         self.table = QTableWidget()
         self.table.setColumnCount(5)
@@ -191,26 +200,20 @@ class OptimizerProgressScreen(QWidget):
 
         self._restore_column_order()
 
-        outer.addWidget(self.table, 1)
+        files_card.addWidget(self.table)
+        outer.addWidget(files_card, 1)
 
-        bottom_row = QHBoxLayout()
-        bottom_row.addStretch(1)
-
-        btn_text = "Finish" if self.settings.opt_mode == "standalone" else "Continue to Title Review \u2192"
-        continue_box = GlassBox(
-            tint_rgba="rgba(74, 222, 128, 18)",
-            border_color=Color.SUCCESS,
-        )
-        continue_box_layout = QHBoxLayout(continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-
-        self.done_button = make_flat_link(QPushButton(btn_text), bold=True)
+        standalone = self.settings.opt_mode == "standalone"
+        footer = FooterBar("The button unlocks when every archive is done.")
+        if standalone:
+            self.done_button = action_button("Finish", "primary", "check")
+            self.done_button.setMinimumWidth(120)
+        else:
+            self.done_button = continue_button("Continue to title review")
         self.done_button.setEnabled(False)
         self.done_button.clicked.connect(self._on_done_clicked)
-
-        continue_box_layout.addWidget(self.done_button)
-        bottom_row.addWidget(continue_box)
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.done_button)
+        outer.addWidget(footer)
 
     def _restore_column_order(self):
         cfg = config_mod.load_config()
