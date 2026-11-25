@@ -10,13 +10,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QStackedWidget, QMessageBox, QWidget,
+    QApplication, QMainWindow, QStackedWidget, QMessageBox, QWidget, QHBoxLayout,
     QVBoxLayout, QFileDialog, QSpacerItem, QSizePolicy, QDialog
 )
 
 from mangadot_app.gui import theme
 from mangadot_app.gui import thread_is_running
-from mangadot_app.gui.widgets import Backdrop, StepStrip, ProfileLoginPage
+from mangadot_app.gui.widgets import Backdrop, StepStrip, ProfileLoginPage, EmptyState
 from mangadot_app.gui.picker_screen import PickerScreen
 from mangadot_app.gui.subset_picker_screen import SubsetPickerScreen
 from mangadot_app.gui.login_screen import LoginScreen
@@ -181,7 +181,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings):
         super().__init__()
         self.setWindowTitle("MangaDot Uploader")
-        self.resize(1172, 602)
+        self.setMinimumSize(760, 500)
         self.settings = settings
         self.session = None
         self.username = None
@@ -222,16 +222,23 @@ class MainWindow(QMainWindow):
         self._is_dry_run = getattr(self.settings, "launch_mode", "normal") == "dry_run"
 
         central = Backdrop()                 # gradient + soft light behind the glass panels
-        outer_layout = QVBoxLayout(central)
+        outer_layout = QHBoxLayout(central)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
 
+        # left: the step sidebar (logo, steps, Upload History, account)
         self.step_strip = StepStrip()
+        self.step_strip.history_requested.connect(self._open_upload_history)
         outer_layout.addWidget(self.step_strip)
 
+        # right: the current screen
+        content = QVBoxLayout()
+        content.setContentsMargins(10, 6, 10, 4)
         self.stack = QStackedWidget()
-        outer_layout.addWidget(self.stack, 1)
+        content.addWidget(self.stack, 1)
+        outer_layout.addLayout(content, 1)
         self.setCentralWidget(central)
+        self._fit_to_screen()                # after the sidebar exists (resizeEvent uses it)
 
         if self._is_dry_run:
             self._show_step_strip = True
@@ -243,6 +250,7 @@ class MainWindow(QMainWindow):
             )
             self.username = "Dry Run User"
             self.user_id = "0"
+            self.step_strip.set_account("Dry run \u2014 nothing is uploaded", warn=True)
             self._advance_to_manga_picker()
             
         elif self.settings.opt_mode == "standalone":
@@ -253,6 +261,31 @@ class MainWindow(QMainWindow):
             self._show_step_strip = True
             self.step_strip.setVisible(True)
             self._start_login()
+
+    def _fit_to_screen(self):
+        """Open at a comfortable size, but never larger than the screen's free
+        area (taskbar excluded) - small laptop screens included."""
+        screen = QApplication.primaryScreen()   # (self.screen() can abort Qt before the window exists)
+        if screen is None:
+            self.resize(1240, 760)
+            return
+        avail = screen.availableGeometry()
+        w = max(760, min(1280, int(avail.width() * 0.92)))
+        h = max(500, min(820, int(avail.height() * 0.88)))
+        self.resize(w, h)
+        self.move(avail.x() + (avail.width() - w) // 2, avail.y() + max(0, (avail.height() - h) // 2 - 12))
+
+    def resizeEvent(self, event):
+        # narrow window: the step sidebar shows its badges only
+        strip = getattr(self, "step_strip", None)
+        if strip is not None:
+            strip.set_compact(event.size().width() < 1000)
+        super().resizeEvent(event)
+
+    def _open_upload_history(self):
+        from mangadot_app.gui.upload_history_dialog import UploadHistoryDialog
+        dialog = UploadHistoryDialog(parent=self, session=self.session, username=self.username or "")
+        dialog.exec()
 
     _TRACKED_SCREEN_ATTRS = (
         "login_screen", "upload_progress_screen", "group_config_screen",
@@ -345,6 +378,7 @@ class MainWindow(QMainWindow):
                 )
                 self.username = "Dry Run User"
                 self.user_id = "0"
+                self.step_strip.set_account("Dry run \u2014 nothing is uploaded", warn=True)
                 self._advance_to_manga_picker()
             elif self.settings.opt_mode == "standalone":
                 self._show_step_strip = False
@@ -380,7 +414,8 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------------- login
     def _start_login(self):
         self._set_step(_STEP_LOGIN)
-        self.login_placeholder = QWidget()
+        self.login_placeholder = EmptyState("person", "Signing in\u2026",
+                                            "Looking for your MangaDot login in your browsers.")
         self._show(self.login_placeholder)
 
         self.login_screen = LoginScreen(
@@ -412,6 +447,7 @@ class MainWindow(QMainWindow):
 
     def _on_login_succeeded(self, username, user_id, session):
         self.username = username
+        self.step_strip.set_account(f"Signed in as {username}")
         self.user_id = user_id
         self.session = session
         if hasattr(self, "settings") and self.settings is not None:
