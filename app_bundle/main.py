@@ -229,6 +229,10 @@ class MainWindow(QMainWindow):
         # left: the step sidebar (logo, steps, Upload History, account)
         self.step_strip = StepStrip()
         self.step_strip.history_requested.connect(self._open_upload_history)
+        notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
+        if notifier is not None:                       # due-reminder count on the sidebar
+            notifier.due_count_changed.connect(self.step_strip.set_due_count)
+            self.step_strip.set_due_count(notifier.due_count())
         outer_layout.addWidget(self.step_strip)
 
         # right: the current screen
@@ -283,14 +287,45 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
 
     def _open_upload_history(self):
-        from mangadot_app.gui.upload_history_dialog import UploadHistoryDialog
-        dialog = UploadHistoryDialog(parent=self, session=self.session, username=self.username or "")
-        dialog.exec()
+        """Show the My uploads page (reminders + upload history) in place of
+        the current screen; its Back button returns to that screen. Built
+        fresh each time so it has the current session and account."""
+        from mangadot_app.gui.my_uploads_screen import MyUploadsPage
+        old = getattr(self, "my_uploads_page", None)
+        current = self.stack.currentWidget()
+        if old is not None:
+            if current is old:
+                old.refresh()
+                return
+            self._drop_my_uploads_page()
+        page = MyUploadsPage(session=self.session, username=self.username or "")
+        page.back_requested.connect(self._close_my_uploads)
+        notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
+        if notifier is not None:
+            page.due_count_changed.connect(lambda _n: notifier.refresh_count())
+        self.my_uploads_page = page
+        self._my_uploads_return = current
+        self._show(page)
+
+    def _close_my_uploads(self):
+        back = getattr(self, "_my_uploads_return", None)
+        if back is not None and self.stack.indexOf(back) != -1:
+            self.stack.setCurrentWidget(back)
+        self._drop_my_uploads_page()
+
+    def _drop_my_uploads_page(self):
+        page = getattr(self, "my_uploads_page", None)
+        if page is None:
+            return
+        page.stop_background_work()
+        self.stack.removeWidget(page)
+        page.deleteLater()
+        self.my_uploads_page = None
 
     _TRACKED_SCREEN_ATTRS = (
         "login_screen", "upload_progress_screen", "group_config_screen",
         "picker_screen", "optimizer_screen", "subset_picker_screen",
-        "summary_screen", "title_review_screen", "profile_card",
+        "summary_screen", "title_review_screen", "profile_card", "my_uploads_page",
     )
 
     def _teardown_screens(self, remove_from_stack=False):
@@ -367,6 +402,8 @@ class MainWindow(QMainWindow):
             self.title_review_screen = None
             self.login_screen = None
             self.profile_card = None
+            self.my_uploads_page = None
+            self._my_uploads_return = None
 
             if self._is_dry_run:
                 self._show_step_strip = True
@@ -1152,6 +1189,24 @@ def main():
     app.setPalette(theme.dark_palette())
     app.setFont(theme.base_font())
     app.setStyleSheet(theme.stylesheet())
+
+    # Upload reminders: checked every minute while the app is open, on every
+    # screen. Clicking a notification opens My uploads in the newest window.
+    from mangadot_app.gui.reminder_notifier import ReminderNotifier
+    app._reminder_notifier = ReminderNotifier(app)
+
+    def _open_my_uploads_from_notification():
+        windows = [w for w in getattr(app, "_mangadot_windows", []) if w.isVisible()]
+        if not windows:
+            return
+        window = windows[-1]
+        window.showNormal()
+        window.raise_()
+        window.activateWindow()
+        window._open_upload_history()
+
+    app._reminder_notifier.open_requested.connect(_open_my_uploads_from_notification)
+    app._reminder_notifier.start()
 
     # Settings dialog stays on screen after Continue instead of closing -
     # it only auto-minimizes once the main uploader window actually has
