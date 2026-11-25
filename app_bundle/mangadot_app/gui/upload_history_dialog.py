@@ -114,16 +114,20 @@ class _ApiSyncWorker(QObject):
         self.finished.emit()
 
 
-class UploadHistoryDialog(QDialog):
-    """Interactive Upload History Viewer and MangaDot Cloud Sync Manager."""
+class UploadHistoryPanel(QWidget):
+    """The upload history (stats, search, series table, MangaDot sync) as a
+    widget: shown in UploadHistoryDialog and on the My uploads page.
 
-    def __init__(self, parent=None, session=None, username: Optional[str] = None):
+    row_action: optional (label, glyph, tooltip, callback(series_dict)) for an
+    extra button on every row (the page uses it for 'Remind')."""
+
+    def __init__(self, parent=None, session=None, username: Optional[str] = None,
+                 show_heading: bool = True, row_action=None):
         super().__init__(parent)
         self.session = session
         self.username = username or ""
-        self.setWindowTitle("MangaDot Uploader \u2014 Upload History")
-        self.resize(1080, 680)
-        self.setMinimumSize(920, 520)
+        self._show_heading = show_heading
+        self._row_action = row_action
 
         self._dark_input_style = theme.dark_input_style()
         self._all_series: List[Dict[str, Any]] = []
@@ -137,14 +141,15 @@ class UploadHistoryDialog(QDialog):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(22, 20, 22, 18)
-        outer.setSpacing(14)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(12)
 
         # 1. Header
-        outer.addWidget(heading(
-            "Upload History & Cloud Sync",
-            "View recorded series, check uploaded chapters, and manage your releases on MangaDot."
-        ))
+        if self._show_heading:
+            outer.addWidget(heading(
+                "Upload History & Cloud Sync",
+                "View recorded series, check uploaded chapters, and manage your releases on MangaDot."
+            ))
 
         # 2. Stat Cards Row
         stats_row = QHBoxLayout()
@@ -153,8 +158,7 @@ class UploadHistoryDialog(QDialog):
         self.stat_series = StatCard("0", "Series Tracked", kind="accent", glyph="library", clickable=False)
         self.stat_chapters = StatCard("0", "Chapters Uploaded", kind="success", glyph="upload", clickable=False)
 
-        user_display = self.username or "elsu"
-        self.stat_user = StatCard(user_display, "Active Account", kind="neutral", glyph="person")
+        self.stat_user = StatCard(self.username or "Not signed in", "Active Account", kind="neutral", glyph="person")
         self.stat_user.setToolTip("Open your uploads on MangaDot")
         self.stat_user.clicked.connect(self._on_open_user_uploads)
 
@@ -219,7 +223,12 @@ class UploadHistoryDialog(QDialog):
         self.table.setColumnWidth(5, 145)
 
         header.setSectionResizeMode(6, QHeaderView.Fixed)  # Actions
-        self.table.setColumnWidth(6, 215)
+        self.table.setColumnWidth(6, 230 if self._row_action else 215)
+        if self._row_action:
+            # on the My uploads page: room for the title and the extra button
+            # (the ID is still searchable; the upload time is in the title tooltip)
+            self.table.setColumnHidden(2, True)
+            self.table.setColumnHidden(5, True)
 
         # the table, or a hint while nothing is recorded yet
         self._table_stack = QStackedWidget()
@@ -229,14 +238,9 @@ class UploadHistoryDialog(QDialog):
         self._table_stack.addWidget(self.table)
         outer.addWidget(self._table_stack, 1)
 
-        # 5. Bottom Status and Control Row
-        footer = FooterBar("")
-        self.status_label = footer.note
-        self.close_btn = action_button("Close", "secondary")
-        self.close_btn.setMinimumWidth(100)
-        self.close_btn.clicked.connect(self.accept)
-        footer.addWidget(self.close_btn)
-        outer.addWidget(footer)
+        # 5. status line (the dialog / page put it in their footer)
+        self.status_label = QLabel("")
+        self.status_label.setProperty("role", "muted")
 
     def _load_data(self):
         """Loads all tracked series from storage and populates the table."""
@@ -255,8 +259,10 @@ class UploadHistoryDialog(QDialog):
                 if s.get("username"):
                     self.username = s["username"]
                     break
-        user_display = self.username or "elsu"
-        self.stat_user.set_value(user_display)
+        self.stat_user.set_value(self.username or "Not signed in")
+        # no account known: there is no 'my uploads' page to open
+        self.btn_open_uploads.setEnabled(bool(self.username))
+        self.stat_user.setToolTip("Open your uploads on MangaDot" if self.username else "")
 
         self._apply_filter()
 
@@ -359,6 +365,8 @@ class UploadHistoryDialog(QDialog):
             time_item.setTextAlignment(Qt.AlignCenter)
             time_item.setForeground(QColor(Color.TEXT_MUTED))
             self.table.setItem(row, 5, time_item)
+            if self._row_action:                    # those two columns are hidden here
+                title_widget.setToolTip(f"Manga ID {mid} - last uploaded {timestamp}")
 
             # Column 6: Action Buttons
             act_widget = QWidget()
@@ -366,20 +374,32 @@ class UploadHistoryDialog(QDialog):
             act_layout.setContentsMargins(6, 4, 6, 4)
             act_layout.setSpacing(6)
 
-            btn_page = action_button("Series", "flat", "book", "Open the series page on MangaDot")
+            compact = bool(self._row_action)          # icon-only next to the extra button
+            btn_page = action_button("" if compact else "Series", "flat", "book", "Open the series page on MangaDot")
             btn_page.setMinimumHeight(30)
             btn_page.setFixedHeight(30)
             btn_page.clicked.connect(lambda _, m=mid: webbrowser.open(f"https://mangadot.net/manga/{m}"))
             act_layout.addWidget(btn_page)
 
-            btn_manage = action_button("Manage", "flat", "edit", "Your uploads of this series on MangaDot")
+            btn_manage = action_button("" if compact else "Manage", "flat", "edit", "Your uploads of this series on MangaDot")
             btn_manage.setMinimumHeight(30)
             btn_manage.setFixedHeight(30)
-            user_target = self.username or "elsu"
-            btn_manage.clicked.connect(
-                lambda _, u=user_target, m=mid: webbrowser.open(f"https://mangadot.net/user/{u}/uploads?series={m}")
-            )
+            if self.username:
+                btn_manage.clicked.connect(
+                    lambda _, u=self.username, m=mid: webbrowser.open(f"https://mangadot.net/user/{u}/uploads?series={m}")
+                )
+            else:
+                btn_manage.setEnabled(False)
+                btn_manage.setToolTip("Sign in to manage your uploads")
             act_layout.addWidget(btn_manage)
+
+            if self._row_action:
+                label, glyph, tip, callback = self._row_action
+                btn_extra = action_button(label, "flat", glyph, tip)
+                btn_extra.setMinimumHeight(30)
+                btn_extra.setFixedHeight(30)
+                btn_extra.clicked.connect(lambda _, ser=dict(s): callback(ser))
+                act_layout.addWidget(btn_extra)
 
             self.table.setCellWidget(row, 6, act_widget)
             self.table.setRowHeight(row, 54 if alt_titles else 46)
@@ -397,9 +417,12 @@ class UploadHistoryDialog(QDialog):
         return wrap
 
     def _on_open_user_uploads(self):
-        user = self.username or "elsu"
-        url = f"https://mangadot.net/user/{user}/uploads"
-        webbrowser.open(url)
+        if not self.username:
+            return
+        webbrowser.open(f"https://mangadot.net/user/{self.username}/uploads")
+
+    def reload(self):
+        self._load_data()
 
     def _on_sync_from_api(self):
         if self._sync_thread is not None and thread_is_running(self._sync_thread):
@@ -438,10 +461,44 @@ class UploadHistoryDialog(QDialog):
         # Reload table with updated metadata
         self._load_data()
 
-    def closeEvent(self, event):
+    def stop_background_work(self):
         if self._sync_worker is not None:
             self._sync_worker.stop()
         if self._sync_thread is not None and thread_is_running(self._sync_thread):
             self._sync_thread.quit()
             self._sync_thread.wait(1500)
+
+
+class UploadHistoryDialog(QDialog):
+    """Upload History in its own window (from the settings screen)."""
+
+    def __init__(self, parent=None, session=None, username: Optional[str] = None):
+        super().__init__(parent)
+        self.setWindowTitle("MangaDot Uploader \u2014 Upload History")
+        self.resize(1080, 680)
+        self.setMinimumSize(920, 520)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 18)
+        outer.setSpacing(14)
+        self.panel = UploadHistoryPanel(self, session=session, username=username)
+        outer.addWidget(self.panel, 1)
+        footer = FooterBar("")
+        footer.note.deleteLater()
+        footer.note = self.panel.status_label
+        footer._row.insertWidget(0, self.panel.status_label, 1)
+        self.close_btn = action_button("Close", "secondary")
+        self.close_btn.setMinimumWidth(100)
+        self.close_btn.clicked.connect(self.accept)
+        footer.addWidget(self.close_btn)
+        outer.addWidget(footer)
+
+    def __getattr__(self, name):
+        # table, search_input, stat_* ... live on the panel
+        panel = self.__dict__.get("panel")
+        if panel is not None and not name.startswith("__"):
+            return getattr(panel, name)
+        raise AttributeError(name)
+
+    def closeEvent(self, event):
+        self.panel.stop_background_work()
         super().closeEvent(event)
