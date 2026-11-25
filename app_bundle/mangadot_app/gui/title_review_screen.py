@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QColor, QAction, QFont
 from .widgets import Card, heading, section_label, hint_label, make_flat, GlassBox, make_flat_link, DialogSafeLineEdit, attach_combo_dots_overlay, GroupPillWidget
+from .widgets import (action_button, back_button, continue_button, FooterBar, glyph_icon,
+                      glyph_label)
 from .. import parser as parser_mod
 from .. import util
 from .. import config as config_mod
@@ -309,11 +311,11 @@ class _GroupPickerDialog(QDialog):
         self.search_input.returnPressed.connect(self._on_search)
         search_row.addWidget(self.search_input, 1)
 
-        self.search_glass = GlassBox(tint_rgba="rgba(92, 225, 230, 18)", border_color=Color.ACCENT_SOFT_BORDER)
+        self.search_glass = QWidget()   # plain holder for the Search button
         self.search_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         search_glass_layout = QHBoxLayout(self.search_glass)
-        search_glass_layout.setContentsMargins(16, 4, 16, 4)
-        self.search_button = make_flat_link(QPushButton("Search"), color=Color.ACCENT, hover_color=Color.ACCENT_HOVER, bold=True)
+        search_glass_layout.setContentsMargins(0, 0, 0, 0)
+        self.search_button = action_button("Search", "primary", "search")
         self.search_button.setAutoDefault(False)
         self.search_button.setDefault(False)
         self.search_button.clicked.connect(self._on_search)
@@ -703,52 +705,52 @@ class TitleReviewScreen(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 20, 28, 24)
-        outer.setSpacing(14)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(12)
 
         title = "Preview parsed files" if self.preview_only else "Review before uploading"
         subtitle = (
-            "Dry run \u2014 nothing will be uploaded. This is exactly how MangaDot will see your files."
+            "Dry run — nothing will be uploaded. This is exactly how MangaDot will see your files."
             if self.preview_only else
             "Double-click a title to edit it, right-click for more options, or use the tools below."
         )
         outer.addWidget(heading(title, subtitle))
 
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(10)
+        # summary on the left, title tools on the right, in one glass strip
+        tools = QFrame()
+        tools.setProperty("glass", "true")
+        stats_row = QHBoxLayout(tools)
+        stats_row.setContentsMargins(14, 8, 10, 8)
+        stats_row.setSpacing(8)
+        stats_row.addWidget(glyph_label("library", Color.ACCENT, 16))
         self.summary_label = QLabel("")
-        self.summary_label.setProperty("role", "subheading")
+        self.summary_label.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
         stats_row.addWidget(self.summary_label)
         stats_row.addStretch(1)
-        outer.addLayout(stats_row)
+
+        if not self.preview_only:
+            self.global_remove_btn = action_button("Remove phrase · all", "secondary", "edit",
+                                                   "Remove a word or phrase from every title")
+            self.global_remove_btn.clicked.connect(self._on_global_remove)
+            self.ranged_remove_btn = action_button("Remove phrase · selected", "secondary", "edit",
+                                                   "Remove a word or phrase from the selected rows' titles")
+            self.ranged_remove_btn.clicked.connect(self._on_ranged_remove)
+            self.redo_group_btn = action_button("Redo titles · selected", "secondary", "refresh",
+                                                "Guess the selected rows' titles again")
+            self.redo_group_btn.clicked.connect(self._on_redo_selected)
+            for btn in (self.global_remove_btn, self.ranged_remove_btn, self.redo_group_btn):
+                btn.setMinimumHeight(34)
+                stats_row.addWidget(btn)
+        outer.addWidget(tools)
 
         self.warning_label = QLabel("")
         self.warning_label.setWordWrap(True)
         self.warning_label.setProperty("role", "warning")
+        self.warning_label.setStyleSheet(
+            f"background-color: rgba(251, 191, 36, 18); border: 1px solid rgba(251, 191, 36, 90);"
+            f" border-radius: {theme.RADIUS_MD}px; padding: 9px 12px;")
         self.warning_label.setVisible(False)
         outer.addWidget(self.warning_label)
-
-        if not self.preview_only:
-            toolbar_card = Card()
-            toolbar = QHBoxLayout()
-            toolbar.setSpacing(8)
-            self.global_remove_btn = make_flat(QPushButton("Remove word/phrase \u2014 all titles\u2026"))
-            self.global_remove_btn.clicked.connect(self._on_global_remove)
-            self.ranged_remove_btn = make_flat(QPushButton("Remove word/phrase \u2014 selected\u2026"))
-            self.ranged_remove_btn.clicked.connect(self._on_ranged_remove)
-            self.redo_group_btn = make_flat(QPushButton("Redo title \u2014 selected\u2026"))
-            self.redo_group_btn.clicked.connect(self._on_redo_selected)
-            toolbar.addWidget(self.global_remove_btn)
-            toolbar.addWidget(self.ranged_remove_btn)
-            toolbar.addWidget(self.redo_group_btn)
-            toolbar.addStretch(1)
-            
-            hint = hint_label("Select rows + Delete to exclude \u00b7 right-click for more")
-            hint.setWordWrap(False)
-            toolbar.addWidget(hint)
-            
-            toolbar_card.addLayout(toolbar)
-            outer.addWidget(toolbar_card)
 
         self.table = QTableWidget()
         self.table.setColumnCount(6)
@@ -813,16 +815,16 @@ class TitleReviewScreen(QWidget):
 
             options_row.addStretch(1)
 
-            self.skip_existing_button = QPushButton("Skip files already on MangaDot")
-            self.skip_existing_button.setCursor(Qt.PointingHandCursor)
+            self.skip_existing_button = action_button("Skip files already on MangaDot", "secondary", "filter")
             self.skip_existing_button.setAutoDefault(False)
+            self.skip_existing_button.setIcon(glyph_icon("filter", Color.WARNING, 16))
             self.skip_existing_button.setStyleSheet(f"""
                 QPushButton {{
                     background-color: rgba(251, 191, 36, 18);
                     color: {Color.WARNING};
-                    border: 1px solid {Color.WARNING};
-                    border-radius: {theme.RADIUS_SM}px;
-                    padding: 5px 14px;
+                    border: 1px solid rgba(251, 191, 36, 120);
+                    border-radius: {theme.RADIUS_MD}px;
+                    padding: 6px 14px;
                     font-weight: 600;
                 }}
                 QPushButton:hover {{
@@ -832,50 +834,26 @@ class TitleReviewScreen(QWidget):
             self.skip_existing_button.setVisible(False)
             self.skip_existing_button.clicked.connect(self._on_skip_existing_clicked)
             options_row.addWidget(self.skip_existing_button)
-        else:
-            options_row.addStretch(1)
+            outer.addLayout(options_row)
 
-        outer.addLayout(options_row)
-
-        bottom_row = QHBoxLayout()
+        footer = FooterBar("Click Done to go back."
+                           if self.preview_only else
+                           "Select rows and press Delete to leave them out · right-click for more.")
         if not self.preview_only:
-            self.back_button = QPushButton("Back")
-            self.back_button.setCursor(Qt.PointingHandCursor)
+            self.back_button = back_button()
             self.back_button.setAutoDefault(False)
-            self.back_button.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: transparent; 
-                    color: {Color.TEXT_PRIMARY}; 
-                    border: 1px solid {theme.GLASS_BORDER}; 
-                    border-radius: {theme.RADIUS_SM}px; 
-                    padding: 6px 18px;
-                }}
-                QPushButton:hover {{
-                    background-color: {theme.GLASS_BG_HOVER};
-                }}
-            """)
             self.back_button.clicked.connect(self.back_requested.emit)
-            bottom_row.addWidget(self.back_button)
-        bottom_row.addStretch(1)
-
-        proceed_box = GlassBox(
-            tint_rgba="rgba(74, 222, 128, 18)", 
-            border_color=Color.SUCCESS, 
-        )
-        proceed_box_layout = QHBoxLayout(proceed_box)
-        proceed_box_layout.setContentsMargins(14, 6, 14, 6)
+            footer.add_left(self.back_button)
 
         if self.preview_only:
-            self.proceed_button = make_flat_link(QPushButton("Done"), bold=True)
+            self.proceed_button = action_button("Done", "primary", "check")
+            self.proceed_button.setMinimumWidth(120)
             self.proceed_button.clicked.connect(lambda: self.review_finished.emit(self.files))
         else:
-            self.proceed_button = make_flat_link(QPushButton("Proceed with upload"), bold=True)
+            self.proceed_button = continue_button("Proceed with upload", "upload")
             self.proceed_button.clicked.connect(self._on_proceed)
-            
-        proceed_box_layout.addWidget(self.proceed_button)
-        bottom_row.addWidget(proceed_box)
-        
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.proceed_button)
+        outer.addWidget(footer)
 
         self._populating = False
 
@@ -922,7 +900,7 @@ class TitleReviewScreen(QWidget):
         lang_width = max(
             (metrics.horizontalAdvance(f.get("language") or "-") for f in self.files), default=0
         )
-        self.table.setColumnWidth(COL_LANGUAGE, min(max(lang_width + 28, 70), 140))
+        self.table.setColumnWidth(COL_LANGUAGE, min(max(lang_width + 28, 104), 140))   # header "Language" fits
 
         self.table.setColumnWidth(COL_NUMBER, 90)
         self.table.setColumnWidth(COL_SIZE, 100)
