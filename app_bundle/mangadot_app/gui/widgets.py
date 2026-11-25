@@ -120,7 +120,7 @@ GLYPHS = {
     "globe": "\uE774", "sync": "\uE895", "pause": "\uE769", "play": "\uE768", "stop": "\uE71A",
     "delete": "\uE74D", "filter": "\uE71C", "sort": "\uE8CB", "clock": "\uE823", "error": "\uE783",
     "tag": "\uE8EC", "book": "\uE82D", "image": "\uEB9F", "save": "\uE74E", "copy": "\uE8C8",
-    "cancel": "\uE711", "lightning": "\uE945",
+    "cancel": "\uE711", "lightning": "\uE945", "bell": "\uEA8F", "calendar": "\uE787",
 }
 _ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 _icon_family = None
@@ -625,15 +625,30 @@ class StepStrip(QFrame):
                 self._connectors.append(conn)
         outer.addStretch(1)
 
-        self.history_button = QPushButton("Upload History")
+        # My uploads (series history + reminders), with a count of due reminders
+        history_row = QHBoxLayout()
+        history_row.setContentsMargins(0, 0, 0, 0)
+        history_row.setSpacing(4)
+        self.history_button = QPushButton("My uploads")
         self.history_button.setProperty("variant", "flat")
         self.history_button.setCursor(Qt.PointingHandCursor)
-        ic = glyph_icon("history", Color.TEXT_SECONDARY, 16)
+        self.history_button.setToolTip("Your uploaded series and upload reminders")
+        ic = glyph_icon("library", Color.TEXT_SECONDARY, 16)
         if not ic.isNull():
             self.history_button.setIcon(ic)
         self.history_button.setStyleSheet("text-align: left; padding-left: 12px;")
         self.history_button.clicked.connect(self.history_requested)
-        outer.addWidget(self.history_button)
+        history_row.addWidget(self.history_button, 1)
+        self.due_badge = QLabel("")
+        self.due_badge.setAlignment(Qt.AlignCenter)
+        self.due_badge.setMinimumWidth(22)
+        self.due_badge.setFixedHeight(20)
+        self.due_badge.setStyleSheet(
+            f"background-color: {Color.WARNING}; color: #1a1300; border-radius: 10px;"
+            " font-size: 11px; font-weight: 700; padding: 0 6px;")
+        self.due_badge.setVisible(False)
+        history_row.addWidget(self.due_badge, 0, Qt.AlignVCenter)
+        outer.addLayout(history_row)
 
         self.account = QLabel("")
         self.account.setWordWrap(True)
@@ -653,6 +668,12 @@ class StepStrip(QFrame):
             f" padding: 8px 10px; color: {color}; font-size: 12px;")
         self.account.setVisible(bool(text) and not self.compact)
 
+    def set_due_count(self, count):
+        """How many upload reminders are due (hidden at 0)."""
+        self.due_badge.setText(str(count) if count else "")
+        self.due_badge.setVisible(bool(count))
+        self.due_badge.setToolTip(f"{count} upload reminder{'s' if count != 1 else ''} due" if count else "")
+
     def set_compact(self, compact):
         """Badges only, for narrow windows (the page gets the room)."""
         if compact == self.compact:
@@ -664,7 +685,7 @@ class StepStrip(QFrame):
         for row, label, hint in self._rows:
             label.setVisible(not compact)
             hint.setVisible(not compact)
-        self.history_button.setText("" if compact else "Upload History")
+        self.history_button.setText("" if compact else "My uploads")
         self.account.setVisible(bool(self.account.text()) and not compact)
 
     def set_current(self, index):
