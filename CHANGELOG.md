@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **New look (GUI):** a modern dark "glass" design - translucent panels over a soft gradient backdrop, glossy cyan buttons with a glow, a glass step bar with the MangaDot logo, glass stat tiles and toggles, cleaner tables and inputs. Nothing about how uploading works has changed.
+
+### Fixed
+- The startup settings showed "Network _Debugging" instead of "Network & Debugging".
+
 ## [2.2.0] - 2026-11-13
 
 ### Added
