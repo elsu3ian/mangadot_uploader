@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from mangadot_app.gui import theme
 from mangadot_app.gui import thread_is_running
-from mangadot_app.gui.widgets import StepStrip, ProfileLoginPage
+from mangadot_app.gui.widgets import Backdrop, StepStrip, ProfileLoginPage
 from mangadot_app.gui.picker_screen import PickerScreen
 from mangadot_app.gui.subset_picker_screen import SubsetPickerScreen
 from mangadot_app.gui.login_screen import LoginScreen
@@ -221,7 +221,7 @@ class MainWindow(QMainWindow):
         # Determine mode
         self._is_dry_run = getattr(self.settings, "launch_mode", "normal") == "dry_run"
 
-        central = QWidget()
+        central = Backdrop()                 # gradient + soft light behind the glass panels
         outer_layout = QVBoxLayout(central)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)

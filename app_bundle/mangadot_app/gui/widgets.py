@@ -9,8 +9,11 @@ import html
 import logging
 import threading
 
-from PySide6.QtCore import Qt, Signal, QUrl, QObject, QByteArray, QSize, QBuffer
-from PySide6.QtGui import QColor, QPainter, QPixmap, QIcon, QMovie, QPainterPath
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal, QUrl, QObject, QByteArray, QSize, QBuffer, QPointF
+from PySide6.QtGui import (QColor, QPainter, QPixmap, QIcon, QMovie, QPainterPath, QLinearGradient,
+                           QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -26,21 +29,23 @@ from .. import image_cache
 _GLOSSY_CYAN_BUTTON_STYLE = """
 QPushButton {
     color: #eafffb;
-    background-color: rgba(103, 232, 249, 34);
-    border: 1px solid rgba(103, 232, 249, 100);
-    border-top: 1px solid rgba(180, 246, 255, 130);
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(103, 232, 249, 70), stop:1 rgba(103, 232, 249, 30));
+    border: 1px solid rgba(103, 232, 249, 120);
+    border-top: 1px solid rgba(190, 248, 255, 160);
     border-radius: 10px;
     font-weight: 600;
     font-size: 13px;
     padding: 6px 18px;
 }
 QPushButton:hover {
-    background-color: rgba(103, 232, 249, 55);
-    border: 1px solid rgba(103, 232, 249, 160);
-    border-top: 1px solid rgba(200, 250, 255, 170);
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(103, 232, 249, 95), stop:1 rgba(103, 232, 249, 50));
+    border: 1px solid rgba(103, 232, 249, 180);
+    border-top: 1px solid rgba(210, 252, 255, 200);
 }
 QPushButton:pressed {
-    background-color: rgba(103, 232, 249, 75);
+    background-color: rgba(103, 232, 249, 85);
     border: 1px solid rgba(103, 232, 249, 190);
 }
 QPushButton:disabled {
@@ -144,12 +149,10 @@ class Card(QFrame):
         self._layout.setContentsMargins(24, 20, 24, 20) 
         self._layout.setSpacing(12)
 
-        # Softer, slightly wider drop shadow to compensate for the removed border line
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(32)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 80))
-        self.setGraphicsEffect(shadow)
+        # Glass look comes from QFrame[card="true"] in theme.stylesheet() (translucent
+        # fill + hairline border with a brighter top edge). No drop shadow: a shadow
+        # effect re-renders everything inside the card through a pixmap on every
+        # repaint, which blurs text on scaled screens and costs time on busy tables.
 
     def layout(self):
         return self._layout
@@ -159,6 +162,29 @@ class Card(QFrame):
 
     def addLayout(self, l):
         self._layout.addLayout(l)
+
+
+class Backdrop(QWidget):
+    """The window background behind the glass panels: a dark vertical gradient with
+    two soft light spots (cyan top right, violet bottom left). Children stay
+    transparent (see theme.stylesheet()), so every screen sits on it."""
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        r = self.rect()
+        g = QLinearGradient(0, 0, 0, r.height())
+        g.setColorAt(0, QColor(theme.BACKDROP_TOP))
+        g.setColorAt(1, QColor(theme.BACKDROP_BOTTOM))
+        p.fillRect(r, g)
+        for (cx, cy, rad), rgba in (((r.width() * 0.92, r.height() * 0.02, max(r.width(), 600) * 0.55),
+                                     theme.GLOW_CYAN),
+                                    ((r.width() * 0.18, r.height() * 1.02, max(r.width(), 600) * 0.5),
+                                     theme.GLOW_VIOLET)):
+            rg = QRadialGradient(QPointF(cx, cy), rad)
+            rg.setColorAt(0, QColor(*rgba))
+            rg.setColorAt(1, QColor(rgba[0], rgba[1], rgba[2], 0))
+            p.fillRect(r, rg)
+        p.end()
 
 
 class Divider(QFrame):
@@ -299,34 +325,45 @@ class StepBadge(QLabel):
         self._text = text
         self.number = number
         self.setAlignment(Qt.AlignCenter)
-        self.setFixedSize(22, 22)
+        self.setFixedSize(24, 24)
         self.set_state("upcoming")
 
     def set_state(self, state):
         # state: 'upcoming' | 'current' | 'done'
         if state == "done":
-            # Finished steps fill solid green (traffic-light green) rather
-            # than the cyan accent - a completed stage should read as
-            # unambiguously "done", distinct from "current" (still cyan).
+            # Finished steps read as unambiguously "done" (green), distinct
+            # from "current" (glowing cyan).
             self.setStyleSheet(
-                f"background-color: {Color.SUCCESS}; color: {Color.TEXT_ON_SUCCESS}; "
-                f"border-radius: 11px; font-weight: 700; font-size: 11px;"
+                "background-color: rgba(74, 222, 128, 40); color: #c9f7da; "
+                "border: 1px solid rgba(74, 222, 128, 150); border-radius: 12px; "
+                "font-weight: 700; font-size: 11px;"
             )
             self.setText("\u2713")
         elif state == "current":
             self.setStyleSheet(
-                f"background-color: transparent; color: {Color.ACCENT}; "
-                f"border: 2px solid {Color.ACCENT}; border-radius: 11px; "
-                f"font-weight: 700; font-size: 11px;"
+                "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+                "stop:0 rgba(103, 232, 249, 120), stop:1 rgba(103, 232, 249, 55)); "
+                "color: #eafffb; border: 1px solid rgba(190, 248, 255, 200); border-radius: 12px; "
+                "font-weight: 700; font-size: 11px;"
             )
             self.setText(str(self.number))
         else:
             self.setStyleSheet(
-                f"background-color: transparent; color: {Color.TEXT_MUTED}; "
-                f"border: 2px solid {Color.BORDER}; border-radius: 11px; "
+                f"background-color: {theme.GLASS_BG}; color: {Color.TEXT_MUTED}; "
+                f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 12px; "
                 f"font-weight: 700; font-size: 11px;"
             )
             self.setText(str(self.number))
+        glow = self.graphicsEffect()
+        if state == "current":
+            if glow is None:
+                glow = QGraphicsDropShadowEffect(self)
+                glow.setBlurRadius(18)
+                glow.setOffset(0, 0)
+                self.setGraphicsEffect(glow)
+            glow.setColor(QColor(103, 232, 249, 150))
+        elif glow is not None:
+            glow.setColor(QColor(0, 0, 0, 0))
 
 
 class StepStrip(QWidget):
@@ -334,12 +371,36 @@ class StepStrip(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("stepStrip")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(
+            "QWidget#stepStrip { background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            "stop:0 rgba(26, 32, 41, 215), stop:1 rgba(18, 22, 29, 190)); "
+            f"border: none; border-bottom: 1px solid {theme.GLASS_BORDER}; }}"
+        )
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(24, 12, 24, 12)
+        layout.setContentsMargins(20, 10, 24, 10)
         layout.setSpacing(0)
 
         self._badges = []
         self._connectors = []
+
+        logo = Path(__file__).resolve().parent.parent / "assets" / "mangadotnet-purple.svg"
+        if logo.is_file():
+            brand = QSvgWidget(str(logo))
+            renderer = brand.renderer()
+            size = renderer.defaultSize()
+            h = 22
+            w = int(size.width() * h / size.height()) if size.height() > 0 else 110
+            brand.setFixedSize(min(w, 140), h)
+            brand.setStyleSheet("background: transparent;")
+            layout.addWidget(brand)
+            sep = QFrame()
+            sep.setFixedSize(1, 22)
+            sep.setStyleSheet(f"background-color: {theme.GLASS_BORDER};")
+            layout.addSpacing(16)
+            layout.addWidget(sep)
+            layout.addSpacing(16)
 
         for i, name in enumerate(self.STEPS):
             item = QWidget()
@@ -350,7 +411,7 @@ class StepStrip(QWidget):
 
             badge = StepBadge(i + 1, name)
             label = QLabel(name)
-            label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-weight: 600;")
+            label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px; font-weight: 600;")
             label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
             self._badges.append((badge, label))
 
@@ -360,14 +421,14 @@ class StepStrip(QWidget):
 
             if i < len(self.STEPS) - 1:
                 conn = QFrame()
-                conn.setFixedHeight(1)
+                conn.setFixedHeight(2)
                 conn.setMinimumWidth(12)
-                conn.setStyleSheet(f"background-color: {Color.BORDER};")
+                conn.setStyleSheet(f"background-color: {theme.GLASS_BORDER}; border-radius: 1px;")
                 self._connectors.append(conn)
                 layout.addWidget(conn, 1)
 
         layout.addStretch(0)
-        self.setFixedHeight(56)
+        self.setFixedHeight(54)
         self.setMinimumWidth(0)
         self.set_current(0)
 
@@ -375,16 +436,20 @@ class StepStrip(QWidget):
         for i, (badge, label) in enumerate(self._badges):
             if i < index:
                 badge.set_state("done")
-                label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-size: 11px; font-weight: 600;")
+                label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-size: 12px; font-weight: 600;")
             elif i == index:
                 badge.set_state("current")
-                label.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-size: 11px; font-weight: 700;")
+                label.setStyleSheet(f"color: {Color.TEXT_BRIGHT}; font-size: 12px; font-weight: 700;")
             else:
                 badge.set_state("upcoming")
-                label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-weight: 600;")
+                label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px; font-weight: 600;")
         for i, conn in enumerate(self._connectors):
-            color = Color.ACCENT_SOFT_BORDER if i < index else Color.BORDER
-            conn.setStyleSheet(f"background-color: {color};")
+            if i < index:
+                style = ("background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+                         "stop:0 rgba(74, 222, 128, 140), stop:1 rgba(103, 232, 249, 140));")
+            else:
+                style = f"background-color: {theme.GLASS_BORDER};"
+            conn.setStyleSheet(style + " border-radius: 1px;")
 
 
 class EmptyState(QWidget):
@@ -441,8 +506,8 @@ class SegmentedToggle(QWidget):
         frame = QFrame()
         frame.setObjectName("segmentedToggle")
         frame.setStyleSheet(
-            f"QFrame#segmentedToggle {{ background-color: {Color.BG_INPUT}; "
-            f"border: 1px solid {Color.BORDER}; border-radius: 8px; }}"
+            f"QFrame#segmentedToggle {{ background-color: {theme.INPUT_BG}; "
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px; }}"
         )
         row = QHBoxLayout(frame)
         row.setContentsMargins(3, 3, 3, 3)
@@ -543,13 +608,17 @@ class StatCard(QFrame):
         layout.addWidget(self.caption_label)
 
     def _apply_frame_style(self):
-        border = Color.ACCENT if self._active else Color.BORDER
-        bg = Color.BG_HOVER if self._active else Color.BG_APP
-        width = 2 if self._active else 1
-        self.setStyleSheet(
-            f"QFrame#statCard {{ background-color: {bg}; "
-            f"border: {width}px solid {border}; border-radius: 9px; }}"
-        )
+        if self._active:
+            self.setStyleSheet(
+                "QFrame#statCard { background-color: rgba(92, 225, 230, 30); "
+                f"border: 1px solid {Color.ACCENT}; border-radius: 14px; }}"
+            )
+        else:
+            self.setStyleSheet(
+                f"QFrame#statCard {{ background-color: {theme.GLASS_PANEL}; "
+                f"border: 1px solid {theme.GLASS_BORDER}; border-top: 1px solid {theme.GLASS_HILITE}; "
+                f"border-radius: 14px; }}"
+            )
 
     def set_value(self, value):
         self.value_label.setText(str(value))
