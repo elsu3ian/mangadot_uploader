@@ -4,9 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **My uploads page (GUI):** "Upload History" in the sidebar is now "My uploads", a page with two views: your upload reminders, and your uploaded series (the same history, search and MangaDot sync as before). Back returns to the screen you were on.
+- **Upload reminders (GUI):** set a reminder for a series you upload regularly, with its source link: daily, every few days, or on chosen weekdays, at a set time. Add one from the page or with "Remind" on an uploaded series.
+  - While the uploader is open, a Windows notification shows when one comes due; clicking it opens My uploads. A reminder that came due while the uploader was closed shows as due the next time you open it (one notice, not one per missed day).
+  - Due reminders are listed at the top of the page with "Open source" and "Done", and the sidebar shows how many are due.
+  - Reminders are kept in `series_reminders.json` in the uploader's cache folder. Two windows (or two apps sharing the file) never notify about the same reminder twice.
+
 ### Changed
 - **New look (GUI):** every screen is redesigned in a dark "glass" style - translucent cards over a soft gradient backdrop, icons, glowing primary buttons, and stat tiles. Nothing about how uploading works has changed.
-  - The steps are now a sidebar on the left (logo, steps with hints, Upload History, and who is signed in / dry run). It folds to icons in a narrow window.
+  - The steps are now a sidebar on the left (logo, steps with hints, My uploads, and who is signed in / dry run). It folds to icons in a narrow window.
   - The window opens at a size that fits the screen, and every screen fits or scrolls instead of running off the window. Next / Back buttons sit in a bar along the bottom that stays visible.
   - Settings is a compact two-column window; sign-in, the manga picker, group credit, chapter picker, title review, upload progress, summary, optimizer, folder language and upload history all have new layouts.
 
