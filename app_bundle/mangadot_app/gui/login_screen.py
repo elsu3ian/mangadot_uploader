@@ -11,7 +11,7 @@ from PySide6.QtSvgWidgets import QSvgWidget
 from .. import auth
 from .. import debugging
 from . import thread_is_running
-from .widgets import heading, hint_label, StatusPill, make_flat_link, GlassBox
+from .widgets import heading, hint_label, StatusPill, make_flat_link, GlassBox, action_button, glyph_label
 from .theme import Color
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -61,7 +61,7 @@ class LoginScreen(QDialog):
         self.setWindowTitle("Signing in\u2026")
         self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.CustomizeWindowHint)
         self.setModal(False)
-        self.setFixedWidth(560)
+        self.setFixedWidth(540)
 
         from .. import net
         self.session = net.create_base_session(proxy_url, proxy_no_verify, debug_enabled)
@@ -73,31 +73,30 @@ class LoginScreen(QDialog):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setAlignment(Qt.AlignHCenter)
-
-        wrap = QWidget()
-        wrap.setMaximumWidth(560)
-        wrap_layout = QVBoxLayout(wrap)
-        wrap_layout.setSpacing(16)
+        outer.setContentsMargins(26, 22, 26, 20)
+        outer.setSpacing(14)
 
         brand_row = QHBoxLayout()
-        brand_row.setAlignment(Qt.AlignCenter)
         brand = QSvgWidget(str(_LOGO_PATH))
-        brand.setFixedSize(160, 32)
+        brand.setFixedSize(140, 28)
         brand_row.addWidget(brand)
-        wrap_layout.addLayout(brand_row)
+        brand_row.addStretch(1)
+        outer.addLayout(brand_row)
 
-        head = heading("Sign in", None)
-        head.layout().setAlignment(Qt.AlignCenter)
-        head.findChild(QLabel).setAlignment(Qt.AlignCenter)
-        wrap_layout.addWidget(head)
+        outer.addWidget(heading("Sign in", "No password needed — the uploader reuses the MangaDot "
+                                           "login saved in your browser."))
 
-        self.status_label = QLabel("Looking for a saved login in your browsers\u2026")
+        # live status line in a glass strip
+        status_box = QFrame()
+        status_box.setProperty("glass", "info")
+        status_row = QHBoxLayout(status_box)
+        status_row.setContentsMargins(12, 10, 12, 10)
+        status_row.setSpacing(10)
+        status_row.addWidget(glyph_label("sync", Color.ACCENT, 16), 0, Qt.AlignTop)
+        self.status_label = QLabel("Looking for a saved login in your browsers…")
         self.status_label.setWordWrap(True)
-        self.status_label.setAlignment(Qt.AlignCenter)
-        self.status_label.setProperty("role", "subheading")
-        wrap_layout.addWidget(self.status_label)
+        status_row.addWidget(self.status_label, 1)
+        outer.addWidget(status_box)
 
         self.attempt_list = QListWidget()
         self.attempt_list.setObjectName("TransparentList")
@@ -105,48 +104,42 @@ class LoginScreen(QDialog):
         self.attempt_list.setFocusPolicy(Qt.NoFocus)
         self.attempt_list.setSelectionMode(QListWidget.NoSelection)
         self.attempt_list.setMaximumHeight(220)
-        self.attempt_list.setSpacing(8)
+        self.attempt_list.setSpacing(4)
         self.attempt_list.setVisible(False)
-        wrap_layout.addWidget(self.attempt_list)
+        outer.addWidget(self.attempt_list)
 
         self.retry_row = QWidget()
         retry_layout = QHBoxLayout(self.retry_row)
-        retry_layout.setContentsMargins(0, 6, 0, 0)
+        retry_layout.setContentsMargins(0, 2, 0, 0)
         retry_layout.setSpacing(8)
 
-        retry_label = QLabel("Try a specific browser:")
+        retry_label = QLabel("Try a specific browser")
         retry_label.setProperty("role", "muted")
         self.browser_combo = QComboBox()
         self.browser_combo.addItems([b.title() for b in auth.ALL_BROWSER_CHOICES])
-        self.retry_button = QPushButton("Retry")
+        self.browser_combo.setMinimumHeight(36)
+        self.retry_button = action_button("Retry", "secondary", "refresh")
         self.retry_button.clicked.connect(self._on_manual_retry)
 
         retry_layout.addWidget(retry_label)
         retry_layout.addWidget(self.browser_combo, 1)
         retry_layout.addWidget(self.retry_button)
         self.retry_row.setVisible(False)
-        wrap_layout.addWidget(self.retry_row)
+        outer.addWidget(self.retry_row)
 
-        bottom_row = QHBoxLayout()
+        # Continue (shown only when the automatic sign-in did not finish by itself)
+        self.continue_box = QWidget()
+        bottom_row = QHBoxLayout(self.continue_box)
+        bottom_row.setContentsMargins(0, 4, 0, 0)
         bottom_row.addStretch(1)
-        continue_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        continue_box_layout = QHBoxLayout(continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-        self.continue_button = make_flat_link(QPushButton("Continue"), bold=True)
+        self.continue_button = action_button("  Continue", "primary", "forward")
+        self.continue_button.setLayoutDirection(Qt.RightToLeft)      # arrow after the text
+        self.continue_button.setMinimumWidth(140)
         self.continue_button.setEnabled(False)
         self.continue_button.clicked.connect(self._on_continue)
-        continue_box_layout.addWidget(self.continue_button)
-        self.continue_box = continue_box
+        bottom_row.addWidget(self.continue_button)
         self.continue_box.setVisible(False)
-        bottom_row.addWidget(continue_box)
-        wrap_layout.addLayout(bottom_row)
-
-        outer.addStretch(1)
-        outer.addWidget(wrap)
-        outer.addStretch(1)
+        outer.addWidget(self.continue_box)
 
         self._winner = None
 
@@ -156,18 +149,18 @@ class LoginScreen(QDialog):
         browser_name = result["browser"].title()
 
         item = QListWidgetItem()
-        item.setSizeHint(QSize(0, 52))
+        item.setSizeHint(QSize(0, 46))
 
-        row_widget = QWidget()
-        row_widget.setObjectName("TransparentListRowWidget")
-        row_widget.setStyleSheet("QWidget#TransparentListRowWidget { background-color: transparent; border: none; }")
-        
+        row_widget = QFrame()
+        row_widget.setProperty("glass", "true")
+
         row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(16, 0, 16, 0)
-        row_layout.setSpacing(16)
+        row_layout.setContentsMargins(12, 0, 12, 0)
+        row_layout.setSpacing(12)
 
+        row_layout.addWidget(glyph_label("globe", Color.TEXT_MUTED, 15))
         name_label = QLabel(browser_name)
-        name_label.setFixedWidth(70)
+        name_label.setFixedWidth(78)
         name_label.setStyleSheet("font-weight: 600; background: transparent;")
         row_layout.addWidget(name_label)
 
@@ -200,6 +193,8 @@ class LoginScreen(QDialog):
         
         self.attempt_list.addItem(item)
         self.attempt_list.setItemWidget(item, row_widget)
+        # as tall as its rows (up to 4), so no empty band under a short list
+        self.attempt_list.setFixedHeight(min(4, self.attempt_list.count()) * 54 + 6)
         self.attempt_list.scheduleDelayedItemsLayout()
         self.adjustSize()
         self.content_resized.emit()
