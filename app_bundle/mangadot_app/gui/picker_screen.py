@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit, QLabel,
     QFileDialog, QListWidget, QListWidgetItem, QSpinBox, QFormLayout, QComboBox,
     QCheckBox, QScrollArea, QFrame, QRadioButton, QButtonGroup,
-    QSizePolicy, QGroupBox, QDialog, QMessageBox, QTextEdit, QLayout, QStyle
+    QSizePolicy, QGroupBox, QDialog, QMessageBox, QTextEdit, QLayout, QStyle,
+    QGridLayout, QStackedWidget,
 )
 from PySide6.QtGui import QPixmap, QIcon
 
@@ -19,7 +20,8 @@ from . import thread_is_running, workers
 from . import theme
 from .theme import Color
 from .widgets import (
-    heading, section_label, hint_label, make_flat_link, GlassBox, attach_combo_dots_overlay
+    heading, section_label, hint_label, make_flat_link, GlassBox, attach_combo_dots_overlay,
+    action_button, glyph_icon, glyph_tile, icon_family, Card, EmptyState, ResponsiveRow, FooterBar,
 )
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -1205,99 +1207,77 @@ class PickerScreen(QWidget):
         scroll.setWidget(content)
 
         outer = QVBoxLayout(content)
-        outer.setContentsMargins(28, 12, 28, 12)
-        outer.setSpacing(10)
+        outer.setContentsMargins(14, 10, 14, 12)
+        outer.setSpacing(12)
 
-        header_row = QHBoxLayout()
-        header_row.setSpacing(12)
-        header_row.addWidget(heading("Choose what to upload", "Pick a folder of chapters, then match it to the manga on MangaDot."), 1)
+        outer.addWidget(heading("Choose what to upload",
+                                "Pick a folder of chapters, then match it to the manga on MangaDot."))
 
-        self.btn_upload_history = make_flat_link(
-            QPushButton("\U0001F4DC  Upload History"),
-            color=Color.ACCENT,
-            hover_color=Color.ACCENT_HOVER,
-            bold=True
-        )
-        self.btn_upload_history.setCursor(Qt.PointingHandCursor)
+        # Upload History now lives in the step sidebar; this button stays (hidden)
+        # so anything that reaches for it keeps working.
+        self.btn_upload_history = action_button("Upload history", "flat", "history")
         self.btn_upload_history.clicked.connect(self._open_upload_history)
+        self.btn_upload_history.setVisible(False)
+        outer.addWidget(self.btn_upload_history)
 
-        history_glass = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        history_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        history_glass_layout = QHBoxLayout(history_glass)
-        history_glass_layout.setContentsMargins(12, 4, 12, 4)
-        history_glass_layout.addWidget(self.btn_upload_history)
-        header_row.addWidget(history_glass, 0, Qt.AlignVCenter)
-
-        outer.addLayout(header_row)
-
-        # ---- Folder card ----
-        folder_card = TitledCard("Source folder", "folderCard")
+        # ---- Source folder: one glass strip ----
+        folder_card = Card()
+        folder_card.setObjectName("folderCard")
         folder_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        
+        folder_card.layout().setContentsMargins(16, 12, 12, 12)
         folder_row = QHBoxLayout()
-        folder_row.setSpacing(10)
-        self.folder_btn = QPushButton("\U0001F4C1  Browse\u2026")
-        self.folder_btn.setCursor(Qt.PointingHandCursor)
-        self.folder_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {theme.INPUT_BG};
-                color: {Color.TEXT_PRIMARY};
-                border: 1px solid {theme.GLASS_BORDER};
-                border-radius: {theme.RADIUS_MD}px;
-                padding: 8px 18px;
-                font-weight: 600;
-            }}
-            QPushButton:hover {{
-                background-color: {theme.GLASS_BG_HOVER};
-                border-color: {Color.ACCENT_SOFT_BORDER};
-            }}
-            QPushButton:pressed {{
-                background-color: {theme.GLASS_BG_PRESSED};
-            }}
-        """)
-        self.folder_btn.clicked.connect(self._select_folder)
+        folder_row.setSpacing(14)
+        if icon_family():
+            folder_tile = glyph_tile("folder", Color.ACCENT, 20, 40)
+            folder_row.addWidget(folder_tile, 0, Qt.AlignVCenter)
+        folder_text = QVBoxLayout()
+        folder_text.setSpacing(2)
+        folder_text.addWidget(section_label("Source folder"))
         self.folder_label = QLabel("No folder selected yet.")
         self.folder_label.setProperty("role", "muted")
         self.folder_label.setWordWrap(True)
-        folder_row.addWidget(self.folder_btn)
-        folder_row.addWidget(self.folder_label, 1)
+        folder_text.addWidget(self.folder_label)
+        folder_row.addLayout(folder_text, 1)
+        self.folder_btn = action_button("Browse…", "secondary", "folder",
+                                        "Pick the folder that holds the chapter files")
+        self.folder_btn.clicked.connect(self._select_folder)
+        folder_row.addWidget(self.folder_btn, 0, Qt.AlignVCenter)
         folder_card.addLayout(folder_row)
         outer.addWidget(folder_card)
 
-        # ---- Manga search + preview card ----
+        # ---- Manga search: results on the left, preview on the right ----
         search_card = TitledCard("Match to a manga on MangaDot", "searchCard")
 
-        split_row = QHBoxLayout()
-        split_row.setSpacing(12)
-
-        left_col = QVBoxLayout()
-        left_col.setSpacing(6)
-
         search_row = QHBoxLayout()
-        search_row.setSpacing(6)
+        search_row.setSpacing(8)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Title, numeric ID, or a mangadot.net/manga/... link")
         self.search_input.setStyleSheet(self._dark_input_style)
+        self.search_input.setMinimumHeight(38)
+        self.search_input.setClearButtonEnabled(True)
+        if icon_family():
+            self.search_input.addAction(glyph_icon("search", Color.TEXT_MUTED, 16), QLineEdit.LeadingPosition)
         self.search_input.returnPressed.connect(self._search_manga)
-        
-        self.search_glass = GlassBox(tint_rgba="rgba(92, 225, 230, 18)", border_color=Color.ACCENT_SOFT_BORDER)
-        self.search_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        search_glass_layout = QHBoxLayout(self.search_glass)
-        search_glass_layout.setContentsMargins(16, 4, 16, 4)
-        self.search_btn = make_flat_link(QPushButton("Search"), color=Color.ACCENT, hover_color=Color.ACCENT_HOVER, bold=True)
+        self.search_btn = action_button("Search", "primary", "search")
         self.search_btn.clicked.connect(self._search_manga)
+        # kept as a plain holder so older code that looks it up still finds it
+        self.search_glass = QWidget()
+        search_glass_layout = QHBoxLayout(self.search_glass)
+        search_glass_layout.setContentsMargins(0, 0, 0, 0)
         search_glass_layout.addWidget(self.search_btn)
-        
         search_row.addWidget(self.search_input, 1)
         search_row.addWidget(self.search_glass)
-        left_col.addLayout(search_row)
+        search_card.addLayout(search_row)
 
-        left_col.addWidget(section_label("RESULTS"))
+        split_row = ResponsiveRow(breakpoint=640, spacing=12)
+
+        results_wrap = QWidget()
+        left_col = QVBoxLayout(results_wrap)
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(6)
+        left_col.addWidget(section_label("Results"))
         self.results_list = QListWidget()
-        self.results_list.setMinimumHeight(150)
+        self.results_list.setMinimumHeight(170)
         self.results_list.itemClicked.connect(self._on_manga_selected)
         self.results_list.setStyleSheet(f"""
             QListWidget {{
@@ -1312,19 +1292,31 @@ class PickerScreen(QWidget):
                 padding: 8px 10px;
                 border-radius: {theme.RADIUS_SM}px;
                 margin: 1px 2px;
+                border: 1px solid transparent;
             }}
             QListWidget::item:hover {{
                 background-color: {Color.ROW_HOVER};
             }}
             QListWidget::item:selected {{
                 background-color: {Color.ACCENT_SOFT};
+                border: 1px solid {Color.ACCENT_SOFT_BORDER};
             }}
         """)
-        left_col.addWidget(self.results_list, 1)
-
-        left_col_widget = QWidget()
-        left_col_widget.setLayout(left_col)
-        split_row.addWidget(left_col_widget, 1)
+        # an empty list shows a hint instead of a blank box
+        self._results_stack = QStackedWidget()
+        self._results_empty = EmptyState("search", "Search for the manga",
+                                         "Type a title, an ID or a link above. Choosing a folder fills this in for you.")
+        self._results_empty.setObjectName("resultsEmpty")
+        self._results_empty.setStyleSheet(
+            f"QWidget#resultsEmpty {{ background-color: {theme.INPUT_BG}; border: 1px dashed {theme.GLASS_BORDER};"
+            f" border-radius: {theme.RADIUS_MD}px; }}")
+        self._results_empty.setAttribute(Qt.WA_StyledBackground, True)
+        self._results_stack.addWidget(self._results_empty)
+        self._results_stack.addWidget(self.results_list)
+        # switched by explicit _sync_results_empty() calls, not model signals:
+        # those also fire while the screen is being torn down
+        left_col.addWidget(self._results_stack, 1)
+        split_row.addWidget(results_wrap, 1)
 
         preview_box = QGroupBox("PREVIEW")
         preview_box.setObjectName("previewBox")
@@ -1335,25 +1327,17 @@ class PickerScreen(QWidget):
         right_col.setSpacing(6)
 
         preview_top_row = QHBoxLayout()
-        preview_top_row.setSpacing(10)
+        preview_top_row.setSpacing(12)
         preview_top_row.setAlignment(Qt.AlignTop)
 
         self.cover_label = QLabel()
-        # Fixed size, not setMinimumSize + Expanding - the previous
-        # combination let this label (and therefore the rescaled cover
-        # pixmap drawn into it via _rescale_cover_pixmap/resizeEvent)
-        # grow with the window, which is exactly what made the cover
-        # image visibly balloon in size after a manual window resize.
-        # Now that the whole window is a fixed size (see MainWindow.
-        # setFixedSize in main.py), there's no longer any reason for this
-        # label to be resizable at all - matches cover_preview_box
-        # elsewhere in this file, which was already correctly
-        # setFixedSize(220, 310) for the same reason.
-        self.cover_label.setFixedSize(80, 115)
+        # Fixed size: a resizable label made the rescaled cover balloon with
+        # the window (see _rescale_cover_pixmap / resizeEvent).
+        self.cover_label.setFixedSize(92, 132)
         self.cover_label.setScaledContents(False)
         self.cover_label.setAlignment(Qt.AlignCenter)
         self.cover_label.setStyleSheet(
-            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
+            f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; "
             f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 11px;"
         )
         self.cover_label.setText("No cover")
@@ -1361,7 +1345,7 @@ class PickerScreen(QWidget):
         preview_top_row.addWidget(self.cover_label, 0)
 
         title_status_col = QVBoxLayout()
-        title_status_col.setSpacing(2)
+        title_status_col.setSpacing(3)
         self.title_label = QLabel("Select a result to preview it here.")
         self.title_label.setProperty("role", "muted")
         self.title_label.setWordWrap(True)
@@ -1405,21 +1389,23 @@ class PickerScreen(QWidget):
 
         split_row.addWidget(preview_box, 1)
 
-        search_card.addLayout(split_row)
-        outer.addWidget(search_card)
+        search_card.addWidget(split_row)
+        outer.addWidget(search_card, 1)
 
-        # ---- Upload configuration card ----
+        # ---- Upload settings ----
         config_card = TitledCard("Upload settings", "configCard")
-        config_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        config_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
-        config_layout = QFormLayout()
-        config_layout.setSpacing(8)
-        config_layout.setLabelAlignment(Qt.AlignLeft)
+        config_layout = QGridLayout()
+        config_layout.setHorizontalSpacing(14)
+        config_layout.setVerticalSpacing(10)
+        config_layout.setColumnStretch(1, 1)
 
         self.upload_type_combo = QComboBox()
         self.upload_type_combo.addItems(["chapter", "volume"])
         self.upload_type_combo.currentTextChanged.connect(self._on_upload_type_changed)
         self.upload_type_combo.setStyleSheet(self._dark_input_style)
+        self.upload_type_combo.setMinimumWidth(140)
         self.upload_type_combo_dots = attach_combo_dots_overlay(self.upload_type_combo)
 
         # Editable Language ComboBox
@@ -1446,7 +1432,7 @@ class PickerScreen(QWidget):
 
         for code, name in util.LANGUAGES:
             self.lang_combo.addItem(f"{name} ({code})", code)
-            
+
         match_idx = -1
         for i in range(self.lang_combo.count()):
             if self.lang_combo.itemData(i) == saved_lang:
@@ -1465,20 +1451,21 @@ class PickerScreen(QWidget):
         self.thread_spinner = QSpinBox()
         self.thread_spinner.setRange(1, self.THREAD_CAP_MAX if saved_unlocked else self.THREAD_CAP_SAFE)
         self.thread_spinner.setStyleSheet(self._dark_input_style)
-        self.thread_spinner.setFixedWidth(56)
+        self.thread_spinner.setFixedWidth(76)
         try:
             self.thread_spinner.setValue(int(saved_threads))
         except (ValueError, TypeError):
             self.thread_spinner.setValue(6)
 
-        self.thread_unlock_cb = QCheckBox("Unlock\nmax (90)")
+        self.thread_unlock_cb = QCheckBox("Unlock up to 90")
         self.thread_unlock_cb.setStyleSheet(self._compact_checkbox_style())
         self.thread_unlock_cb.setToolTip(
             f"Raises the thread cap from {self.THREAD_CAP_SAFE} to {self.THREAD_CAP_MAX}. High thread counts can trigger rate-limiting "
-            "or get your account flagged for abuse \u2014 only do this if you know what you're doing."
+            "or get your account flagged for abuse — only do this if you know what you're doing."
         )
-        self.thread_warning_label = QLabel("\u26a0\ufe0f High thread counts risk rate-limits / account flags")
+        self.thread_warning_label = QLabel("⚠️ High thread counts risk rate-limits / account flags")
         self.thread_warning_label.setProperty("role", "warning")
+        self.thread_warning_label.setWordWrap(True)
         self.thread_warning_label.setVisible(saved_unlocked)
         if saved_unlocked:
             # Restore silently (no re-confirmation) since the user already
@@ -1493,59 +1480,62 @@ class PickerScreen(QWidget):
         self.timeout_spinner.setValue(60)
         self.timeout_spinner.setSuffix(" s")
         self.timeout_spinner.setStyleSheet(self._dark_input_style)
-        self.timeout_spinner.setFixedWidth(64)
+        self.timeout_spinner.setFixedWidth(84)
+        self.timeout_spinner.setToolTip("How long to wait for MangaDot to confirm each upload")
 
-        self.skip_verify_cb = QCheckBox("Skip\nverification")
+        self.skip_verify_cb = QCheckBox("Skip verification")
         self.skip_verify_cb.setStyleSheet(self._compact_checkbox_style())
         self.skip_verify_cb.setToolTip(
             "Mark each file done as soon as it finishes uploading, without polling MangaDot "
             "to confirm it landed under the right chapter/group. Faster and avoids "
-            "\u201cVerification timeout reached\u201d failures on large batches, but a file that "
-            "silently failed server-side won't be caught here \u2014 double check the manga page after."
+            "“Verification timeout reached” failures on large batches, but a file that "
+            "silently failed server-side won't be caught here — double check the manga page after."
         )
         self.skip_verify_cb.setChecked(True)
         self.skip_verify_cb.toggled.connect(self._on_skip_verify_toggled)
         self.timeout_spinner.setEnabled(False)
 
-        row1 = QHBoxLayout()
-        row1.addWidget(self.upload_type_combo)
-        row1.addSpacing(18)
-        row1.addWidget(QLabel("Language:"))
-        row1.addWidget(self.lang_combo)
-        row1.addSpacing(18)
-        row1.addWidget(QLabel("Threads:"))
-        row1.addWidget(self.thread_spinner)
-        row1.addSpacing(4)
-        row1.addWidget(self.thread_unlock_cb)
-        row1.addSpacing(14)
-        row1.addWidget(QLabel("Verify timeout:"))
-        row1.addWidget(self.timeout_spinner)
-        row1.addSpacing(4)
-        row1.addWidget(self.skip_verify_cb)
-        row1.addStretch(1)
-        config_layout.addRow("Type / language / speed:", row1)
-        config_layout.addRow("", self.thread_warning_label)
+        def _field_label(text):
+            lb = QLabel(text)
+            lb.setProperty("role", "muted")
+            return lb
+
+        def _inline(*widgets):
+            box = QHBoxLayout()
+            box.setSpacing(10)
+            for w in widgets:
+                box.addWidget(w)
+            box.addStretch(1)
+            return box
+
+        config_layout.addWidget(_field_label("Upload as"), 0, 0)
+        config_layout.addLayout(_inline(self.upload_type_combo), 0, 1)
+        config_layout.addWidget(_field_label("Language"), 1, 0)
+        config_layout.addWidget(self.lang_combo, 1, 1)
+        config_layout.addWidget(_field_label("Threads"), 2, 0)
+        config_layout.addLayout(_inline(self.thread_spinner, self.thread_unlock_cb), 2, 1)
+        config_layout.addWidget(_field_label("Verify"), 3, 0)
+        config_layout.addLayout(_inline(self.skip_verify_cb, _field_label("timeout"), self.timeout_spinner), 3, 1)
+        config_layout.addWidget(self.thread_warning_label, 4, 0, 1, 2)
 
         config_card.addLayout(config_layout)
-        outer.addWidget(config_card)
 
-        # ---- Chapter naming card ----
+        # ---- Chapter naming ----
         self.naming_card = TitledCard("Chapter naming", "namingCard")
-        self.naming_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.naming_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(16)
+        mode_col = QVBoxLayout()
+        mode_col.setSpacing(6)
         self.naming_group = QButtonGroup(self)
-        self.radio_preset = QRadioButton("Force \u201cChapter N\u201d")
+        self.radio_preset = QRadioButton("Force “Chapter N”")
         self.radio_extract = QRadioButton("Auto-detect title (recommended)")
-        self.radio_advanced = QRadioButton("Auto-detect \u2014 advanced")
+        self.radio_advanced = QRadioButton("Auto-detect — advanced")
         self.radio_extract.setChecked(True)
         for i, rb in enumerate((self.radio_preset, self.radio_extract, self.radio_advanced)):
             self.naming_group.addButton(rb, i)
-            mode_row.addWidget(rb)
-        mode_row.addStretch(1)
+            mode_col.addWidget(rb)
         self.naming_group.idClicked.connect(self._on_naming_mode_changed)
-        self.naming_card.addLayout(mode_row)
+        self.naming_card.addLayout(mode_col)
 
         self.naming_hint = hint_label(
             "Titles are guessed from each filename automatically. You'll still get to review "
@@ -1574,26 +1564,28 @@ class PickerScreen(QWidget):
 
         self.advanced_panel.setVisible(False)
         self.naming_card.addWidget(self.advanced_panel)
+        self.naming_card.layout().addStretch(1)
 
-        outer.addWidget(self.naming_card)
+        options_row = ResponsiveRow(breakpoint=820, spacing=12)
+        options_row.addWidget(config_card, 1)
+        options_row.addWidget(self.naming_card, 1)
+        outer.addWidget(options_row)
 
-        # ---- Continue ----
-        bottom_row = QHBoxLayout()
-        bottom_row.addStretch(1)
-        continue_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-        )
-        continue_box_layout = QHBoxLayout(continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-        self.continue_btn = make_flat_link(QPushButton("Continue"), bold=True)
+        # ---- Footer: always visible under the scrolling page ----
+        footer = FooterBar("Next: check the chapter list and the group credit.")
+        self.continue_btn = action_button("  Continue", "primary", "forward")
+        self.continue_btn.setLayoutDirection(Qt.RightToLeft)      # arrow after the text
+        self.continue_btn.setMinimumWidth(150)
         self.continue_btn.setEnabled(False)
         self.continue_btn.clicked.connect(self._on_continue)
-        continue_box_layout.addWidget(self.continue_btn)
-        bottom_row.addWidget(continue_box)
-        outer.addLayout(bottom_row)
-        
-        outer.addStretch(1)
+        footer.addWidget(self.continue_btn)
+        footer_wrap = QHBoxLayout()
+        footer_wrap.setContentsMargins(14, 0, 14, 10)
+        footer_wrap.addWidget(footer)
+        outer_screen_layout.addLayout(footer_wrap)
+
+    def _sync_results_empty(self, *_):
+        self._results_stack.setCurrentIndex(1 if self.results_list.count() else 0)
 
     def _on_naming_mode_changed(self, idx):
         self.advanced_panel.setVisible(idx == 2)
@@ -1657,11 +1649,10 @@ class PickerScreen(QWidget):
         main knobs (type, language, threads, timeout) stay full size."""
         return f"""
             QCheckBox {{
-                spacing: 4px;
-                color: {Color.TEXT_MUTED};
+                spacing: 8px;
+                color: {Color.TEXT_SECONDARY};
                 background: transparent;
-                font-size: 9px;
-                line-height: 100%;
+                font-size: 12px;
             }}
             QCheckBox:disabled {{
                 color: {Color.TEXT_DISABLED};
@@ -1669,9 +1660,9 @@ class PickerScreen(QWidget):
             QCheckBox::indicator {{
                 background-color: {theme.INPUT_BG};
                 border: 1px solid {Color.ACCENT_SOFT_BORDER};
-                border-radius: 3px;
-                width: 10px;
-                height: 10px;
+                border-radius: 4px;
+                width: 15px;
+                height: 15px;
             }}
             QCheckBox::indicator:checked {{
                 background-color: {Color.ACCENT};
@@ -1729,6 +1720,7 @@ class PickerScreen(QWidget):
 
         self.results_list.clear()
         self.results_list.addItem("Searching\u2026")
+        self._sync_results_empty()
         self.search_btn.setEnabled(False)
 
         workers.prune_finished(self._threads, self._workers)
@@ -1762,6 +1754,7 @@ class PickerScreen(QWidget):
             create_item = QListWidgetItem("\u2795  Not on MangaDot yet? Create from MangaBaka\u2026")
             create_item.setData(Qt.UserRole, {"_action": "create_from_mangabaka"})
             self.results_list.addItem(create_item)
+        self._sync_results_empty()
 
     def _open_create_from_mangabaka(self):
         if not self.session:
@@ -1780,6 +1773,7 @@ class PickerScreen(QWidget):
             item = QListWidgetItem(f"{new_title}\nID {new_id}")
             item.setData(Qt.UserRole, {"id": new_id, "title": new_title, "status": ""})
             self.results_list.addItem(item)
+            self._sync_results_empty()
             self._on_manga_selected(item)
 
     def _on_manga_selected(self, item):
