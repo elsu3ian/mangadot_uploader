@@ -20,7 +20,7 @@ from PySide6.QtCore import QEvent, QRect
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
-    QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout
+    QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout, QGroupBox
 )
 
 from . import theme, thread_is_running, workers
@@ -117,7 +117,10 @@ GLYPHS = {
     "folder": "\uE838", "back": "\uE72B", "forward": "\uE72A", "open": "\uE8A7",
     "edit": "\uE70F", "refresh": "\uE72C", "add": "\uE710", "flask": "\uE9A1",
     "info": "\uE946", "warning": "\uE7BA", "close": "\uE711", "link": "\uE71B",
-    "globe": "\uE774", "sync": "\uE895",
+    "globe": "\uE774", "sync": "\uE895", "pause": "\uE769", "play": "\uE768", "stop": "\uE71A",
+    "delete": "\uE74D", "filter": "\uE71C", "sort": "\uE8CB", "clock": "\uE823", "error": "\uE783",
+    "tag": "\uE8EC", "book": "\uE82D", "image": "\uEB9F", "save": "\uE74E", "copy": "\uE8C8",
+    "cancel": "\uE711", "lightning": "\uE945",
 }
 _ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 _icon_family = None
@@ -227,6 +230,33 @@ def action_button(text, variant="secondary", glyph=None, tooltip=""):
     b.setCursor(Qt.PointingHandCursor)
     b.setMinimumHeight(38)
     return b
+
+
+def continue_button(text="Continue", glyph="forward"):
+    """The primary 'next step' button: glowing, with the arrow after the text."""
+    b = action_button("  " + text, "primary", glyph)
+    b.setLayoutDirection(Qt.RightToLeft)
+    b.setMinimumWidth(140)
+    return b
+
+
+def back_button(text="Back"):
+    return action_button(text, "flat", "back")
+
+
+def choice_tile(text, glyph=None, subtitle=None):
+    """A radio button drawn as a selectable glass tile (QSS: QRadioButton[tile])."""
+    from PySide6.QtWidgets import QRadioButton
+    rb = QRadioButton(text if not subtitle else f"{text}\n{subtitle}")
+    rb.setProperty("tile", "true")
+    rb.setCursor(Qt.PointingHandCursor)
+    if glyph:
+        ic = glyph_icon(glyph, Color.ACCENT, 18)
+        if not ic.isNull():
+            rb.setIcon(ic)
+            rb.setIconSize(QSize(18, 18))
+    rb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    return rb
 
 
 _HEADING_GLYPHS = (("sign in", "person"), ("before we start", "settings"), ("credit", "people"),
@@ -702,6 +732,27 @@ class EmptyState(QWidget):
         self.subtitle_label.setVisible(bool(subtitle))
 
 
+class TitledCard(QGroupBox):
+    """A glass card with an accent caption (the look comes from QGroupBox in
+    theme.stylesheet(): translucent fill, hairline border, bright top edge)."""
+
+    def __init__(self, title, object_name, parent=None):
+        super().__init__(title.upper(), parent)
+        self.setObjectName(object_name)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(8)
+
+    def layout(self):
+        return self._layout
+
+    def addWidget(self, w):
+        self._layout.addWidget(w)
+
+    def addLayout(self, l):
+        self._layout.addLayout(l)
+
+
 class ResponsiveRow(QWidget):
     """Puts its widgets side by side while it is at least `breakpoint` px wide
     and stacks them when it is narrower, so nothing runs off the window."""
@@ -745,6 +796,10 @@ class FooterBar(QFrame):
 
     def addWidget(self, widget):
         self._row.addWidget(widget, 0, Qt.AlignVCenter)
+
+    def add_left(self, widget):
+        """Put a widget before the note (e.g. Back or Cancel)."""
+        self._row.insertWidget(self._row.indexOf(self.note), widget, 0, Qt.AlignVCenter)
 
 
 class SegmentedToggle(QWidget):
@@ -846,18 +901,15 @@ class StatCard(QFrame):
     time without losing whatever count set_value() last drew there."""
     clicked = Signal()
 
-    def __init__(self, value="-", label="", kind="neutral", parent=None):
+    def __init__(self, value="-", label="", kind="neutral", parent=None, glyph=None, clickable=True):
         super().__init__(parent)
         self.setProperty("card", "true")
         self.setObjectName("statCard")
         self._kind = kind
         self._active = False
-        self.setCursor(Qt.PointingHandCursor)
+        if clickable:
+            self.setCursor(Qt.PointingHandCursor)
         self._apply_frame_style()
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(2)
 
         color = {
             "success": Color.SUCCESS,
@@ -865,6 +917,15 @@ class StatCard(QFrame):
             "warning": Color.WARNING,
             "accent": Color.ACCENT,
         }.get(kind, Color.TEXT_PRIMARY)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(14, 12, 16, 12)
+        outer.setSpacing(12)
+        if glyph and icon_family():
+            outer.addWidget(glyph_tile(glyph, color, 17, 38, round_=True), 0, Qt.AlignVCenter)
+        layout = QVBoxLayout()
+        layout.setSpacing(1)
+        outer.addLayout(layout, 1)
 
         self.value_label = QLabel(value)
         self.value_label.setStyleSheet(f"color: {color}; font-size: 22px; font-weight: 700;")
@@ -1836,14 +1897,10 @@ class ProfileLoginPage(QWidget):
         header_layout.addWidget(self.confirmation_pill, alignment=Qt.AlignHCenter)
 
         # --- floating footer: Continue button --------------------------
-        self.continue_box = GlassBox(
-            tint_rgba="rgba(92, 225, 230, 18)",
-            border_color=Color.ACCENT_SOFT_BORDER,
-            parent=self,
-        )
+        self.continue_box = QWidget(self)   # floating holder for the button
         continue_box_layout = QHBoxLayout(self.continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-        self.continue_button = make_flat_link(QPushButton("Continue"), bold=True)
+        continue_box_layout.setContentsMargins(0, 0, 0, 0)
+        self.continue_button = continue_button()
         self.continue_button.setEnabled(False)  # enabled once profile_ready fires
         self.continue_button.clicked.connect(self.continue_clicked.emit)
         continue_box_layout.addWidget(self.continue_button)

@@ -501,6 +501,24 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
 }}
 
 /* =============================== Checkboxes / radios =============================== */
+QRadioButton[tile="true"] {{
+    background-color: {GLASS_BG};
+    border: 1px solid {GLASS_BORDER};
+    border-top: 1px solid {GLASS_HILITE};
+    border-radius: {RADIUS_LG}px;
+    padding: 11px 14px;
+    spacing: 10px;
+    min-height: 22px;
+}}
+QRadioButton[tile="true"]:hover {{
+    background-color: {GLASS_BG_HOVER};
+    border-color: rgba(92, 225, 230, 90);
+}}
+QRadioButton[tile="true"]:checked {{
+    background-color: rgba(92, 225, 230, 26);
+    border: 1px solid rgba(92, 225, 230, 150);
+    color: {C.TEXT_BRIGHT};
+}}
 QCheckBox, QRadioButton {{
     spacing: 9px;
     color: {C.TEXT_PRIMARY};
