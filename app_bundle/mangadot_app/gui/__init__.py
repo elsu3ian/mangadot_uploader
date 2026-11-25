@@ -25,3 +25,34 @@ def thread_is_running(thread):
     without raising, so this can be used everywhere `thread.isRunning()`
     would otherwise be unsafe."""
     return shiboken6.isValid(thread) and thread.isRunning()
+
+
+def install_gui_thread_gc(app, interval_ms=1000):
+    """Run Python's garbage collector only on the GUI thread.
+
+    Screens hold reference cycles (signal lambdas that capture `self`), so
+    old widgets are freed by the cyclic collector, not right away. That
+    collector normally runs on whichever thread happens to allocate - often
+    an upload or search worker - and freeing a Qt widget or a running QThread
+    off the GUI thread crashes the app. So automatic collection is turned off
+    and a GUI-thread timer runs the same generational collection instead."""
+    import gc
+    from PySide6.QtCore import QTimer
+
+    gc.disable()
+    thresholds = gc.get_threshold()
+
+    def _collect():
+        c0, c1, c2 = gc.get_count()
+        if c0 > thresholds[0]:
+            gc.collect(0)
+            if c1 > thresholds[1]:
+                gc.collect(1)
+                if c2 > thresholds[2]:
+                    gc.collect(2)
+
+    timer = QTimer(app)
+    timer.timeout.connect(_collect)
+    timer.start(interval_ms)
+    app._gui_thread_gc_timer = timer
+    return timer

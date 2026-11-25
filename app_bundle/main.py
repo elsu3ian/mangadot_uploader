@@ -1140,6 +1140,8 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName("MangaDot Uploader")
+    from mangadot_app.gui import install_gui_thread_gc
+    install_gui_thread_gc(app)   # free Qt objects on the GUI thread only
     
     from PySide6.QtGui import QIcon
     icon_path = Path(__file__).resolve().parent / "mangadot_app" / "assets" / "favicon.ico"
