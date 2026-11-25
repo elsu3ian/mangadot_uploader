@@ -22,6 +22,7 @@ from .theme import Color
 from .widgets import (
     heading, section_label, hint_label, make_flat_link, GlassBox, attach_combo_dots_overlay,
     action_button, glyph_icon, glyph_tile, icon_family, Card, EmptyState, ResponsiveRow, FooterBar,
+    TitledCard,
 )
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -121,27 +122,6 @@ class _FlowLayout(QLayout):
             return parent.style().pixelMetric(pm, None, parent)
         else:
             return parent.spacing()
-
-
-class TitledCard(QGroupBox):
-    """A glass card with an accent caption (the look comes from QGroupBox in
-    theme.stylesheet(): translucent fill, hairline border, bright top edge)."""
-
-    def __init__(self, title, object_name, parent=None):
-        super().__init__(title.upper(), parent)
-        self.setObjectName(object_name)
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(8)
-
-    def layout(self):
-        return self._layout
-
-    def addWidget(self, w):
-        self._layout.addWidget(w)
-
-    def addLayout(self, l):
-        self._layout.addLayout(l)
 
 
 class _DetailsWorker(QObject):
@@ -266,11 +246,11 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.mb_search_input.setStyleSheet(self._dark_input_style)
         self.mb_search_input.returnPressed.connect(self._on_mangabaka_search)
         
-        self.mb_search_glass = GlassBox(tint_rgba="rgba(92, 225, 230, 18)", border_color=Color.ACCENT_SOFT_BORDER)
+        self.mb_search_glass = QWidget()   # plain holder for the Search button
         self.mb_search_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         search_glass_layout = QHBoxLayout(self.mb_search_glass)
-        search_glass_layout.setContentsMargins(16, 4, 16, 4)
-        self.mb_search_btn = make_flat_link(QPushButton("Search"), color=Color.ACCENT, hover_color=Color.ACCENT_HOVER, bold=True)
+        search_glass_layout.setContentsMargins(0, 0, 0, 0)
+        self.mb_search_btn = action_button("Search", "primary", "search")
         self.mb_search_btn.clicked.connect(self._on_mangabaka_search)
         search_glass_layout.addWidget(self.mb_search_btn)
         
@@ -283,7 +263,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.status_label.setProperty("role", "muted")
         top_layout.addWidget(self.status_label)
 
-        self.view_existing_btn = make_flat_link(QPushButton("View existing manga instead"))
+        self.view_existing_btn = action_button("View existing manga instead", "flat", "open")
         self.view_existing_btn.setVisible(False)
         self.view_existing_btn.clicked.connect(self._on_view_existing)
         top_layout.addWidget(self.view_existing_btn)
@@ -350,11 +330,11 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.cancel_btn.clicked.connect(self.reject)
         self.cancel_btn.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 6px 18px;")
         
-        self.create_glass = GlassBox(tint_rgba="rgba(92, 225, 230, 18)", border_color=Color.ACCENT_SOFT_BORDER)
+        self.create_glass = QWidget()   # plain holder for the Create button
         self.create_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         create_glass_layout = QHBoxLayout(self.create_glass)
-        create_glass_layout.setContentsMargins(16, 4, 16, 4)
-        self.create_btn = make_flat_link(QPushButton("Create Manga"), color=Color.ACCENT, hover_color=Color.ACCENT_HOVER, bold=True)
+        create_glass_layout.setContentsMargins(0, 0, 0, 0)
+        self.create_btn = action_button("Create manga", "primary", "add")
         self.create_btn.setAutoDefault(False)
         self.create_btn.setEnabled(False)
         self.create_btn.clicked.connect(self._on_create)
@@ -452,7 +432,8 @@ class _CreateFromMangaBakaDialog(QDialog):
         cover_layout.addWidget(self.cover_preview_box)
         
         cover_actions_row = QHBoxLayout()
-        cover_url_btn = make_flat_link(QPushButton("🌐 FROM URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        cover_url_btn = make_flat_link(QPushButton("FROM URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        cover_url_btn.setIcon(glyph_icon("link", Color.TEXT_MUTED, 14))
         cover_url_btn.setStyleSheet(cover_url_btn.styleSheet() + " font-size: 10px; font-weight: 700;")
         cover_actions_row.addWidget(cover_url_btn)
         cover_actions_row.addStretch(1)
@@ -487,7 +468,8 @@ class _CreateFromMangaBakaDialog(QDialog):
         banner_layout.addWidget(self.banner_preview_box)
         
         banner_actions_row = QHBoxLayout()
-        banner_url_btn = make_flat_link(QPushButton("🌐 FROM URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        banner_url_btn = make_flat_link(QPushButton("FROM URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        banner_url_btn.setIcon(glyph_icon("link", Color.TEXT_MUTED, 14))
         banner_url_btn.setStyleSheet(banner_url_btn.styleSheet() + " font-size: 10px; font-weight: 700;")
         banner_actions_row.addWidget(banner_url_btn)
         banner_actions_row.addStretch(1)
