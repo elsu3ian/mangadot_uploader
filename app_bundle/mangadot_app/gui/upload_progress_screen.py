@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal, QObject, QItemSelection,
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QProgressBar, QMessageBox, QAbstractItemView, QDialog,
-    QHeaderView, QSizePolicy, QMenu
+    QHeaderView, QSizePolicy, QMenu, QFrame
 )
 from PySide6.QtGui import QFont, QColor
 
@@ -20,6 +20,8 @@ from .. import parser as parser_mod
 from .. import util
 from . import thread_is_running, workers
 from .widgets import heading, StatCard, StatusPill, make_flat_link, GlassBox, IconButton, SegmentedToggle
+from .widgets import (action_button, back_button, continue_button, FooterBar, TitledCard,
+                      glyph_label)
 from .theme import Color
 
 COL_FILENAME = 0
@@ -496,29 +498,28 @@ class UploadProgressScreen(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 20, 28, 24)
-        outer.setSpacing(14)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(12)
 
         unit = "volume" if self.upload_type == "volume" else "chapter"
         if self.manga_title:
             from html import escape
-            heading_title = f"Uploading \u201c{escape(self.manga_title)}\u201d"
+            heading_title = f"Uploading “{escape(self.manga_title)}”"
         else:
             heading_title = "Uploading"
-        outer.addWidget(heading(heading_title, f"Sending {len(self.all_files)} {unit}(s) to MangaDot \u2014 you can leave this running."))
+        outer.addWidget(heading(heading_title, f"Sending {len(self.all_files)} {unit}(s) to MangaDot — you can leave this running."))
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(10)
-        self.stat_queued = StatCard("0", "Queued")
-        self.stat_uploading = StatCard("0", "Uploading", kind="accent")
-        self.stat_done = StatCard("0", "Done", kind="success")
-        self.stat_paused = StatCard("0", "Paused", kind="warning")
-        self.stat_failed = StatCard("0", "Failed", kind="danger")
+        self.stat_queued = StatCard("0", "Queued", glyph="clock")
+        self.stat_uploading = StatCard("0", "Uploading", kind="accent", glyph="upload")
+        self.stat_done = StatCard("0", "Done", kind="success", glyph="check")
+        self.stat_paused = StatCard("0", "Paused", kind="warning", glyph="pause")
+        self.stat_failed = StatCard("0", "Failed", kind="danger", glyph="error")
         # Each card's filter value matches the SegmentedToggle option
-        # values in filter_toggle above - clicking a card and clicking
+        # values in filter_toggle below - clicking a card and clicking
         # the equivalent chip do the exact same thing (_set_status_filter),
-        # and _sync_filter_controls() keeps both in visual sync no
-        # matter which one the user actually clicked.
+        # and _sync_filter_controls() keeps both in visual sync.
         self._stat_card_filter_values = {
             id(self.stat_queued): "queued",
             id(self.stat_uploading): "uploading",
@@ -527,61 +528,56 @@ class UploadProgressScreen(QWidget):
             id(self.stat_failed): "danger",
         }
         for card in (self.stat_queued, self.stat_uploading, self.stat_done, self.stat_paused, self.stat_failed):
+            card.setToolTip("Click to show only these files")
             card.clicked.connect(lambda c=card: self._on_stat_card_clicked(c))
-            stats_row.addWidget(card)
+            stats_row.addWidget(card, 1)
         outer.addLayout(stats_row)
+
+        # ---- overall progress panel ----
+        progress_panel = QFrame()
+        progress_panel.setProperty("glass", "true")
+        panel = QVBoxLayout(progress_panel)
+        panel.setContentsMargins(14, 10, 10, 12)
+        panel.setSpacing(8)
 
         status_row = QHBoxLayout()
         status_row.setSpacing(8)
-
-        self.status_label = QLabel("Starting upload\u2026")
+        self.status_label = QLabel("Starting upload…")
         self.status_label.setWordWrap(True)
         self.status_label.setProperty("role", "subheading")
         status_row.addWidget(self.status_label, 1)
 
-        # Global pause/resume as a single icon button living right next
-        # to the status text (previously a full-width "Pause upload"
-        # text button down in bottom_row) - set_kind() flips it between
-        # 'pause' and 'resume' in place rather than swapping widgets, so
-        # this one button always reflects the batch's current state.
+        self.overall_bytes_label = QLabel("")
+        self.overall_bytes_label.setProperty("role", "hint")
+        self.overall_bytes_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px;")
+        status_row.addWidget(self.overall_bytes_label)
+
+        # Global pause/resume: set_kind() flips it between 'pause' and
+        # 'resume' in place, so this one button always shows the batch's state.
         self.pause_icon_button = IconButton("pause", "Pause upload")
         self.pause_icon_button.clicked.connect(self._on_pause_or_resume_clicked)
         status_row.addWidget(self.pause_icon_button)
-
-        outer.addLayout(status_row)
-
-        overall_row = QHBoxLayout()
-        overall_row.setSpacing(10)
+        panel.addLayout(status_row)
 
         self.overall_progress = QProgressBar()
         self.overall_progress.setFormat("%v / %m files")
         self.overall_progress.setFixedHeight(22)
-        overall_row.addWidget(self.overall_progress, 1)
+        panel.addWidget(self.overall_progress)
+        outer.addWidget(progress_panel)
 
-        # Live "so far / total" byte readout, sitting right beside the
-        # files-count bar rather than replacing it - the bar already
-        # answers "how many files", this answers "how much data",
-        # updated on every _on_file_progress tick from
-        # _bytes_so_far_by_filename (see _update_overall_progress).
-        self.overall_bytes_label = QLabel("")
-        self.overall_bytes_label.setProperty("role", "hint")
-        self.overall_bytes_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px;")
-        overall_row.addWidget(self.overall_bytes_label)
-
-        outer.addLayout(overall_row)
+        # ---- files card: filters, selection actions, the table ----
+        files_card = TitledCard("Files", "filesCard")
+        files_layout = files_card.layout()
+        files_layout.setSpacing(8)
 
         table_controls_row = QHBoxLayout()
-        table_controls_row.setSpacing(16)
+        table_controls_row.setSpacing(10)
 
-        filter_label = QLabel("Show:")
-        filter_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px;")
+        filter_label = glyph_label("filter", Color.TEXT_MUTED, 14)
+        filter_label.setToolTip("Show")
         table_controls_row.addWidget(filter_label)
 
-        # "All" plus one chip per status this screen tracks. Clicking a
-        # chip (or the matching stat card - see _on_stat_card_clicked)
-        # filters the table down to just that status; both controls
-        # share the same _status_filter state and stay in sync via
-        # _sync_filter_controls().
+        # "All" plus one chip per status (same filter as the stat cards).
         self.filter_toggle = SegmentedToggle(
             [(None, "All"), ("queued", "Queued"), ("uploading", "Uploading"),
              ("success", "Done"), ("warning", "Paused"), ("danger", "Failed")],
@@ -592,8 +588,8 @@ class UploadProgressScreen(QWidget):
 
         table_controls_row.addStretch(1)
 
-        sort_label = QLabel("Sort by:")
-        sort_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px;")
+        sort_label = glyph_label("sort", Color.TEXT_MUTED, 14)
+        sort_label.setToolTip("Sort by")
         table_controls_row.addWidget(sort_label)
 
         self.sort_toggle = SegmentedToggle(
@@ -603,31 +599,31 @@ class UploadProgressScreen(QWidget):
         self.sort_toggle.changed.connect(self._set_sort_mode)
         table_controls_row.addWidget(self.sort_toggle)
 
-        outer.addLayout(table_controls_row)
+        files_layout.addLayout(table_controls_row)
 
         selection_row = QHBoxLayout()
-        selection_row.setSpacing(10)
+        selection_row.setSpacing(8)
         self.selection_label = QLabel("")
         self.selection_label.setProperty("role", "hint")
         selection_row.addWidget(self.selection_label)
         selection_row.addStretch(1)
 
-        self.selection_pause_button = make_flat_link(QPushButton("Pause selected"))
+        self.selection_pause_button = action_button("Pause selected", "secondary", "pause")
         self.selection_pause_button.clicked.connect(lambda: self._apply_action_to_selection("pause"))
         self.selection_pause_button.setVisible(False)
         selection_row.addWidget(self.selection_pause_button)
 
-        self.selection_resume_button = make_flat_link(QPushButton("Resume selected"))
+        self.selection_resume_button = action_button("Resume selected", "secondary", "play")
         self.selection_resume_button.clicked.connect(lambda: self._apply_action_to_selection("resume"))
         self.selection_resume_button.setVisible(False)
         selection_row.addWidget(self.selection_resume_button)
 
-        self.selection_cancel_button = make_flat_link(QPushButton("Cancel selected"), color=Color.DANGER, hover_color=Color.CRIMSON_HOVER)
+        self.selection_cancel_button = action_button("Cancel selected", "danger", "close")
         self.selection_cancel_button.clicked.connect(lambda: self._apply_action_to_selection("cancel"))
         self.selection_cancel_button.setVisible(False)
         selection_row.addWidget(self.selection_cancel_button)
 
-        outer.addLayout(selection_row)
+        files_layout.addLayout(selection_row)
 
         self.table = QTableWidget()
         self.table.setColumnCount(7)
@@ -668,34 +664,23 @@ class UploadProgressScreen(QWidget):
 
         self._restore_column_order()
 
-        outer.addWidget(self.table, 1)
+        files_layout.addWidget(self.table, 1)
+        outer.addWidget(files_card, 1)
 
-        bottom_row = QHBoxLayout()
-
-        self.cancel_button = QPushButton("Cancel upload")
+        footer = FooterBar("Continue unlocks when the batch finishes.")
+        self.cancel_button = action_button("Cancel upload", "danger", "stop")
         self.cancel_button.clicked.connect(self._on_cancel_clicked)
-        bottom_row.addWidget(self.cancel_button)
+        footer.add_left(self.cancel_button)
 
-        bottom_row.addStretch(1)
-
-        self.back_button = make_flat_link(QPushButton("Back"))
+        self.back_button = back_button()
         self.back_button.clicked.connect(self._on_back_clicked)
-        bottom_row.addWidget(self.back_button)
+        footer.addWidget(self.back_button)
 
-        continue_box = GlassBox(
-            tint_rgba="rgba(74, 222, 128, 18)", 
-            border_color=Color.SUCCESS, 
-        )
-        continue_box_layout = QHBoxLayout(continue_box)
-        continue_box_layout.setContentsMargins(14, 6, 14, 6)
-        
-        self.done_button = make_flat_link(QPushButton("Continue"), bold=True)
+        self.done_button = continue_button()
         self.done_button.setEnabled(False)
         self.done_button.clicked.connect(self._on_done_clicked)
-        
-        continue_box_layout.addWidget(self.done_button)
-        bottom_row.addWidget(continue_box)
-        outer.addLayout(bottom_row)
+        footer.addWidget(self.done_button)
+        outer.addWidget(footer)
 
     def _restore_column_order(self):
         cfg = config_mod.load_config()
