@@ -295,7 +295,7 @@ class _GroupPickerDialog(QDialog):
         self.pills_scroll.setWidgetResizable(True)
         self.pills_scroll.setFrameShape(QFrame.NoFrame)
         self.pills_scroll.setStyleSheet(
-            f"background-color: {Color.BG_APP}; border: 1px solid {Color.BORDER}; border-radius: 8px;"
+            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 8px;"
         )
         self.pills_scroll.setFixedHeight(48)
         self.pills_scroll.setWidget(self.pills_container)
@@ -489,7 +489,7 @@ class _ScanlatorPickerDialog(QDialog):
         self.name_input.setPlaceholderText("Enter scanlator / uploader name")
         self.name_input.setStyleSheet(f"""
             QLineEdit {{
-                background-color: {Color.BG_APP};
+                background-color: {theme.INPUT_BG};
                 border: 1px solid {Color.ACCENT_SOFT_BORDER};
                 border-radius: 6px;
                 padding: 6px 8px;
@@ -551,7 +551,7 @@ class _LanguagePickerDialog(QDialog):
         self.lang_combo.setEditable(True)
         self.lang_combo.setStyleSheet(f"""
             QComboBox {{
-                background-color: {Color.BG_APP};
+                background-color: {theme.INPUT_BG};
                 border: 1px solid {Color.ACCENT_SOFT_BORDER};
                 border-radius: 6px;
                 padding: 6px 8px;
@@ -846,12 +846,12 @@ class TitleReviewScreen(QWidget):
                 QPushButton {{
                     background-color: transparent; 
                     color: {Color.TEXT_PRIMARY}; 
-                    border: 1px solid {Color.BORDER}; 
+                    border: 1px solid {theme.GLASS_BORDER}; 
                     border-radius: {theme.RADIUS_SM}px; 
                     padding: 6px 18px;
                 }}
                 QPushButton:hover {{
-                    background-color: {Color.BG_HOVER};
+                    background-color: {theme.GLASS_BG_HOVER};
                 }}
             """)
             self.back_button.clicked.connect(self.back_requested.emit)

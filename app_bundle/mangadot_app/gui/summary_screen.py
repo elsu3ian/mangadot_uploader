@@ -261,7 +261,7 @@ class SummaryScreen(QWidget):
         self.cover_label.setAlignment(Qt.AlignCenter)
         self.cover_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.cover_label.setStyleSheet(
-            f"background-color: {Color.BG_INPUT}; border: 1px solid {Color.BORDER}; "
+            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
             f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 11px;"
         )
         self.cover_label.setText("Loading\u2026")
@@ -439,7 +439,7 @@ class SummaryScreen(QWidget):
                 padding: 6px 18px;
             }}
             QPushButton:hover {{
-                background-color: {Color.BG_HOVER};
+                background-color: {theme.GLASS_BG_HOVER};
             }}
         """)
         self.close_button.clicked.connect(self.done_requested.emit)

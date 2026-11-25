@@ -13,6 +13,7 @@ from .. import parser as parser_mod
 from .. import net
 from . import thread_is_running, workers
 from .widgets import Card, heading, section_label, hint_label, make_primary, make_flat_link, GlassBox, GroupPillWidget
+from . import theme
 from .theme import Color
 
 _UNTAGGED_TARGET = "[Untagged files]"
@@ -243,8 +244,8 @@ class GroupConfigScreen(QWidget):
         # several rows at once and scrolls internally beyond that.
         self.detected_list.setMinimumHeight(120)
         self.detected_list.setStyleSheet(
-            f"QListWidget {{ background-color: {Color.BG_APP}; "
-            f"border: 1px solid {Color.BORDER}; border-radius: 9px; }}"
+            f"QListWidget {{ background-color: {theme.INPUT_BG}; "
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 9px; }}"
             f"QListWidget::item {{ padding: 3px 6px; }}"
             f"QListWidget::item:hover {{ background-color: {Color.ACCENT_SOFT}; }}"
         )
@@ -291,7 +292,7 @@ class GroupConfigScreen(QWidget):
         self.pills_scroll.setWidgetResizable(True)
         self.pills_scroll.setFrameShape(QFrame.NoFrame)
         self.pills_scroll.setStyleSheet(
-            f"background-color: {Color.BG_APP}; border: 1px solid {Color.BORDER}; border-radius: 8px;"
+            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 8px;"
         )
         self.pills_scroll.setFixedHeight(46)
         self.pills_scroll.setWidget(self.pills_container)
@@ -304,7 +305,7 @@ class GroupConfigScreen(QWidget):
         self.search_input.setPlaceholderText("Search group by name, or enter numeric ID directly")
         self.search_input.returnPressed.connect(self._on_manual_search)
         self.search_input.setStyleSheet(
-            f"QLineEdit {{ background-color: {Color.BG_APP}; "
+            f"QLineEdit {{ background-color: {theme.INPUT_BG}; "
             f"border: 1px solid {Color.ACCENT_SOFT_BORDER}; border-radius: 6px; padding: 6px 8px; }}"
             f"QLineEdit:focus {{ border: 1px solid {Color.ACCENT}; }}"
         )
@@ -325,8 +326,8 @@ class GroupConfigScreen(QWidget):
         self.search_results_list = QListWidget()
         self.search_results_list.itemDoubleClicked.connect(self._on_search_result_picked)
         self.search_results_list.setStyleSheet(
-            f"QListWidget {{ background-color: {Color.BG_APP}; "
-            f"border: 1px solid {Color.BORDER}; border-radius: 9px; }}"
+            f"QListWidget {{ background-color: {theme.INPUT_BG}; "
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 9px; }}"
         )
         right_col.addWidget(self.search_results_list, 1)
 

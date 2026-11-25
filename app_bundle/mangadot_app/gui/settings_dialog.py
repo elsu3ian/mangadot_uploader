@@ -61,7 +61,7 @@ class StartupSettingsDialog(QDialog):
 
         outer.addWidget(heading("Before we start", "Set up networking and image optimization, then continue."))
 
-        net_group = QGroupBox("Network & Debugging")
+        net_group = QGroupBox("Network && Debugging")   # "&&" shows one "&" (a single one is a shortcut marker)
         net_layout = QFormLayout(net_group)
         net_layout.setSpacing(10)
 
@@ -120,7 +120,7 @@ class StartupSettingsDialog(QDialog):
         self.options_container.setObjectName("optionsCard")
         self.options_container.setStyleSheet(f"""
             QFrame#optionsCard {{
-                background-color: {Color.BG_BASE};
+                background-color: {theme.GLASS_PANEL};
                 border: 1px solid {Color.BORDER_SOFT};
                 border-radius: 8px;
             }}

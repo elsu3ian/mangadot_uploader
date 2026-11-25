@@ -122,32 +122,15 @@ class _FlowLayout(QLayout):
 
 
 class TitledCard(QGroupBox):
+    """A glass card with an accent caption (the look comes from QGroupBox in
+    theme.stylesheet(): translucent fill, hairline border, bright top edge)."""
+
     def __init__(self, title, object_name, parent=None):
-        super().__init__(title, parent)
+        super().__init__(title.upper(), parent)
         self.setObjectName(object_name)
         self._layout = QVBoxLayout(self)
-        
-        self._layout.setContentsMargins(12, 18, 12, 8)
+        self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(8)
-        self.setStyleSheet(f"""
-            QGroupBox#{object_name} {{
-                background-color: {Color.BG_SURFACE};
-                border: 1px solid {Color.BORDER};
-                border-radius: {theme.RADIUS_LG}px;
-                margin-top: 8px;
-                padding: 0px; 
-                font-weight: 600;
-            }}
-            QGroupBox#{object_name}::title {{
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                left: 12px;
-                top: 0px;
-                padding: 0 6px;
-                color: {Color.TEXT_SECONDARY};
-                background-color: {Color.BG_SURFACE};
-            }}
-        """)
 
     def layout(self):
         return self._layout
@@ -253,7 +236,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         self._dark_input_style = dark_input_style
 
         self.setWindowTitle("Create manga from MangaBaka")
-        self.setStyleSheet(f"QDialog {{ background-color: {Color.BG_APP}; }}")
         
         if parent and parent.windowIcon() and not parent.windowIcon().isNull():
             self.setWindowIcon(parent.windowIcon())
@@ -326,12 +308,12 @@ class _CreateFromMangaBakaDialog(QDialog):
                 outline: none;
             }}
             QListWidget#ResultsList::item {{
-                background-color: {Color.BG_SURFACE};
-                border: 1px solid {Color.BORDER};
+                background-color: {theme.GLASS_PANEL};
+                border: 1px solid {theme.GLASS_BORDER};
                 border-radius: {theme.RADIUS_MD}px;
             }}
             QListWidget#ResultsList::item:hover {{
-                background-color: {Color.BG_HOVER};
+                background-color: {theme.GLASS_BG_HOVER};
                 border-color: {Color.ACCENT_SOFT_BORDER};
             }}
             QListWidget#ResultsList::item:selected {{
@@ -364,7 +346,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
         self.cancel_btn.setAutoDefault(False)
         self.cancel_btn.clicked.connect(self.reject)
-        self.cancel_btn.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 6px 18px;")
+        self.cancel_btn.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 6px 18px;")
         
         self.create_glass = GlassBox(tint_rgba="rgba(92, 225, 230, 18)", border_color=Color.ACCENT_SOFT_BORDER)
         self.create_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -429,7 +411,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         card_frame = QFrame()
         card_frame.setObjectName("MetadataOuterCard")
-        card_frame.setStyleSheet(f"QFrame#MetadataOuterCard {{ background-color: {Color.BG_SURFACE}; border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_LG}px; }}")
+        card_frame.setStyleSheet(f"QFrame#MetadataOuterCard {{ background-color: {theme.GLASS_PANEL}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}")
         base_layout.addWidget(card_frame)
 
         form_layout = QHBoxLayout(card_frame)
@@ -464,7 +446,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.cover_preview_box.setAlignment(Qt.AlignCenter)
         self.cover_preview_box.setFixedSize(220, 310)
         self.cover_preview_box.setScaledContents(True)
-        self.cover_preview_box.setStyleSheet(f"QLabel#CoverPreview {{ background-color: {Color.BG_INPUT}; color: {Color.TEXT_MUTED}; border: 1px dashed {Color.BORDER_SOFT}; border-radius: {theme.RADIUS_MD}px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}")
+        self.cover_preview_box.setStyleSheet(f"QLabel#CoverPreview {{ background-color: {theme.INPUT_BG}; color: {Color.TEXT_MUTED}; border: 1px dashed {Color.BORDER_SOFT}; border-radius: {theme.RADIUS_MD}px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}")
         cover_layout.addWidget(self.cover_preview_box)
         
         cover_actions_row = QHBoxLayout()
@@ -499,7 +481,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.banner_preview_box.setAlignment(Qt.AlignCenter)
         self.banner_preview_box.setFixedSize(220, 80)
         self.banner_preview_box.setScaledContents(True)
-        self.banner_preview_box.setStyleSheet(f"QLabel#BannerPreview {{ background-color: {Color.BG_INPUT}; color: {Color.TEXT_MUTED}; border: 1px dashed {Color.BORDER_SOFT}; border-radius: {theme.RADIUS_MD}px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}")
+        self.banner_preview_box.setStyleSheet(f"QLabel#BannerPreview {{ background-color: {theme.INPUT_BG}; color: {Color.TEXT_MUTED}; border: 1px dashed {Color.BORDER_SOFT}; border-radius: {theme.RADIUS_MD}px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}")
         banner_layout.addWidget(self.banner_preview_box)
         
         banner_actions_row = QHBoxLayout()
@@ -558,7 +540,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         desc_layout.setSpacing(6)
         desc_layout.addWidget(web_label("Description"))
         self.desc_input = QTextEdit()
-        self.desc_input.setStyleSheet(f"background-color: {Color.BG_INPUT}; color: {Color.TEXT_PRIMARY}; border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 7px;")
+        self.desc_input.setStyleSheet(f"background-color: {theme.INPUT_BG}; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 7px;")
         self.desc_input.setMinimumHeight(100)
         self.desc_input.setMaximumHeight(140) 
         desc_layout.addWidget(self.desc_input)
@@ -642,15 +624,15 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.alt_add_btn.setAutoDefault(False)
         self.alt_add_btn.setStyleSheet(f"""
             QPushButton {{
-                background-color: {Color.BG_RAISED};
+                background-color: {theme.GLASS_BG};
                 color: {Color.TEXT_PRIMARY};
-                border: 1px solid {Color.BORDER};
+                border: 1px solid {theme.GLASS_BORDER};
                 border-radius: {theme.RADIUS_SM}px;
                 padding: 7px 14px;
                 font-weight: 600;
             }}
             QPushButton:hover {{
-                background-color: {Color.BG_HOVER};
+                background-color: {theme.GLASS_BG_HOVER};
                 border-color: {Color.ACCENT};
                 color: {Color.ACCENT};
             }}
@@ -746,7 +728,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         if checked:
             btn.setStyleSheet(f"background-color: {Color.ACCENT}; color: {Color.TEXT_ON_ACCENT}; border: 1px solid {Color.ACCENT}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
         else:
-            btn.setStyleSheet(f"background-color: {Color.BG_RAISED}; color: {Color.TEXT_PRIMARY}; border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px;")
+            btn.setStyleSheet(f"background-color: {theme.GLASS_BG}; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px;")
 
     def _on_genre_toggled(self, tag, btn, checked):
         if checked:
@@ -785,7 +767,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         for tag in sorted(self._selected_genres):
             chip = QPushButton(f"{tag}  ✕")
             chip.setCursor(Qt.PointingHandCursor)
-            chip.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
+            chip.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
             chip.clicked.connect(lambda _, t=tag: self._on_genre_toggled(t, None, False))
             self.genre_chips_layout.addWidget(chip)
 
@@ -810,7 +792,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         for title in self._alt_titles:
             chip = QPushButton(f"{title}  ✕")
             chip.setCursor(Qt.PointingHandCursor)
-            chip.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
+            chip.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
             chip.clicked.connect(lambda _, t=title: self._remove_alt_title(t))
             self.alt_chips_layout.addWidget(chip)
 
@@ -886,7 +868,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         cover_label.setFixedSize(self._THUMB_W, self._THUMB_H)
         cover_label.setAlignment(Qt.AlignCenter)
         cover_label.setStyleSheet(
-            f"background-color: {Color.BG_INPUT}; border: 1px solid {Color.BORDER}; "
+            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
             f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 9px;"
         )
         cover_label.setText("\u2026")
@@ -1130,9 +1112,9 @@ class PickerScreen(QWidget):
         
         self._dark_input_style = f"""
             QComboBox, QLineEdit, QSpinBox {{
-                background-color: {Color.BG_APP};
+                background-color: {theme.INPUT_BG};
                 color: {Color.TEXT_PRIMARY};
-                border: 1px solid {Color.BORDER};
+                border: 1px solid {theme.GLASS_BORDER};
                 border-radius: {theme.RADIUS_SM}px;
                 padding: 7px 10px;
                 selection-background-color: {Color.ACCENT_SOFT};
@@ -1147,13 +1129,13 @@ class PickerScreen(QWidget):
                 subcontrol-origin: padding;
                 subcontrol-position: top right;
                 width: 28px;
-                border-left: 1px solid {Color.BORDER};
-                background-color: {Color.BG_RAISED};
+                border-left: 1px solid {theme.GLASS_BORDER};
+                background-color: {theme.GLASS_BG};
                 border-top-right-radius: {theme.RADIUS_SM}px;
                 border-bottom-right-radius: {theme.RADIUS_SM}px;
             }}
             QComboBox::drop-down:hover {{
-                background-color: {Color.BG_HOVER};
+                background-color: {theme.GLASS_BG_HOVER};
             }}
             QComboBox::down-arrow {{
                 image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM1Q0UxRTYiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwb2x5bGluZSBwb2ludHM9IjYgOSAxMiAxNSAxOCA5Ii8+PC9zdmc+");
@@ -1261,19 +1243,19 @@ class PickerScreen(QWidget):
         self.folder_btn.setCursor(Qt.PointingHandCursor)
         self.folder_btn.setStyleSheet(f"""
             QPushButton {{
-                background-color: {Color.BG_APP};
+                background-color: {theme.INPUT_BG};
                 color: {Color.TEXT_PRIMARY};
-                border: 1px solid {Color.BORDER};
+                border: 1px solid {theme.GLASS_BORDER};
                 border-radius: {theme.RADIUS_MD}px;
                 padding: 8px 18px;
                 font-weight: 600;
             }}
             QPushButton:hover {{
-                background-color: {Color.BG_HOVER};
+                background-color: {theme.GLASS_BG_HOVER};
                 border-color: {Color.ACCENT_SOFT_BORDER};
             }}
             QPushButton:pressed {{
-                background-color: {Color.BG_PRESSED};
+                background-color: {theme.GLASS_BG_PRESSED};
             }}
         """)
         self.folder_btn.clicked.connect(self._select_folder)
@@ -1319,8 +1301,8 @@ class PickerScreen(QWidget):
         self.results_list.itemClicked.connect(self._on_manga_selected)
         self.results_list.setStyleSheet(f"""
             QListWidget {{
-                background-color: {Color.BG_APP};
-                border: 1px solid {Color.BORDER};
+                background-color: {theme.INPUT_BG};
+                border: 1px solid {theme.GLASS_BORDER};
                 border-radius: {theme.RADIUS_MD}px;
                 color: {Color.TEXT_PRIMARY};
                 outline: none;
@@ -1344,28 +1326,12 @@ class PickerScreen(QWidget):
         left_col_widget.setLayout(left_col)
         split_row.addWidget(left_col_widget, 1)
 
-        preview_box = QGroupBox("Preview")
+        preview_box = QGroupBox("PREVIEW")
         preview_box.setObjectName("previewBox")
-        preview_box.setStyleSheet(f"""
-            QGroupBox#previewBox {{
-                background-color: {Color.BG_SURFACE};
-                border: 1px solid {Color.BORDER};
-                border-radius: {theme.RADIUS_MD}px;
-                margin-top: 14px;
-                padding: 10px;
-                font-weight: 600;
-            }}
-            QGroupBox#previewBox::title {{
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                left: 12px;
-                top: 2px;
-                padding: 0 6px;
-                color: {Color.TEXT_SECONDARY};
-                background-color: {Color.BG_SURFACE};
-            }}
-        """)
+        preview_box.setStyleSheet(
+            f"QGroupBox#previewBox {{ background-color: {theme.INPUT_BG}; padding: 36px 12px 10px 12px; }}")
         right_col = QVBoxLayout(preview_box)
+        right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(6)
 
         preview_top_row = QHBoxLayout()
@@ -1387,7 +1353,7 @@ class PickerScreen(QWidget):
         self.cover_label.setScaledContents(False)
         self.cover_label.setAlignment(Qt.AlignCenter)
         self.cover_label.setStyleSheet(
-            f"background-color: {Color.BG_INPUT}; border: 1px solid {Color.BORDER}; "
+            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
             f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 11px;"
         )
         self.cover_label.setText("No cover")
@@ -1701,7 +1667,7 @@ class PickerScreen(QWidget):
                 color: {Color.TEXT_DISABLED};
             }}
             QCheckBox::indicator {{
-                background-color: {Color.BG_APP};
+                background-color: {theme.INPUT_BG};
                 border: 1px solid {Color.ACCENT_SOFT_BORDER};
                 border-radius: 3px;
                 width: 10px;
@@ -1712,7 +1678,7 @@ class PickerScreen(QWidget):
                 border: 1px solid {Color.ACCENT};
             }}
             QCheckBox::indicator:disabled {{
-                background-color: {Color.BG_SURFACE};
+                background-color: {theme.GLASS_PANEL};
                 border-color: {Color.BORDER};
             }}
         """

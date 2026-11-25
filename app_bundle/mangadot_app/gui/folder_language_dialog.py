@@ -6,13 +6,14 @@ from PySide6.QtWidgets import (
 
 from .. import util
 from ..parser import LOOSE_FILES_KEY
+from . import theme
 from .theme import Color
 from .widgets import hint_label, section_label, attach_combo_dots_overlay
 
 
 _COMBO_STYLE = f"""
     QComboBox {{
-        background-color: {Color.BG_APP};
+        background-color: {theme.INPUT_BG};
         border: 1px solid {Color.ACCENT_SOFT_BORDER};
         border-radius: 6px;
         padding: 6px 8px;
