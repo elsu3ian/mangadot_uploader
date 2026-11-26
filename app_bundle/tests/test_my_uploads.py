@@ -215,6 +215,20 @@ class MainWindowMyUploadsTest(_TempFile):
             self.assertEqual(window.stack.indexOf(page), -1)
             window.close()
 
+    def test_sync_status_updates_footer_in_series_view(self):
+        from mangadot_app.gui.my_uploads_screen import MyUploadsPage
+        page = MyUploadsPage(username="tester", path=self.path, clock=self.clock)
+        try:
+            page._show_view("series")
+            page.history._on_sync_progress(2, 5, "Solo Leveling")
+            self.assertEqual(page._footer.note.text(), "Syncing [2/5]: Solo Leveling...")
+            page._show_view("reminders")
+            page.history._on_sync_progress(3, 5, "Other Series")
+            self.assertEqual(page._footer.note.text(), "Reminders show while the uploader is open.")
+        finally:
+            page.stop_background_work()
+            page.close()
+
 
 if __name__ == "__main__":
     unittest.main()

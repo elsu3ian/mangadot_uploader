@@ -120,6 +120,7 @@ class UploadHistoryPanel(QWidget):
 
     row_action: optional (label, glyph, tooltip, callback(series_dict)) for an
     extra button on every row (the page uses it for 'Remind')."""
+    status_changed = Signal(str)
 
     def __init__(self, parent=None, session=None, username: Optional[str] = None,
                  show_heading: bool = True, row_action=None):
@@ -241,6 +242,10 @@ class UploadHistoryPanel(QWidget):
         # 5. status line (the dialog / page put it in their footer)
         self.status_label = QLabel("")
         self.status_label.setProperty("role", "muted")
+
+    def _set_status(self, text: str):
+        self.status_label.setText(text)
+        self.status_changed.emit(text)
 
     def _load_data(self):
         """Loads all tracked series from storage and populates the table."""
@@ -404,7 +409,7 @@ class UploadHistoryPanel(QWidget):
             self.table.setCellWidget(row, 6, act_widget)
             self.table.setRowHeight(row, 54 if alt_titles else 46)
 
-        self.status_label.setText(f"Showing {len(self._filtered_series)} of {len(self._all_series)} tracked series")
+        self._set_status(f"Showing {len(self._filtered_series)} of {len(self._all_series)} tracked series")
         if hasattr(self, "_table_stack"):
             self._table_stack.setCurrentIndex(1 if self._all_series else 0)
 
@@ -430,7 +435,7 @@ class UploadHistoryPanel(QWidget):
             return
 
         self.btn_sync.setEnabled(False)
-        self.status_label.setText("Starting API sync with MangaDot...")
+        self._set_status("Starting API sync with MangaDot...")
 
         self._sync_thread = QThread()
         self._sync_worker = _ApiSyncWorker(self._all_series, session=self.session, username=self.username)
@@ -444,13 +449,13 @@ class UploadHistoryPanel(QWidget):
 
     def _on_sync_progress(self, current: int, total: int, title: str):
         if total > 0:
-            self.status_label.setText(f"Syncing [{current}/{total}]: {title[:40]}...")
+            self._set_status(f"Syncing [{current}/{total}]: {title[:40]}...")
         else:
-            self.status_label.setText(title)
+            self._set_status(title)
 
     def _on_sync_finished(self):
         self.btn_sync.setEnabled(True)
-        self.status_label.setText("MangaDot sync finished.")
+        self._set_status("MangaDot sync finished.")
         
         if self._sync_thread is not None:
             self._sync_thread.quit()

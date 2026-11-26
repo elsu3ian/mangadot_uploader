@@ -271,6 +271,7 @@ class MyUploadsPage(QWidget):
         self.history = UploadHistoryPanel(
             self, session=session, username=username, show_heading=False,
             row_action=("Remind", "bell", "Set an upload reminder for this series", self._new_for_series))
+        self.history.status_changed.connect(self._on_history_status_changed)
         self.views.addWidget(self.history)
 
         # ---- footer ----
@@ -292,6 +293,10 @@ class MyUploadsPage(QWidget):
         self.due_box.setVisible(key == "reminders" and self._due_count > 0)   # the series list needs the room
         self._footer.note.setText("Reminders show while the uploader is open." if key == "reminders"
                                   else self.history.status_label.text())
+
+    def _on_history_status_changed(self, text):
+        if self.views.currentIndex() == 1:
+            self._footer.note.setText(text)
 
     def show_reminders(self):
         self.view_toggle.set_current("reminders")     # does not emit changed
