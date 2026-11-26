@@ -25,6 +25,8 @@ def _search_group_queries(session, text):
     """Try each candidate query for `text` against the group search API,
     stopping at the first query that returns results. Shared by both the
     auto-detection and manual-search workers below."""
+    if not session:
+        return [], None
     results = []
     matched_query = None
     for q in parser_mod.group_search_queries(text):
@@ -597,7 +599,9 @@ class GroupConfigScreen(QWidget):
         self._skipped_folders.discard(name)
         self._folder_scanlator.pop(name, None)
         self._refresh_detected_list_item(name)
+        self._finalize_auto_detection()
         self._update_folder_actions()
+        self._refresh_assigned_pills()
 
     def _folder_paths(self, folder_name):
         # Only files physically inside the folder - a loose top-level file
