@@ -149,7 +149,11 @@ class _ProfileFetchWorker(QObject):
         self.username = username
 
     def run(self):
-        profile = net.fetch_profile_stats(self.session, username=self.username)
+        try:
+            profile = net.fetch_profile_stats(self.session, username=self.username)
+        except Exception as exc:
+            logging.warning("Profile fetch failed: %s", exc)
+            profile = None
         self.finished.emit(profile)
 
 
@@ -164,15 +168,19 @@ class _SummaryDetailsWorker(QObject):
         self.user_id = user_id
 
     def run(self):
-        details = net.fetch_manga_full_details(self.manga_id, self.session)
-        
-        cover_bytes = None
-        if details and details.get("cover_url"):
-            cover_bytes = net.fetch_image_bytes(self.session, details["cover_url"])
+        try:
+            details = net.fetch_manga_full_details(self.manga_id, self.session)
 
-        chapter_map = net.build_uploaded_chapter_map(
-            self.session, self.manga_id, self.upload_type, self.user_id
-        )
+            cover_bytes = None
+            if details and details.get("cover_url"):
+                cover_bytes = net.fetch_image_bytes(self.session, details["cover_url"])
+
+            chapter_map = net.build_uploaded_chapter_map(
+                self.session, self.manga_id, self.upload_type, self.user_id
+            )
+        except Exception as exc:
+            logging.warning("Summary details fetch failed: %s", exc)
+            details, cover_bytes, chapter_map = None, None, {}
 
         self.finished.emit(details, cover_bytes, chapter_map)
 
@@ -305,6 +313,7 @@ class MainWindow(QMainWindow):
         notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
         if notifier is not None:
             page.due_count_changed.connect(lambda _n: notifier.refresh_count())
+            notifier.due_count_changed.connect(page.refresh)
         self.my_uploads_page = page
         self._my_uploads_return = current
         self._show(page)
