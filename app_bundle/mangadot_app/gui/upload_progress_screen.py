@@ -369,6 +369,7 @@ class UploadProgressScreen(QWidget):
         self._is_paused_state = False  # True once _handle_paused fires; drives the pause/resume icon toggle
         self._last_clicked_row = None  # anchor row for right-click "Select range to here"
         self._inline_resume_threads = set()  # keeps per-row resume QThreads alive; see _on_resume_one_clicked
+        self._inline_resume_workers = {}  # maps inline QThread -> _UploadWorker so teardown can stop them
         # Continuous saving: filename -> {"upload_location", "offset"} for the
         # last offset the server confirmed, so the on-disk resume state is
         # kept current WHILE uploading - not only when Pause is pressed. A
@@ -1926,7 +1927,10 @@ class UploadProgressScreen(QWidget):
             self.language, self.scanlator_name, self.thread_count, self.per_file_group_map,
             self.verify_timeout, self.current_user_id, self.is_group_upload, self.per_file_scanlator_map,
             resume_paused_state=scoped_state, only_filenames={filename},
+            per_file_language_map=self.per_file_language_map,
             skip_verification=self.skip_verification,
+            stitch_spreads=self.stitch_spreads,
+            auto_volume_cover=self.auto_volume_cover,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -1947,10 +1951,12 @@ class UploadProgressScreen(QWidget):
         def _on_thread_finished(_filename=filename, _thread=thread):
             logging.debug("_on_resume_one_clicked(%r): thread.finished received, discarding from _inline_resume_threads", _filename)
             self._inline_resume_threads.discard(_thread)
+            self._inline_resume_workers.pop(_thread, None)
 
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(_on_thread_finished)
 
+        self._inline_resume_workers[thread] = worker
         self._inline_resume_threads.add(thread)
         logging.debug("_on_resume_one_clicked(%r): calling thread.start(), pool size now %d", filename, len(self._inline_resume_threads))
         thread.start()
@@ -2383,7 +2389,21 @@ class UploadProgressScreen(QWidget):
                     id(self._worker), id(self), "".join(traceback.format_stack()[:-1]),
                 )
                 self._worker.pause()
-        for thread in (self._thread, getattr(self, "_reauth_thread", None)):
+
+        inline_workers = dict(getattr(self, "_inline_resume_workers", {}))
+        for inline_worker in inline_workers.values():
+            if inline_worker is not None and shiboken6.isValid(inline_worker):
+                if self._cancel_requested:
+                    inline_worker.abort()
+                else:
+                    inline_worker.pause()
+
+        threads_to_wait = [
+            self._thread,
+            getattr(self, "_reauth_thread", None),
+            *list(getattr(self, "_inline_resume_threads", ())),
+        ]
+        for thread in threads_to_wait:
             if thread is not None and thread_is_running(thread):
                 thread.quit()
                 thread.wait(3000)

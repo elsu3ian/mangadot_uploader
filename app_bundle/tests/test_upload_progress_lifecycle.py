@@ -54,6 +54,53 @@ class UploadProgressLifecycleTest(unittest.TestCase):
         finally:
             screen.close()
 
+    def test_stop_background_work_stops_and_waits_inline_resume_threads(self):
+        import threading
+        from PySide6.QtCore import QObject, QThread, Signal
+
+        class _FakeInlineWorker(QObject):
+            finished = Signal()
+
+            def __init__(self, stop_event):
+                super().__init__()
+                self.stop_event = stop_event
+                self.paused_called = False
+                self.abort_called = False
+
+            def pause(self):
+                self.paused_called = True
+                self.stop_event.set()
+
+            def abort(self):
+                self.abort_called = True
+                self.stop_event.set()
+
+            def run(self):
+                self.stop_event.wait(2.0)
+                self.finished.emit()
+
+        with patch("mangadot_app.gui.upload_progress_screen._UploadWorker.run", lambda self: None):
+            screen = UploadProgressScreen(_sample_files(), MagicMock(), 1, [10], "chapter", "en", None, 2)
+        try:
+            screen._upload_running = False
+            screen.stop_background_work()
+
+            stop_event = threading.Event()
+            thread = QThread()
+            worker = _FakeInlineWorker(stop_event)
+            worker.moveToThread(thread)
+            thread.started.connect(worker.run)
+            worker.finished.connect(thread.quit)
+            screen._inline_resume_threads.add(thread)
+            screen._inline_resume_workers[thread] = worker
+            thread.start()
+
+            screen.stop_background_work()
+            self.assertTrue(worker.paused_called)
+            self.assertFalse(thread.isRunning())
+        finally:
+            screen.close()
+
 
 if __name__ == "__main__":
     unittest.main()
