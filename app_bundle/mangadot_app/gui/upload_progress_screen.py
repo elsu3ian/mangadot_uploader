@@ -1681,6 +1681,7 @@ class UploadProgressScreen(QWidget):
         self.pause_icon_button.set_kind("resume", "Resume upload")
         self.pause_icon_button.setEnabled(resumable_count > 0)
         self.done_button.setEnabled(True)
+        self.back_button.setEnabled(True)
         self._final_failed_set = set(failed)
         self._final_elapsed = elapsed
 
@@ -1785,6 +1786,10 @@ class UploadProgressScreen(QWidget):
         self._confirm_and_cancel(then_go_back=False)
 
     def _on_back_clicked(self):
+        if not self._upload_running:
+            self.stop_background_work()
+            self.back_requested.emit()
+            return
         self._confirm_and_cancel(then_go_back=True)
 
     def _on_pause_or_resume_clicked(self):
