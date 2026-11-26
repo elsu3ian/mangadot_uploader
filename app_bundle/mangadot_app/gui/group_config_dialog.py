@@ -653,6 +653,17 @@ class GroupConfigScreen(QWidget):
         self.detected_list.setEnabled(not checked)
         if checked:
             self._active_target_name = None
+            self._update_folder_actions()
+            self._resolved_group_ids = [g["id"] for g in self._fallback_groups if g.get("id") is not None]
+            self._resolved_group_name = ", ".join(g["name"] for g in self._fallback_groups if g.get("name")) or None
+            if self._resolved_group_name:
+                self._mark_group_selected(self._resolved_group_name)
+            else:
+                self.selected_group_label.setText("No group selected yet.")
+                self.selected_group_label.setProperty("role", "muted")
+                self.selected_group_label.style().unpolish(self.selected_group_label)
+                self.selected_group_label.style().polish(self.selected_group_label)
+            self.clear_selected_btn.setVisible(bool(self._fallback_groups))
             self.search_target_label.setText(
                 "Detected tag(s) will be ignored. Search below to pick ONE group "
                 "for every file in this upload."
@@ -670,6 +681,7 @@ class GroupConfigScreen(QWidget):
                 next_unresolved = _UNTAGGED_TARGET
             self._active_target_name = next_unresolved
             self._update_search_target_label()
+            self._finalize_auto_detection()
         # Repaint every detected-name row immediately so stale "searching
         # ..."/"unresolved" text from before the toggle doesn't linger
         # until the next background event happens to touch that row -
@@ -976,6 +988,30 @@ class GroupConfigScreen(QWidget):
             })
             return
 
+        if self._force_single_group:
+            # User explicitly chose to ignore per-file detected tags -
+            # validate strictly against the chosen fallback group(s) so
+            # stale auto-resolved mixed/untagged mappings can't bypass
+            # the "No group selected" guard and emit empty group_ids.
+            fallback_ids = [g["id"] for g in self._fallback_groups if g.get("id") is not None]
+            fallback_name = ", ".join(g["name"] for g in self._fallback_groups if g.get("name")) or None
+            if not fallback_ids:
+                QMessageBox.warning(
+                    self, "No group selected",
+                    "Please search for and select a group (or enter its ID) before continuing."
+                )
+                return
+            self.config_finished.emit({
+                "is_group_upload": True,
+                "group_ids": fallback_ids,
+                "scanlator_name": None,
+                "per_file_group_map": {},
+                "per_file_group_names": {},
+                "strip_bracket_groups": self._strip_bracket_groups,
+                "group_name": fallback_name,
+            })
+            return
+
         has_untagged_assigned = bool(
             self._untagged_files
             and _UNTAGGED_TARGET in self._name_to_groups
@@ -983,12 +1019,11 @@ class GroupConfigScreen(QWidget):
         )
         folder_scanlator_map = {}
         skipped_paths = []
-        if not self._force_single_group:
-            for folder, scan_name in self._folder_scanlator.items():
-                for p in self._folder_paths(folder):
-                    folder_scanlator_map[p] = scan_name
-            for folder in self._skipped_folders:
-                skipped_paths.extend(self._folder_paths(folder))
+        for folder, scan_name in self._folder_scanlator.items():
+            for p in self._folder_paths(folder):
+                folder_scanlator_map[p] = scan_name
+        for folder in self._skipped_folders:
+            skipped_paths.extend(self._folder_paths(folder))
 
         if (not self._resolved_group_ids and not any(self._per_file_group_map_result.values())
                 and not has_untagged_assigned and not folder_scanlator_map and not skipped_paths):
@@ -996,26 +1031,6 @@ class GroupConfigScreen(QWidget):
                 self, "No group selected",
                 "Please search for and select a group (or enter its ID) before continuing."
             )
-            return
-
-        if self._force_single_group:
-            # User explicitly chose to ignore per-file detected tags -
-            # the "unresolved tag(s)" warning below is about tags that
-            # were never matched, which is irrelevant once the user has
-            # said not to use per-file matching at all. Also strip any
-            # partial per_file_group_map_result that resolution may have
-            # built before the checkbox was ticked, so a stray earlier
-            # resolve doesn't leak through as a silent per-file override
-            # despite the override being on.
-            self.config_finished.emit({
-                "is_group_upload": True,
-                "group_ids": self._resolved_group_ids,
-                "scanlator_name": None,
-                "per_file_group_map": {},
-                "per_file_group_names": {},
-                "strip_bracket_groups": self._strip_bracket_groups,
-                "group_name": self._resolved_group_name,
-            })
             return
 
         unresolved_names, affected_files = self._unresolved_group_detections()

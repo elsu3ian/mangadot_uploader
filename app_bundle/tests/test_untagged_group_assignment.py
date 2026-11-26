@@ -213,6 +213,93 @@ class UntaggedGroupAssignmentTest(unittest.TestCase):
         finally:
             shutil.rmtree(untagged_dir, ignore_errors=True)
 
+    def test_force_single_group_requires_explicit_fallback_after_mixed_detection(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from mangadot_app.gui.group_config_dialog import GroupConfigScreen
+
+        app = QApplication.instance() or QApplication([])
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            f1 = os.path.join(tmp_dir, "[Alpha] ch01.cbz")
+            f2 = os.path.join(tmp_dir, "ch02.cbz")
+            open(f1, "wb").close()
+            open(f2, "wb").close()
+
+            with patch("mangadot_app.gui.group_config_dialog._GroupSearchWorker"):
+                screen = GroupConfigScreen(MagicMock(), tmp_dir)
+
+            screen._apply_group_choice_to_target({"id": 10, "name": "Alpha"}, target_name="Alpha")
+            screen._apply_group_choice_to_target({"id": 20, "name": "Beta"}, target_name="__untagged__")
+            screen._finalize_auto_detection()
+
+            emitted = []
+            screen.config_finished.connect(emitted.append)
+
+            screen.force_single_group_checkbox.setChecked(True)
+            app.processEvents()
+
+            self.assertEqual(screen._resolved_group_ids, [])
+            with patch.object(QMessageBox, "warning") as mock_warn:
+                screen._on_continue()
+                mock_warn.assert_called_once()
+            self.assertEqual(emitted, [])
+
+            screen.stop_background_work()
+            screen.close()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_force_single_group_clears_single_tag_and_restores_on_uncheck(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from mangadot_app.gui.group_config_dialog import GroupConfigScreen
+
+        app = QApplication.instance() or QApplication([])
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            f1 = os.path.join(tmp_dir, "[Alpha] ch01.cbz")
+            open(f1, "wb").close()
+
+            with patch("mangadot_app.gui.group_config_dialog._GroupSearchWorker"):
+                screen = GroupConfigScreen(MagicMock(), tmp_dir)
+
+            screen._apply_group_choice_to_target({"id": 10, "name": "Alpha"}, target_name="Alpha")
+            screen._finalize_auto_detection()
+            self.assertEqual(screen._resolved_group_ids, [10])
+
+            emitted = []
+            screen.config_finished.connect(emitted.append)
+
+            screen.force_single_group_checkbox.setChecked(True)
+            app.processEvents()
+
+            self.assertEqual(screen._resolved_group_ids, [])
+            with patch.object(QMessageBox, "warning") as mock_warn:
+                screen._on_continue()
+                mock_warn.assert_called_once()
+            self.assertEqual(emitted, [])
+
+            screen.force_single_group_checkbox.setChecked(False)
+            app.processEvents()
+            self.assertEqual(screen._resolved_group_ids, [10])
+            self.assertEqual(screen._resolved_group_name, "Alpha")
+
+            screen._on_continue()
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0]["group_ids"], [10])
+
+            screen.stop_background_work()
+            screen.close()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
