@@ -257,6 +257,7 @@ class MyUploadsPage(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(True)
         self.table.setShowGrid(False)
         self.table.cellDoubleClicked.connect(lambda row, _c: self._edit_row(row))
         header = self.table.horizontalHeader()
@@ -303,7 +304,7 @@ class MyUploadsPage(QWidget):
         self._show_view("reminders")
 
     # ------------------------------------------------------------------ data
-    def refresh(self):
+    def refresh(self, *_args):
         now = self._clock()
         rems = R.all_reminders(self._path)
         due = [r for r in rems if R.is_due(r, now)]
@@ -338,6 +339,7 @@ class MyUploadsPage(QWidget):
             slot = R.latest_slot(rem, now)
             name = QLabel(f"<b>{_html(rem.get('title'))}</b>"
                           f"  <span style='color:{Color.TEXT_MUTED};'>since {_fmt_when(slot, now)}</span>")
+            name.setWordWrap(True)
             name.setStyleSheet("background: transparent; border: none;")
             row.addWidget(name, 1)
             open_btn = action_button("Open source", "secondary", "open", rem.get("source_url") or "")
@@ -349,18 +351,31 @@ class MyUploadsPage(QWidget):
             self.due_layout.addLayout(row)
 
     def _fit_columns(self):
-        """Series gets what is left, but never less than 150 px: on a narrow
-        window Schedule and Next give up room first (they wrap to two lines)."""
-        fixed_status, fixed_actions = 72, 228
-        avail = self.table.viewport().width() - fixed_status - fixed_actions
+        """Series gets what is left, scaling Schedule and Next down on narrow
+        windows so status and action buttons stay visible without clipping."""
+        vp_w = self.table.viewport().width()
+        fixed_status, fixed_actions = 68, 200
+        avail = vp_w - fixed_status - fixed_actions
         if avail <= 0:
             return
-        sched = max(140, min(180, int(avail * 0.3)))
-        nxt = max(132, min(160, int(avail * 0.25)))
-        series = max(150, avail - sched - nxt)
+        if avail < 430:
+            sched = max(96, int(avail * 0.28))
+            nxt = max(92, int(avail * 0.25))
+            series = max(110, avail - sched - nxt)
+        else:
+            sched = max(140, min(180, int(avail * 0.3)))
+            nxt = max(132, min(160, int(avail * 0.25)))
+            series = max(150, avail - sched - nxt)
         for col, w in ((COL_SERIES, series), (COL_SCHEDULE, sched), (COL_NEXT, nxt),
                        (COL_STATUS, fixed_status), (COL_ACTIONS, fixed_actions)):
             self.table.setColumnWidth(col, w)
+        self._adjust_row_heights()
+
+    def _adjust_row_heights(self):
+        self.table.resizeRowsToContents()
+        for row in range(self.table.rowCount()):
+            if self.table.rowHeight(row) < 44:
+                self.table.setRowHeight(row, 44)
 
     def eventFilter(self, obj, event):
         if obj is self.table.viewport() and event.type() == QEvent.Resize:
@@ -400,7 +415,7 @@ class MyUploadsPage(QWidget):
                 al.addWidget(b)
                 b.clicked.connect(fn)
             self.table.setCellWidget(row, COL_ACTIONS, acts)
-            self.table.setRowHeight(row, 44)
+        self._adjust_row_heights()
 
     # ------------------------------------------------------------------ actions
     def _edit(self, rem):

@@ -130,6 +130,7 @@ def dark_input_style() -> str:
     darker-than-default input control should call this instead of
     defining its own version.
     """
+    A = ASSETS.as_posix()
     return f"""
         QLineEdit {{
             background-color: {Color.BG_APP};
@@ -198,6 +199,7 @@ def dark_input_style() -> str:
         QCheckBox::indicator:checked {{
             background-color: {Color.ACCENT};
             border: 1px solid {Color.ACCENT};
+            image: url("{A}/check.svg");
         }}
         QCheckBox::indicator:disabled {{
             background-color: {Color.BG_SURFACE};
@@ -463,7 +465,7 @@ QComboBox::drop-down {{
     width: 28px;
 }}
 QComboBox::down-arrow {{
-    image: url({A}/chevron_down.svg);
+    image: url("{A}/chevron_down.svg");
     width: 10px;
     height: 6px;
     margin-right: 10px;
@@ -486,12 +488,12 @@ QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
     border: none;
 }}
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-    image: url({A}/chevron_up.svg);
+    image: url("{A}/chevron_up.svg");
     width: 9px;
     height: 6px;
 }}
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-    image: url({A}/chevron_down.svg);
+    image: url("{A}/chevron_down.svg");
     width: 9px;
     height: 6px;
 }}
@@ -544,7 +546,7 @@ QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
     border-color: {C.ACCENT};
 }}
 QCheckBox::indicator:checked {{
-    image: url({A}/check.svg);
+    image: url("{A}/check.svg");
 }}
 QTableView::indicator, QListView::indicator {{
     width: 18px;
@@ -559,7 +561,7 @@ QTableView::indicator:hover, QListView::indicator:hover {{
 QTableView::indicator:checked, QListView::indicator:checked {{
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {C.ACCENT_HOVER}, stop:1 {C.ACCENT_PRESSED});
     border-color: {C.ACCENT};
-    image: url({A}/check.svg);
+    image: url("{A}/check.svg");
 }}
 QCheckBox:disabled, QRadioButton:disabled {{
     color: {C.TEXT_DISABLED};

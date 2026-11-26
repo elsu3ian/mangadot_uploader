@@ -1121,12 +1121,7 @@ class PickerScreen(QWidget):
             QComboBox::drop-down:hover {{
                 background-color: {theme.GLASS_BG_HOVER};
             }}
-            QComboBox::down-arrow {{
-                image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM1Q0UxRTYiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwb2x5bGluZSBwb2ludHM9IjYgOSAxMiAxNSAxOCA5Ii8+PC9zdmc+");
-                width: 14px;
-                height: 14px;
-            }}
-            QComboBox::down-arrow:editable {{
+            QComboBox::down-arrow, QComboBox::down-arrow:editable {{
                 image: none;
                 width: 0px;
                 height: 0px;
@@ -1649,6 +1644,7 @@ class PickerScreen(QWidget):
             QCheckBox::indicator:checked {{
                 background-color: {Color.ACCENT};
                 border: 1px solid {Color.ACCENT};
+                image: url("{theme.ASSETS.as_posix()}/check.svg");
             }}
             QCheckBox::indicator:disabled {{
                 background-color: {theme.GLASS_PANEL};

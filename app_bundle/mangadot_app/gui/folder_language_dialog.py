@@ -18,8 +18,13 @@ _COMBO_STYLE = f"""
         background-color: {theme.INPUT_BG};
         border: 1px solid {Color.ACCENT_SOFT_BORDER};
         border-radius: 8px;
-        padding: 7px 10px;
+        padding: 7px 30px 7px 10px;
         color: {Color.TEXT_PRIMARY};
+    }}
+    QComboBox::down-arrow {{
+        image: none;
+        width: 0px;
+        height: 0px;
     }}
     QComboBox:focus {{
         border: 1px solid {Color.ACCENT};
@@ -31,7 +36,7 @@ def _language_combo(selected):
     combo = QComboBox()
     combo.setStyleSheet(_COMBO_STYLE)
     combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    combo.setMinimumContentsLength(14)
+    combo.setMinimumContentsLength(10)
     for code, name in util.LANGUAGES:
         combo.addItem(f"{name} ({code})", code)
     idx = combo.findData(selected)

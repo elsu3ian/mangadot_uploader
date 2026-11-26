@@ -556,8 +556,13 @@ class _LanguagePickerDialog(QDialog):
                 background-color: {theme.INPUT_BG};
                 border: 1px solid {Color.ACCENT_SOFT_BORDER};
                 border-radius: 6px;
-                padding: 6px 8px;
+                padding: 6px 30px 6px 8px;
                 color: {Color.TEXT_PRIMARY};
+            }}
+            QComboBox::down-arrow, QComboBox::down-arrow:editable {{
+                image: none;
+                width: 0px;
+                height: 0px;
             }}
             QComboBox:focus {{
                 border: 1px solid {Color.ACCENT};

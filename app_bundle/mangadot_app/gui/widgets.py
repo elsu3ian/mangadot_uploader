@@ -626,9 +626,9 @@ class StepStrip(QFrame):
         outer.addStretch(1)
 
         # My uploads (series history + reminders), with a count of due reminders
-        history_row = QHBoxLayout()
-        history_row.setContentsMargins(0, 0, 0, 0)
-        history_row.setSpacing(4)
+        self._history_row = QHBoxLayout()
+        self._history_row.setContentsMargins(0, 0, 0, 0)
+        self._history_row.setSpacing(4)
         self.history_button = QPushButton("My uploads")
         self.history_button.setProperty("variant", "flat")
         self.history_button.setCursor(Qt.PointingHandCursor)
@@ -638,17 +638,17 @@ class StepStrip(QFrame):
             self.history_button.setIcon(ic)
         self.history_button.setStyleSheet("text-align: left; padding-left: 12px;")
         self.history_button.clicked.connect(self.history_requested)
-        history_row.addWidget(self.history_button, 1)
+        self._history_row.addWidget(self.history_button, 1)
         self.due_badge = QLabel("")
         self.due_badge.setAlignment(Qt.AlignCenter)
-        self.due_badge.setMinimumWidth(22)
+        self.due_badge.setMinimumWidth(18)
         self.due_badge.setFixedHeight(20)
         self.due_badge.setStyleSheet(
             f"background-color: {Color.WARNING}; color: #1a1300; border-radius: 10px;"
             " font-size: 11px; font-weight: 700; padding: 0 6px;")
         self.due_badge.setVisible(False)
-        history_row.addWidget(self.due_badge, 0, Qt.AlignVCenter)
-        outer.addLayout(history_row)
+        self._history_row.addWidget(self.due_badge, 0, Qt.AlignVCenter)
+        outer.addLayout(self._history_row)
 
         self.account = QLabel("")
         self.account.setWordWrap(True)
@@ -686,6 +686,15 @@ class StepStrip(QFrame):
             label.setVisible(not compact)
             hint.setVisible(not compact)
         self.history_button.setText("" if compact else "My uploads")
+        self.history_button.setStyleSheet(
+            "text-align: center; padding: 4px;" if compact else "text-align: left; padding-left: 12px;"
+        )
+        self._history_row.setSpacing(2 if compact else 4)
+        self.due_badge.setStyleSheet(
+            f"background-color: {Color.WARNING}; color: #1a1300; border-radius: 9px;"
+            + (" font-size: 10px; font-weight: 700; padding: 0 4px;" if compact
+               else " font-size: 11px; font-weight: 700; padding: 0 6px;")
+        )
         self.account.setVisible(bool(self.account.text()) and not compact)
 
     def set_current(self, index):
