@@ -979,6 +979,7 @@ class _CreateFromMangaBakaDialog(QDialog):
 
         if result.get("duplicate"):
             self._existing_id = result.get("id")
+            self._existing_title = result.get("title") or ""
             self.status_label.setText(f"\u201c{result.get('title')}\u201d already exists on MangaDot.")
             self.view_existing_btn.setVisible(True)
             self.create_btn.setEnabled(False)
@@ -1016,8 +1017,9 @@ class _CreateFromMangaBakaDialog(QDialog):
 
     def _on_view_existing(self):
         self.created_id = getattr(self, "_existing_id", None)
-        self.created_title = self.status_label.text()
-        super().reject()
+        self.created_title = getattr(self, "_existing_title", None) or self.status_label.text()
+        self.viewed_existing = True
+        super().accept()
 
     def _on_create(self):
         if self._pending_metadata is None:
@@ -1746,7 +1748,8 @@ class PickerScreen(QWidget):
         dialog.stop_background_work()
 
         if accepted == QDialog.Accepted and new_id:
-            QMessageBox.information(self, "Created", f"\u201c{new_title}\u201d was created on MangaDot.")
+            if not getattr(dialog, "viewed_existing", False):
+                QMessageBox.information(self, "Created", f"\u201c{new_title}\u201d was created on MangaDot.")
             self.results_list.clear()
             item = QListWidgetItem(f"{new_title}\nID {new_id}")
             item.setData(Qt.UserRole, {"id": new_id, "title": new_title, "status": ""})
