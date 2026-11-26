@@ -1299,6 +1299,7 @@ class TitleReviewScreen(QWidget):
             f["scanlator"] = dialog.scanlator_name
             f["groups"] = []
             f["group_id"] = None
+            f["group_ids"] = []
         self._populate_table()
         QMessageBox.information(self, "Done", f"Assigned {len(targets)} file(s) to scanlator \u201c{dialog.scanlator_name}\u201d.")
 
