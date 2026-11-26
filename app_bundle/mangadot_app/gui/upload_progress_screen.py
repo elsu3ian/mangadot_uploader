@@ -21,7 +21,7 @@ from .. import util
 from . import thread_is_running, workers
 from .widgets import heading, StatCard, StatusPill, make_flat_link, GlassBox, IconButton, SegmentedToggle
 from .widgets import (action_button, back_button, continue_button, FooterBar, TitledCard,
-                      glyph_label)
+                      glyph_label, ResponsiveRow)
 from .theme import Color
 
 COL_FILENAME = 0
@@ -499,7 +499,7 @@ class UploadProgressScreen(QWidget):
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 10, 14, 10)
-        outer.setSpacing(12)
+        outer.setSpacing(8)
 
         unit = "volume" if self.upload_type == "volume" else "chapter"
         if self.manga_title:
@@ -537,8 +537,8 @@ class UploadProgressScreen(QWidget):
         progress_panel = QFrame()
         progress_panel.setProperty("glass", "true")
         panel = QVBoxLayout(progress_panel)
-        panel.setContentsMargins(14, 10, 10, 12)
-        panel.setSpacing(8)
+        panel.setContentsMargins(12, 8, 10, 8)
+        panel.setSpacing(6)
 
         status_row = QHBoxLayout()
         status_row.setSpacing(8)
@@ -568,14 +568,17 @@ class UploadProgressScreen(QWidget):
         # ---- files card: filters, selection actions, the table ----
         files_card = TitledCard("Files", "filesCard")
         files_layout = files_card.layout()
-        files_layout.setSpacing(8)
+        files_layout.setSpacing(5)
 
-        table_controls_row = QHBoxLayout()
-        table_controls_row.setSpacing(10)
+        table_controls_row = ResponsiveRow(breakpoint=780, spacing=8)
 
+        filter_wrap = QWidget()
+        filter_box = QHBoxLayout(filter_wrap)
+        filter_box.setContentsMargins(0, 0, 0, 0)
+        filter_box.setSpacing(8)
         filter_label = glyph_label("filter", Color.TEXT_MUTED, 14)
         filter_label.setToolTip("Show")
-        table_controls_row.addWidget(filter_label)
+        filter_box.addWidget(filter_label)
 
         # "All" plus one chip per status (same filter as the stat cards).
         self.filter_toggle = SegmentedToggle(
@@ -584,22 +587,30 @@ class UploadProgressScreen(QWidget):
             current=None,
         )
         self.filter_toggle.changed.connect(self._set_status_filter)
-        table_controls_row.addWidget(self.filter_toggle)
+        filter_box.addWidget(self.filter_toggle)
+        filter_box.addStretch(1)
+        filter_wrap.setMinimumHeight(self.filter_toggle.minimumHeight())
+        table_controls_row.addWidget(filter_wrap, 1)
 
-        table_controls_row.addStretch(1)
-
+        sort_wrap = QWidget()
+        sort_box = QHBoxLayout(sort_wrap)
+        sort_box.setContentsMargins(0, 0, 0, 0)
+        sort_box.setSpacing(8)
         sort_label = glyph_label("sort", Color.TEXT_MUTED, 14)
         sort_label.setToolTip("Sort by")
-        table_controls_row.addWidget(sort_label)
+        sort_box.addWidget(sort_label)
 
         self.sort_toggle = SegmentedToggle(
             [("default", "Default"), ("chapter", "Chapter #"), ("time", "Upload time")],
             current=self._sort_mode,
         )
         self.sort_toggle.changed.connect(self._set_sort_mode)
-        table_controls_row.addWidget(self.sort_toggle)
+        sort_box.addWidget(self.sort_toggle)
+        sort_box.addStretch(1)
+        sort_wrap.setMinimumHeight(self.sort_toggle.minimumHeight())
+        table_controls_row.addWidget(sort_wrap, 0)
 
-        files_layout.addLayout(table_controls_row)
+        files_layout.addWidget(table_controls_row)
 
         selection_row = QHBoxLayout()
         selection_row.setSpacing(8)
@@ -626,6 +637,7 @@ class UploadProgressScreen(QWidget):
         files_layout.addLayout(selection_row)
 
         self.table = QTableWidget()
+        self.table.setMinimumHeight(40)
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels(["Filename", "Title", "Status", "Progress", "Speed", "ETA", ""])
         # ExtendedSelection (not the old NoSelection) is what gives

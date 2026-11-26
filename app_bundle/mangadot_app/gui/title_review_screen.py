@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QColor, QAction, QFont
 from .widgets import Card, heading, section_label, hint_label, make_flat, GlassBox, make_flat_link, DialogSafeLineEdit, attach_combo_dots_overlay, GroupPillWidget
 from .widgets import (action_button, back_button, continue_button, FooterBar, glyph_icon,
-                      glyph_label)
+                      glyph_label, ResponsiveRow)
 from .. import parser as parser_mod
 from .. import util
 from .. import config as config_mod
@@ -716,19 +716,31 @@ class TitleReviewScreen(QWidget):
         )
         outer.addWidget(heading(title, subtitle))
 
-        # summary on the left, title tools on the right, in one glass strip
+        # summary on the left, title tools on the right, wrapping on narrow widths
         tools = QFrame()
         tools.setProperty("glass", "true")
-        stats_row = QHBoxLayout(tools)
-        stats_row.setContentsMargins(14, 8, 10, 8)
-        stats_row.setSpacing(8)
-        stats_row.addWidget(glyph_label("library", Color.ACCENT, 16))
+        tools_layout = QVBoxLayout(tools)
+        tools_layout.setContentsMargins(14, 8, 10, 8)
+        tools_layout.setSpacing(0)
+
+        stats_row = ResponsiveRow(breakpoint=780, spacing=8)
+        summary_wrap = QWidget()
+        summary_box = QHBoxLayout(summary_wrap)
+        summary_box.setContentsMargins(0, 0, 0, 0)
+        summary_box.setSpacing(8)
+        summary_box.addWidget(glyph_label("library", Color.ACCENT, 16))
         self.summary_label = QLabel("")
+        self.summary_label.setMinimumWidth(0)
         self.summary_label.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
-        stats_row.addWidget(self.summary_label)
-        stats_row.addStretch(1)
+        summary_box.addWidget(self.summary_label)
+        summary_box.addStretch(1)
+        stats_row.addWidget(summary_wrap, 1)
 
         if not self.preview_only:
+            btn_wrap = QWidget()
+            btn_box = QHBoxLayout(btn_wrap)
+            btn_box.setContentsMargins(0, 0, 0, 0)
+            btn_box.setSpacing(8)
             self.global_remove_btn = action_button("Remove phrase", "secondary", "edit",
                                                    "Remove a word or phrase from every title")
             self.global_remove_btn.clicked.connect(self._on_global_remove)
@@ -740,7 +752,10 @@ class TitleReviewScreen(QWidget):
             self.redo_group_btn.clicked.connect(self._on_redo_selected)
             for btn in (self.global_remove_btn, self.ranged_remove_btn, self.redo_group_btn):
                 btn.setMinimumHeight(34)
-                stats_row.addWidget(btn)
+                btn_box.addWidget(btn)
+            btn_box.addStretch(1)
+            stats_row.addWidget(btn_wrap, 0)
+        tools_layout.addWidget(stats_row)
         outer.addWidget(tools)
 
         self.warning_label = QLabel("")

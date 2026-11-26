@@ -784,6 +784,7 @@ class ResponsiveRow(QWidget):
         self._box = QBoxLayout(QBoxLayout.LeftToRight, self)
         self._box.setContentsMargins(0, 0, 0, 0)
         self._box.setSpacing(spacing)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def addWidget(self, widget, stretch=1):
         self._box.addWidget(widget, stretch)
@@ -791,12 +792,39 @@ class ResponsiveRow(QWidget):
     def is_stacked(self):
         return self._box.direction() == QBoxLayout.TopToBottom
 
+    def _stacked_height(self, use_min=False):
+        heights = []
+        for i in range(self._box.count()):
+            w = self._box.itemAt(i).widget()
+            if w is not None and not w.isHidden():
+                heights.append((w.minimumSizeHint() if use_min else w.sizeHint()).height())
+        if not heights:
+            return 0
+        return sum(heights) + self._box.spacing() * (len(heights) - 1)
+
     def resizeEvent(self, event):
         direction = (QBoxLayout.LeftToRight if event.size().width() >= self._breakpoint
                      else QBoxLayout.TopToBottom)
         if self._box.direction() != direction:
             self._box.setDirection(direction)
+            self._box.invalidate()
+            self.updateGeometry()
         super().resizeEvent(event)
+
+    def sizeHint(self):
+        sup = super().sizeHint()
+        if self.is_stacked():
+            return QSize(sup.width(), self._stacked_height(use_min=False))
+        return sup
+
+    def minimumSizeHint(self):
+        w = 0
+        for i in range(self._box.count()):
+            widget = self._box.itemAt(i).widget()
+            if widget is not None and not widget.isHidden():
+                w = max(w, widget.minimumSizeHint().width())
+        h = self._stacked_height(use_min=False) if self.is_stacked() else super().minimumSizeHint().height()
+        return QSize(w, h)
 
 
 class FooterBar(QFrame):
@@ -813,6 +841,7 @@ class FooterBar(QFrame):
         self.note = QLabel(note)
         self.note.setProperty("role", "muted")
         self.note.setWordWrap(True)
+        self.note.setMinimumWidth(0)
         self._row.addWidget(self.note, 1)
 
     def addWidget(self, widget):
@@ -843,6 +872,7 @@ class SegmentedToggle(QWidget):
         self._options = options
         self._current = current if current is not None else options[0][0]
         self._buttons = {}
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -870,6 +900,10 @@ class SegmentedToggle(QWidget):
 
         outer.addWidget(frame)
         self._refresh_styles()
+        self.setMinimumHeight(max(28, self.sizeHint().height()))
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
     def _refresh_styles(self):
         for value, btn in self._buttons.items():
@@ -940,10 +974,10 @@ class StatCard(QFrame):
         }.get(kind, Color.TEXT_PRIMARY)
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(14, 12, 16, 12)
-        outer.setSpacing(12)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(8)
         if glyph and icon_family():
-            outer.addWidget(glyph_tile(glyph, color, 17, 38, round_=True), 0, Qt.AlignVCenter)
+            outer.addWidget(glyph_tile(glyph, color, 16, 34, round_=True), 0, Qt.AlignVCenter)
         layout = QVBoxLayout()
         layout.setSpacing(1)
         outer.addLayout(layout, 1)
@@ -953,6 +987,7 @@ class StatCard(QFrame):
         layout.addWidget(self.value_label)
 
         self.caption_label = QLabel(label.upper())
+        self.caption_label.setMinimumWidth(0)
         self.caption_label.setStyleSheet(
             f"color: {Color.TEXT_MUTED}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px;"
         )
