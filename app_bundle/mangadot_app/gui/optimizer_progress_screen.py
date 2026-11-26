@@ -51,7 +51,9 @@ class _OptimizationWorker(workers.AbortableWorker):
             try:
                 optimizer.ensure_optimizer_deps(require_mozjpeg=not self.lossy)
             except optimizer.OptimizerError as e:
-                self.finished.emit("", [{"error": str(e), "filename": "Initialization Error"}], 0.0)
+                err_row = {"error": str(e), "filename": "Initialization Error"}
+                self.file_done.emit(err_row)
+                self.finished.emit("", [err_row], 0.0)
                 return
 
         targets = parser_mod.list_archive_targets(self.directory)
@@ -329,9 +331,15 @@ class OptimizerProgressScreen(QWidget):
         self.stat_errors.set_value(errors)
         self.stat_saved.set_value(fmt_size(max(total_saved, 0)))
 
-        summary = f"Done in {fmt_duration(elapsed)}."
-        if total_saved > 0:
-            summary += f" Saved {fmt_size(total_saved)} ({total_pct:.1f}% smaller) overall."
+        if errors and optimized == 0 and skipped == 0:
+            if len(results) == 1 and results[0].get("error"):
+                summary = f"Optimization failed: {results[0]['error']}"
+            else:
+                summary = f"Finished with {errors} error(s) in {fmt_duration(elapsed)}."
+        else:
+            summary = f"Done in {fmt_duration(elapsed)}."
+            if total_saved > 0:
+                summary += f" Saved {fmt_size(total_saved)} ({total_pct:.1f}% smaller) overall."
         self.status_label.setText(summary)
 
     def _on_done_clicked(self):
