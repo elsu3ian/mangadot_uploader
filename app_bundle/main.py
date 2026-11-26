@@ -581,10 +581,23 @@ class MainWindow(QMainWindow):
         }
         self._last_per_file_group_map = bc.get("per_file_group_map") or {}
         self._last_per_file_scanlator_map = bc.get("per_file_scanlator_map") or {}
+        self._last_per_file_language_map = bc.get("per_file_language_map") or {}
+        self._per_file_language_map = dict(self._last_per_file_language_map)
         self._target_key = config_mod.make_target_key(
             self._manga_id, self._upload_type, self._lang,
             self._group_config["group_ids"], self._group_config["scanlator_name"],
         )
+        resumed_files = paused_state["files"]
+        for f in resumed_files:
+            if not f.get("language"):
+                norm_path = (
+                    f.get("norm_filepath")
+                    or (parser_mod.norm_filepath(f["filepath"]) if f.get("filepath") else None)
+                )
+                f["language"] = (
+                    (self._last_per_file_language_map.get(norm_path) if norm_path else None)
+                    or self._lang
+                )
         # _on_upload_finished normally reads all_files from
         # self.title_review_screen.files - which is None on this path,
         # since resuming skips that screen entirely. Standing in a
@@ -606,7 +619,7 @@ class MainWindow(QMainWindow):
                 self.files = files
             def deleteLater(self):
                 pass
-        self.title_review_screen = _ResumedFilesStandIn(paused_state["files"])
+        self.title_review_screen = _ResumedFilesStandIn(resumed_files)
 
         self._show_step_strip = True
         self.step_strip.setVisible(True)
@@ -1086,7 +1099,15 @@ class MainWindow(QMainWindow):
         if uploaded_files:
             by_lang = {}
             for f in uploaded_files:
-                lang = f.get("language") or self._lang
+                norm_path = (
+                    f.get("norm_filepath")
+                    or (parser_mod.norm_filepath(f["filepath"]) if f.get("filepath") else None)
+                )
+                lang = (
+                    f.get("language")
+                    or (self._last_per_file_language_map.get(norm_path) if norm_path else None)
+                    or self._lang
+                )
                 by_lang.setdefault(lang, []).append(f)
             for lang, group_files in by_lang.items():
                 target_key = config_mod.make_target_key(
