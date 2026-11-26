@@ -162,6 +162,20 @@ class Phase3EdgeCasesTest(unittest.TestCase):
                 screen.stop_background_work()
                 screen.close()
 
+    def test_login_screen_stop_background_work_suppresses_late_login_succeeded(self):
+        from mangadot_app.gui.login_screen import LoginScreen
+        with patch.object(LoginScreen, "_start_scan", lambda self, browsers=None: None):
+            ls = LoginScreen()
+        try:
+            emitted = []
+            ls.login_succeeded.connect(lambda *a: emitted.append(a))
+            ls.stop_background_work()
+            ls._on_scan_finished({"username": "u", "user_id": 1, "browser": "chrome"}, [])
+            self.app.processEvents()
+            self.assertEqual(emitted, [])
+        finally:
+            ls.close()
+
 
 if __name__ == "__main__":
     unittest.main()

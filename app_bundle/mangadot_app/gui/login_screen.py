@@ -68,6 +68,7 @@ class LoginScreen(QDialog):
 
         self._thread = None
         self._worker = None
+        self._stopped = False
         self._build_ui()
         self._start_scan()
 
@@ -202,6 +203,7 @@ class LoginScreen(QDialog):
     def _start_scan(self, browsers=None):
         if self._thread is not None and thread_is_running(self._thread):
             return
+        self._stopped = False
 
         self.attempt_list.clear()
         self.attempt_list.setVisible(False)
@@ -225,9 +227,13 @@ class LoginScreen(QDialog):
         self._thread.start()
 
     def _on_cdp_launch_message(self, message):
+        if self._stopped:
+            return
         self.status_label.setText(message)
 
     def _on_scan_finished(self, winner, results):
+        if self._stopped:
+            return
         if winner:
             self._winner = winner
             self.status_label.setText(f"\u2705 Logged in as {winner['username']} via {winner['browser'].title()}")
@@ -255,12 +261,15 @@ class LoginScreen(QDialog):
         self._start_scan(browsers=[chosen])
 
     def _on_continue(self):
+        if self._stopped:
+            return
         if self._winner:
             self.login_succeeded.emit(
                 self._winner["username"], self._winner["user_id"], self.session
             )
 
     def stop_background_work(self):
+        self._stopped = True
         if self._thread is not None and thread_is_running(self._thread):
             self._thread.quit()
             self._thread.wait(3000)
