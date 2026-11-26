@@ -178,6 +178,8 @@ class _SummaryDetailsWorker(QObject):
 
 
 class MainWindow(QMainWindow):
+    window_closed = Signal(object)
+
     def __init__(self, settings):
         super().__init__()
         self.setWindowTitle("MangaDot Uploader")
@@ -370,6 +372,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._teardown_screens(remove_from_stack=False)
         super().closeEvent(event)
+        self.window_closed.emit(self)
 
     def _set_step(self, index):
         if self._show_step_strip:
@@ -1170,6 +1173,56 @@ def _hide_child_consoles():
     subprocess.Popen.__init__ = _init
 
 
+def _wire_app_lifecycle(app, settings, notifier=None):
+    """Connects the reusable startup Settings dialog, opened MainWindows,
+    and reminder notifier so closing the last MainWindow exits cleanly
+    (when Settings is minimized/hidden) and stops the tray notifier."""
+    if notifier is not None:
+        app.aboutToQuit.connect(notifier.stop)
+
+    app._mangadot_windows = []
+    app._open_windows = []
+    app._mangadot_focus_timers = []
+
+    def _on_main_window_closed(win):
+        if win in app._open_windows:
+            app._open_windows.remove(win)
+        if not app._open_windows and (settings.isMinimized() or not settings.isVisible()):
+            settings.close()
+
+    def _on_settings_confirmed():
+        if settings.debug_enabled:
+            debugging.enable_debug_logging()
+
+        window = MainWindow(settings)
+        window.window_closed.connect(_on_main_window_closed)
+        window.show()
+        window.activateWindow()
+        window.raise_()
+        app._mangadot_windows.append(window)  # keep every window alive, not just the latest
+        app._open_windows.append(window)
+
+        def _minimize_settings_once_main_focused():
+            if window.isActiveWindow():
+                settings.showMinimized()
+                focus_timer.stop()
+
+        focus_timer = QTimer(window)
+        focus_timer.timeout.connect(_minimize_settings_once_main_focused)
+        focus_timer.start(200)
+        app._mangadot_focus_timers.append(focus_timer)  # keep every timer alive, not just the latest
+
+    settings.settings_confirmed.connect(_on_settings_confirmed)
+
+    def _on_settings_closed_without_confirm():
+        # Cancel, or the window's close button, when no main window
+        # remains open - nothing left to do, so quit.
+        if not app._open_windows:
+            app.quit()
+
+    settings.finished.connect(_on_settings_closed_without_confirm)
+
+
 def main():
     _hide_child_consoles()
     _install_fault_handler()
@@ -1214,56 +1267,7 @@ def main():
     # the user wants to reuse it, e.g. to launch a second instance for a
     # second manga.
     settings = StartupSettingsDialog(stay_open_on_accept=True)
-
-    # Every confirmed use of the (reusable) settings dialog opens another
-    # MainWindow - the whole point of stay_open_on_accept is letting the
-    # user launch a second, independent upload window without re-entering
-    # proxy/optimizer settings. Each one needs its own durable reference:
-    # app._mangadot_main_window/_mangadot_focus_timer (singular) used to
-    # be overwritten on every confirm, which dropped the ONLY strong
-    # Python reference keeping the *previous* window (and its focus
-    # QTimer) alive. Once that reference was gone, PySide6 was free to
-    # garbage-collect the underlying C++ QMainWindow out from under a
-    # still-running upload - any later signal delivery into it (a worker
-    # thread's finished.emit(), a QTimer tick, anything) is a
-    # use-after-free at the Qt/C++ level, which crashes hard with no
-    # Python exception and therefore nothing for sys.excepthook or
-    # crash.log to ever catch. Keeping a growing list instead means every
-    # opened window - not just the most recent one - stays alive for as
-    # long as the process runs, exactly matching how long each one's own
-    # QThreads/timers might still legitimately be doing work.
-    app._mangadot_windows = []
-    app._mangadot_focus_timers = []
-
-    def _on_settings_confirmed():
-        if settings.debug_enabled:
-            debugging.enable_debug_logging()
-
-        window = MainWindow(settings)
-        window.show()
-        window.activateWindow()
-        window.raise_()
-        app._mangadot_windows.append(window)  # keep every window alive, not just the latest
-
-        def _minimize_settings_once_main_focused():
-            if window.isActiveWindow():
-                settings.showMinimized()
-                focus_timer.stop()
-
-        focus_timer = QTimer(window)
-        focus_timer.timeout.connect(_minimize_settings_once_main_focused)
-        focus_timer.start(200)
-        app._mangadot_focus_timers.append(focus_timer)  # keep every timer alive, not just the latest
-
-    settings.settings_confirmed.connect(_on_settings_confirmed)
-
-    def _on_settings_closed_without_confirm():
-        # Cancel, or the window's close button, before any main window
-        # exists yet - nothing left to do, so quit.
-        if not app._mangadot_windows:
-            app.quit()
-
-    settings.finished.connect(_on_settings_closed_without_confirm)
+    _wire_app_lifecycle(app, settings, notifier=app._reminder_notifier)
     settings.show()
 
     sys.exit(app.exec())
