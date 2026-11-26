@@ -91,6 +91,12 @@ class SummaryScreen(QWidget):
 
         if self.is_group_upload is True:
             norm_path = norm_filepath(f["filepath"]) if f.get("filepath") else None
+            scanlator = (
+                (self.per_file_scanlator_map.get(norm_path) if norm_path else None)
+                or f.get("scanlator")
+            )
+            if scanlator:
+                return f"Scanlator: {scanlator}"
             has_per_file_override = bool(norm_path and self.per_file_group_map.get(norm_path))
             has_batch_group = bool(self.batch_group_ids)
             if has_per_file_override:
