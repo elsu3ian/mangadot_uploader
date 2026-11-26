@@ -30,6 +30,8 @@ _COMBO_STYLE = f"""
 def _language_combo(selected):
     combo = QComboBox()
     combo.setStyleSheet(_COMBO_STYLE)
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(14)
     for code, name in util.LANGUAGES:
         combo.addItem(f"{name} ({code})", code)
     idx = combo.findData(selected)
@@ -89,12 +91,14 @@ class FolderLanguageDialog(QDialog):
             grid.addWidget(glyph_label("list" if loose else "folder", Color.ACCENT, 15), i, 0)
             label = QLabel(f"{'Files outside folders' if loose else name}"
                            f"  <span style='color:{Color.TEXT_MUTED};'>{files_text}</span>")
+            label.setWordWrap(True)
+            label.setMinimumWidth(0)
             combo = _language_combo(default_language)
             grid.addWidget(label, i, 1)
             grid.addWidget(combo, i, 2)
             self._combos[name] = combo
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 1)
+        grid.setColumnStretch(1, 3)
+        grid.setColumnStretch(2, 2)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -115,6 +119,7 @@ class FolderLanguageDialog(QDialog):
         buttons.addWidget(back)
         buttons.addWidget(ok)
         layout.addLayout(buttons)
+        self.setMinimumWidth(460)
         self.resize(560, min(330 + 46 * len(folders), 640))
 
     def _apply_all(self):
