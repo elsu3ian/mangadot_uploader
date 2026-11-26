@@ -9,6 +9,7 @@ import time
 import math
 import random
 import logging
+import queue
 import zipfile
 import threading
 import concurrent.futures
@@ -28,6 +29,7 @@ BATCH_INIT_ENDPOINT  = f"{BASE_URL}/api/uploads/batch/init"
 
 MAX_BATCH_SIZE       = 100
 MAX_RETRIES          = 3
+MAX_INIT_RETRIES     = 5
 RETRY_DELAY          = 5
 _VERIFY_CONCURRENCY  = 5
 _VERIFY_SEM_WAIT     = 1
@@ -39,6 +41,7 @@ MAX_VERIFY_SECONDS   = 60
 _BATCH_COMPLETE_LOCK = threading.Lock()
 _LAST_BATCH_COMPLETE_TIME = 0.0
 _BATCH_COMPLETE_MIN_INTERVAL = 2.5  # Enforce minimum 2.5 seconds between completion calls
+
 
 def _pace_batch_complete(abort_event=None) -> bool:
     """Paces batch completion calls across all workers/threads.
@@ -52,10 +55,163 @@ def _pace_batch_complete(abort_event=None) -> bool:
         elapsed = now - _LAST_BATCH_COMPLETE_TIME
         if elapsed < _BATCH_COMPLETE_MIN_INTERVAL:
             wait_time = _BATCH_COMPLETE_MIN_INTERVAL - elapsed
-            if not _interruptible_sleep(wait_time, abort_event):
-                return False
+            if abort_event is not None:
+                if not _interruptible_sleep(wait_time, abort_event):
+                    return False
+            else:
+                time.sleep(wait_time)
         _LAST_BATCH_COMPLETE_TIME = time.time()
         return True
+
+
+class _BatchCompleteTask:
+    __slots__ = (
+        "batch_id", "cookies", "headers", "proxies", "verify",
+        "abort_event", "on_batch_event", "completed_event",
+    )
+
+    def __init__(self, batch_id, cookies, headers, proxies, verify, abort_event, on_batch_event):
+        self.batch_id = batch_id
+        self.cookies = cookies
+        self.headers = headers
+        self.proxies = proxies
+        self.verify = verify
+        self.abort_event = abort_event
+        self.on_batch_event = on_batch_event
+        self.completed_event = threading.Event()
+
+
+_BATCH_COMPLETE_QUEUE = queue.Queue()
+_BATCH_COMPLETE_DAEMON_THREAD = None
+_BATCH_COMPLETE_DAEMON_LOCK = threading.Lock()
+
+
+def _batch_complete_daemon():
+    """Single centralized background worker that drains completed upload batches.
+
+    Serializes all POST /api/uploads/batch/{id}/complete requests so concurrent
+    chunks cannot trip MangaDot's write rate limit, and sends an explicit empty
+    JSON body (`json={}`) so proxies/servers never reject it with HTTP 411.
+    """
+    MAX_COMPLETE_RETRIES = 5
+    while True:
+        try:
+            task = _BATCH_COMPLETE_QUEUE.get(timeout=60.0)
+        except queue.Empty:
+            continue
+
+        if task is None:
+            _BATCH_COMPLETE_QUEUE.task_done()
+            break
+
+        if task.abort_event is not None and task.abort_event.is_set():
+            task.completed_event.set()
+            _BATCH_COMPLETE_QUEUE.task_done()
+            continue
+
+        try:
+            for comp_attempt in range(MAX_COMPLETE_RETRIES):
+                if task.abort_event is not None and task.abort_event.is_set():
+                    break
+                if not _pace_batch_complete(task.abort_event):
+                    break
+
+                comp_res = None
+                try:
+                    with requests.Session() as s:
+                        s.cookies.update(task.cookies)
+                        s.headers.update(task.headers)
+                        if task.proxies:
+                            s.proxies.update(task.proxies)
+                        s.verify = task.verify
+                        s.headers.pop("Content-Length", None)
+                        comp_res = s.post(
+                            f"{BASE_URL}/api/uploads/batch/{task.batch_id}/complete",
+                            json={},
+                            timeout=(10, 30),
+                        )
+
+                    if comp_res.status_code in (401, 403):
+                        logging.warning(
+                            "Batch %s complete returned HTTP %d (session expired / forbidden) — dropping.",
+                            task.batch_id, comp_res.status_code,
+                        )
+                        break
+                    comp_res.raise_for_status()
+                    logging.debug("Batch %s completion housekeeping succeeded.", task.batch_id)
+                    break
+                except requests.exceptions.RequestException as e:
+                    resp = e.response if hasattr(e, "response") and e.response is not None else comp_res
+                    retryable = (
+                        resp is None
+                        or resp.status_code in RETRYABLE_STATUSES
+                        or resp.status_code >= 500
+                    )
+                    if retryable and comp_attempt < MAX_COMPLETE_RETRIES - 1:
+                        delay = _compute_retry_delay(resp, comp_attempt)
+                        if resp is not None and resp.status_code == 429:
+                            delay = max(delay, 30.0)
+                        logging.warning(
+                            "Batch complete hit rate limit/error (%s). Retrying in %.1fs (Attempt %d/%d)...",
+                            e, delay, comp_attempt + 1, MAX_COMPLETE_RETRIES,
+                        )
+                        if task.abort_event is not None:
+                            if not _interruptible_sleep(delay, task.abort_event):
+                                break
+                        else:
+                            time.sleep(delay)
+                    else:
+                        if task.on_batch_event:
+                            try:
+                                task.on_batch_event("batch_complete_failed", batch_id=task.batch_id, error=str(e))
+                            except Exception:
+                                pass
+                        logging.warning(
+                            "Batch %s complete call failed (%s): %s",
+                            task.batch_id,
+                            f"after {comp_attempt + 1} attempt(s)" if retryable else "non-retryable error",
+                            e,
+                        )
+                        break
+        finally:
+            task.completed_event.set()
+            _BATCH_COMPLETE_QUEUE.task_done()
+
+
+def _enqueue_batch_complete(batch_id, cookies_snap, headers_snap=None, proxies_snap=None,
+                            verify_opt=True, abort_event=None, on_batch_event=None):
+    """Enqueues a batch for serialized asynchronous completion via the daemon worker.
+
+    Returns the task's threading.Event so callers can optionally wait for it at
+    the end of a run without blocking between chunks.
+    """
+    global _BATCH_COMPLETE_DAEMON_THREAD
+    if hasattr(cookies_snap, "cookies") and hasattr(cookies_snap, "headers"):
+        session = cookies_snap
+        cookies_snap = session.cookies.copy()
+        headers_snap = dict(session.headers)
+        proxies_snap = dict(session.proxies) if getattr(session, "proxies", None) else {}
+        verify_opt = getattr(session, "verify", True)
+
+    task = _BatchCompleteTask(
+        batch_id,
+        cookies_snap if cookies_snap is not None else {},
+        headers_snap or {},
+        proxies_snap or {},
+        verify_opt,
+        abort_event,
+        on_batch_event,
+    )
+    _BATCH_COMPLETE_QUEUE.put(task)
+    with _BATCH_COMPLETE_DAEMON_LOCK:
+        if _BATCH_COMPLETE_DAEMON_THREAD is None or not _BATCH_COMPLETE_DAEMON_THREAD.is_alive():
+            _BATCH_COMPLETE_DAEMON_THREAD = threading.Thread(
+                target=_batch_complete_daemon,
+                daemon=True,
+                name="MangaDot-BatchCompleteDaemon",
+            )
+            _BATCH_COMPLETE_DAEMON_THREAD.start()
+    return task.completed_event
 
 class _ChunkStream(io.BytesIO):
     """Wraps bytes payload with length and tracks bytes read to report real-time progress."""
@@ -326,16 +482,26 @@ def _init_batch(req_session, init_payload, abort_event):
     background /complete call fires at the same moment.
     Returns (batch_id, None) or (None, error_text); raises SessionExpiredError."""
     last_err = "unknown error"
-    for attempt in range(MAX_RETRIES):
+    for attempt in range(MAX_INIT_RETRIES):
+        if abort_event is not None and abort_event.is_set():
+            return None, "Aborted"
         try:
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             if res.status_code in (401, 403):
                 raise SessionExpiredError()
-            if res.status_code in RETRYABLE_STATUSES and attempt < MAX_RETRIES - 1:
+            if res.status_code in RETRYABLE_STATUSES:
                 last_err = f"HTTP {res.status_code}"
-                if not _interruptible_sleep(_compute_retry_delay(res, attempt), abort_event):
-                    return None, "Aborted"
-                continue
+                if attempt < MAX_INIT_RETRIES - 1:
+                    delay = _compute_retry_delay(res, attempt)
+                    if res.status_code == 429:
+                        delay = max(delay, 10.0 + random.uniform(0.5, 2.0))
+                    if not _interruptible_sleep(delay, abort_event):
+                        return None, "Aborted"
+                    continue
+                break
+            if 400 <= res.status_code < 500:
+                body_snippet = (getattr(res, "text", "") or "")[:150]
+                return None, f"HTTP {res.status_code}" + (f": {body_snippet}" if body_snippet else "")
             res.raise_for_status()
             batch_data = res.json()
             batch_id = batch_data.get("batch_id")
@@ -348,8 +514,17 @@ def _init_batch(req_session, init_payload, abort_event):
             raise
         except (requests.exceptions.RequestException, json.JSONDecodeError, BatchInitError, KeyError, AttributeError) as e:
             last_err = str(e)
-            if attempt < MAX_RETRIES - 1 and not isinstance(e, BatchInitError):
-                if not _interruptible_sleep(_compute_retry_delay(None, attempt), abort_event):
+            resp = getattr(e, "response", None)
+            retryable = not isinstance(e, BatchInitError) and (
+                resp is None
+                or resp.status_code in RETRYABLE_STATUSES
+                or resp.status_code >= 500
+            )
+            if retryable and attempt < MAX_INIT_RETRIES - 1:
+                delay = _compute_retry_delay(resp, attempt)
+                if resp is not None and resp.status_code == 429:
+                    delay = max(delay, 10.0 + random.uniform(0.5, 2.0))
+                if not _interruptible_sleep(delay, abort_event):
                     return None, "Aborted"
                 continue
             break
@@ -978,6 +1153,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
     abort_event      = abort_event if abort_event is not None else threading.Event()
 
     shared_upload_session = build_shared_upload_session(req_session)
+    pending_complete_events = []
 
     def mark_failed(name, reason, status):
         progress_callback(name, status, 1.0)
@@ -1042,8 +1218,15 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     f_groups = per_file_group_map.get(f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"]))
                     if f_groups:
                         chunk_group_ids.update(f_groups)
-                init_payload = {"manga_id": manga_id, "language": language, "group_ids": list(chunk_group_ids),
-                                 "type": upload_type, "scanlator_name": scanlator_name, "chapters": chapters_payload}
+                init_payload = {
+                    "manga_id": manga_id,
+                    "language": language,
+                    "group_ids": list(chunk_group_ids),
+                    "type": upload_type,
+                    "chapters": chapters_payload,
+                }
+                if not chunk_group_ids and scanlator_name:
+                    init_payload["scanlator_name"] = scanlator_name
                 try:
                     batch_id, init_err = _init_batch(req_session, init_payload, abort_event)
                 except SessionExpiredError:
@@ -1203,54 +1386,24 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                                        volume=f_info.get('number'), error=cover_err)
 
                 if batch_id and not session_expired and chunk_had_success:
-                    def _send_complete_worker(b_id, cookies_snap, headers_snap, proxies_snap, verify_opt, a_event, ev_cb):
-                        MAX_COMPLETE_RETRIES = 5
-                        with requests.Session() as s:
-                            s.cookies.update(cookies_snap)
-                            s.headers.update(headers_snap)
-                            if proxies_snap:
-                                s.proxies.update(proxies_snap)
-                            s.verify = verify_opt
-                            for comp_attempt in range(MAX_COMPLETE_RETRIES):
-                                comp_res = None
-                                try:
-                                    if not _pace_batch_complete(a_event):
-                                        break
-                                    comp_res = s.post(f"{BASE_URL}/api/uploads/batch/{b_id}/complete", timeout=(10, 30))
-                                    if comp_res.status_code in (401, 403):
-                                        break
-                                    comp_res.raise_for_status()
-                                    logging.debug(f"Batch {b_id} completion housekeeping succeeded.")
-                                    break
-                                except requests.exceptions.RequestException as e:
-                                    resp = e.response if hasattr(e, 'response') and e.response is not None else comp_res
-                                    delay = _compute_retry_delay(resp, comp_attempt)
-                                    if resp is not None and resp.status_code == 429:
-                                        delay = max(delay, 30.0)
+                    # Enqueue for serialized, rate-limit-protected completion via the centralized daemon worker
+                    evt = _enqueue_batch_complete(
+                        batch_id,
+                        req_session.cookies.copy(),  # dict() raises CookieConflictError on duplicate names
+                        dict(req_session.headers),
+                        dict(req_session.proxies) if req_session.proxies else {},
+                        req_session.verify,
+                        abort_event,
+                        on_batch_event,
+                    )
+                    if evt is not None:
+                        pending_complete_events.append(evt)
 
-                                    if comp_attempt < MAX_COMPLETE_RETRIES - 1:
-                                        logging.warning(f"Batch complete hit rate limit/error. Retrying in {delay:.1f}s (Attempt {comp_attempt + 1}/{MAX_COMPLETE_RETRIES})...")
-                                        if not _interruptible_sleep(delay, a_event):
-                                            break
-                                    else:
-                                        if ev_cb:
-                                            ev_cb("batch_complete_failed", batch_id=b_id, error=str(e))
-                                        logging.warning(f"Batch {b_id} complete call failed after {MAX_COMPLETE_RETRIES} attempts: {e}")
-
-                    # Decoupled / asynchronous housekeeping call: does not block the UI or subsequent upload batches
-                    threading.Thread(
-                        target=_send_complete_worker,
-                        args=(
-                            batch_id,
-                            req_session.cookies.copy(),  # dict() raises CookieConflictError on duplicate names
-                            dict(req_session.headers),
-                            dict(req_session.proxies) if req_session.proxies else {},
-                            req_session.verify,
-                            abort_event,
-                            on_batch_event,
-                        ),
-                        daemon=True,
-                    ).start()
+        for evt in pending_complete_events:
+            while not evt.is_set():
+                if abort_event.is_set():
+                    break
+                evt.wait(timeout=0.2)
     except KeyboardInterrupt:
         abort_event.set()
         raise
