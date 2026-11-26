@@ -289,7 +289,10 @@ class StartupSettingsDialog(QDialog):
     def _on_dry_run(self):
         self.launch_mode = "dry_run"
         self.opt_mode = "disabled"
-        self.accept()
+        if self.stay_open_on_accept:
+            self.settings_confirmed.emit()
+        else:
+            self.accept()
 
     def _on_accept(self):
         proxy_url = self.proxy_input.text().strip()
