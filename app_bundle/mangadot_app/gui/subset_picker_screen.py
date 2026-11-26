@@ -1,4 +1,5 @@
 """Upfront file-subset picker"""
+import html
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
@@ -277,7 +278,7 @@ class SubsetPickerScreen(QWidget):
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setAlignment(Qt.AlignVCenter) 
         
-        title_label = QLabel(f"<b>{representative['title']}</b>")
+        title_label = QLabel(f"<b>{html.escape(str(representative.get('title') or ''))}</b>")
         text_col.addWidget(title_label)
 
         example_label = QLabel()

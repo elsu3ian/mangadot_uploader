@@ -1,4 +1,5 @@
 """Post-upload summary screen."""
+import html
 import os
 import webbrowser
 from pathlib import Path
@@ -261,7 +262,7 @@ class SummaryScreen(QWidget):
         self.artist_label.setWordWrap(True)
         self.rating_label = QLabel("")
         self.rating_label.setWordWrap(True)
-        self.attribution_label = QLabel(f"<b><i>Attribution:</i></b> {self.group_label or '-'}")
+        self.attribution_label = QLabel(f"<b><i>Attribution:</i></b> {html.escape(self.group_label or '-')}")
         self.attribution_label.setWordWrap(True)
 
         # details in two columns so the card stays short
