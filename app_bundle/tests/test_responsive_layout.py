@@ -20,7 +20,7 @@ def _mock_settings():
         "S",
         (),
         {
-            "launch_mode": "normal",
+            "launch_mode": "dry_run",
             "opt_mode": "disabled",
             "proxy_url": None,
             "proxy_no_verify": False,
