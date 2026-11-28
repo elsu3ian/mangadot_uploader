@@ -8,7 +8,7 @@ import datetime
 import faulthandler
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal
+from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal, QEvent
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QMessageBox, QWidget, QHBoxLayout,
     QVBoxLayout, QFileDialog, QSpacerItem, QSizePolicy, QDialog
@@ -252,7 +252,14 @@ class MainWindow(QMainWindow):
         content.addWidget(self.stack, 1)
         outer_layout.addLayout(content, 1)
         self.setCentralWidget(central)
-        self._fit_to_screen()                # after the sidebar exists (resizeEvent uses it)
+        self._restoring_geometry = True
+        self._geometry_dirty = False
+        self._resize_save_timer = QTimer(self)
+        self._resize_save_timer.setSingleShot(True)
+        self._resize_save_timer.setInterval(300)
+        self._resize_save_timer.timeout.connect(self._save_window_geometry)
+        self._apply_initial_window_geometry()
+        self._restoring_geometry = False
 
         if self._is_dry_run:
             self._show_step_strip = True
@@ -289,12 +296,76 @@ class MainWindow(QMainWindow):
         self.resize(w, h)
         self.move(avail.x() + (avail.width() - w) // 2, avail.y() + max(0, (avail.height() - h) // 2 - 12))
 
+    def _apply_initial_window_geometry(self):
+        """Restores remembered MainWindow size & maximized state (clamped to screen bounds)."""
+        saved = None if self._is_dry_run else config_mod.get_window_geometry()
+        if not saved:
+            self._fit_to_screen()
+            return
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            if saved.get("width") and saved.get("height"):
+                self.resize(max(760, saved["width"]), max(500, saved["height"]))
+            else:
+                self._fit_to_screen()
+        else:
+            avail = screen.availableGeometry()
+            if saved.get("width") and saved.get("height"):
+                w = max(760, min(avail.width(), int(saved["width"])))
+                h = max(500, min(avail.height(), int(saved["height"])))
+                self.resize(w, h)
+                self.move(avail.x() + (avail.width() - w) // 2, avail.y() + max(0, (avail.height() - h) // 2))
+            else:
+                self._fit_to_screen()
+        if saved.get("maximized"):
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
+
+    def _save_window_geometry(self):
+        if not getattr(self, "_geometry_dirty", False) or self._is_dry_run:
+            return
+        maximized = self.isMaximized()
+        norm = self.normalGeometry() if (maximized and self.normalGeometry().isValid()) else self.geometry()
+        w = max(760, norm.width())
+        h = max(500, norm.height())
+        config_mod.save_window_geometry(w, h, maximized=maximized)
+        self._geometry_dirty = False
+
+    def reset_window_size(self):
+        """Resets MainWindow back to _fit_to_screen() and clears saved geometry."""
+        timer = getattr(self, "_resize_save_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._geometry_dirty = False
+        self._restoring_geometry = True
+        try:
+            config_mod.clear_window_geometry()
+            self.setWindowState(self.windowState() & ~Qt.WindowMaximized)
+            self._fit_to_screen()
+        finally:
+            self._restoring_geometry = False
+
     def resizeEvent(self, event):
         # narrow window: the step sidebar shows its badges only
         strip = getattr(self, "step_strip", None)
         if strip is not None:
             strip.set_compact(event.size().width() < 1000)
+        if not getattr(self, "_restoring_geometry", False) and self.isVisible() and not self.isMinimized():
+            self._geometry_dirty = True
+            timer = getattr(self, "_resize_save_timer", None)
+            if timer is not None:
+                timer.start()
         super().resizeEvent(event)
+
+    def changeEvent(self, event):
+        if (event.type() == QEvent.WindowStateChange
+                and not getattr(self, "_restoring_geometry", False)
+                and self.isVisible()
+                and not self.isMinimized()):
+            self._geometry_dirty = True
+            timer = getattr(self, "_resize_save_timer", None)
+            if timer is not None:
+                timer.start()
+        super().changeEvent(event)
 
     def _open_upload_history(self):
         """Show the My uploads page (reminders + upload history) in place of
@@ -379,6 +450,11 @@ class MainWindow(QMainWindow):
                 widget.deleteLater()
 
     def closeEvent(self, event):
+        timer = getattr(self, "_resize_save_timer", None)
+        if timer is not None:
+            timer.stop()
+        if getattr(self, "_geometry_dirty", False):
+            self._save_window_geometry()
         self._teardown_screens(remove_from_stack=False)
         super().closeEvent(event)
         self.window_closed.emit(self)
@@ -394,6 +470,7 @@ class MainWindow(QMainWindow):
 
     def _restart_from_settings(self):
         settings = StartupSettingsDialog()
+        settings.window_size_reset_requested.connect(self.reset_window_size)
         self.hide()
         
         if settings.exec():
@@ -464,7 +541,7 @@ class MainWindow(QMainWindow):
     def _start_login(self):
         self._set_step(_STEP_LOGIN)
         self.login_placeholder = EmptyState("person", "Signing in\u2026",
-                                            "Looking for your MangaDot login in your browsers.")
+                                            "Verifying your MangaDot Upload Token (or waiting for sign-in).")
         self._show(self.login_placeholder)
 
         self.login_screen = LoginScreen(
@@ -496,7 +573,11 @@ class MainWindow(QMainWindow):
 
     def _on_login_succeeded(self, username, user_id, session):
         self.username = username
-        self.step_strip.set_account(f"Signed in as {username}")
+        auth_label = getattr(self.login_screen, "_auth_label", "")
+        if auth_label:
+            self.step_strip.set_account(f"Signed in as {username}\n{auth_label}")
+        else:
+            self.step_strip.set_account(f"Signed in as {username}")
         self.user_id = user_id
         self.session = session
         if hasattr(self, "settings") and self.settings is not None:
@@ -510,8 +591,18 @@ class MainWindow(QMainWindow):
         if self._offer_resume_if_paused():
             return
 
+        skip_profile = bool(
+            getattr(self.settings, "skip_profile_screen", False)
+            or config_mod.get_skip_profile_screen()
+        )
+        if skip_profile:
+            self._advance_to_manga_picker()
+            return
+
         winner = getattr(self.login_screen, "_winner", None)
-        browser_name = winner["browser"].title() if winner else ""
+        browser_name = winner.get("browser", "").title() if (winner and winner.get("auth_mode") != "token") else (
+            winner.get("browser", "") if winner else ""
+        )
 
         self.profile_page = ProfileLoginPage(
             logo_path=_LOGO_PATH,
@@ -1243,6 +1334,14 @@ def _wire_app_lifecycle(app, settings, notifier=None):
         app._mangadot_focus_timers.append(focus_timer)  # keep every timer alive, not just the latest
 
     settings.settings_confirmed.connect(_on_settings_confirmed)
+
+    def _on_window_size_reset():
+        for w in list(app._open_windows):
+            if hasattr(w, "reset_window_size"):
+                w.reset_window_size()
+
+    if hasattr(settings, "window_size_reset_requested"):
+        settings.window_size_reset_requested.connect(_on_window_size_reset)
 
     def _on_settings_closed_without_confirm():
         # Cancel, or the window's close button, when no main window
