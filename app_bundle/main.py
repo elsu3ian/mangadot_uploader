@@ -726,6 +726,8 @@ class MainWindow(QMainWindow):
         self._set_step(_STEP_UPLOAD)
         self.upload_progress_screen = UploadProgressScreen.for_resume(paused_state, self.session)
         self.upload_progress_screen.upload_finished.connect(self._on_upload_finished)
+        if hasattr(self.upload_progress_screen, "auth_recovered"):
+            self.upload_progress_screen.auth_recovered.connect(self._on_upload_auth_recovered)
         self._show(self.upload_progress_screen)
         return True
 
@@ -1170,7 +1172,25 @@ class MainWindow(QMainWindow):
         )
         self.upload_progress_screen.upload_finished.connect(self._on_upload_finished)
         self.upload_progress_screen.back_requested.connect(self._on_upload_back_requested)
+        if hasattr(self.upload_progress_screen, "auth_recovered"):
+            self.upload_progress_screen.auth_recovered.connect(self._on_upload_auth_recovered)
         self._show(self.upload_progress_screen)
+
+    def _on_upload_auth_recovered(self, session, username, user_id, auth_label):
+        """Syncs updated auth credentials and sidebar label back from mid-upload recovery."""
+        self.session = session
+        if username:
+            self.username = username
+        if user_id is not None:
+            self.user_id = user_id
+        if hasattr(self, "settings") and self.settings is not None:
+            self.settings.session = session
+            if username:
+                self.settings.username = username
+        if username and auth_label:
+            self.step_strip.set_account(f"Signed in as {username}\n{auth_label}")
+        elif username:
+            self.step_strip.set_account(f"Signed in as {username}")
 
     def _on_upload_back_requested(self):
         self._set_step(_STEP_REVIEW)

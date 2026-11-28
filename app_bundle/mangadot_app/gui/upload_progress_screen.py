@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal, QObject, QItemSelection,
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QProgressBar, QMessageBox, QAbstractItemView, QDialog,
-    QHeaderView, QSizePolicy, QMenu, QFrame
+    QHeaderView, QSizePolicy, QMenu, QFrame, QComboBox, QLineEdit
 )
 from PySide6.QtGui import QFont, QColor
 
@@ -17,11 +17,12 @@ from .. import uploader
 from .. import auth
 from .. import config as config_mod
 from .. import parser as parser_mod
+from .. import tokens
 from .. import util
-from . import thread_is_running, workers
+from . import thread_is_running, workers, theme
 from .widgets import heading, StatCard, StatusPill, make_flat_link, GlassBox, IconButton, SegmentedToggle
 from .widgets import (action_button, back_button, continue_button, FooterBar, TitledCard,
-                      glyph_label, ResponsiveRow)
+                      glyph_label, ResponsiveRow, section_label)
 from .theme import Color
 
 COL_FILENAME = 0
@@ -282,12 +283,16 @@ class _UploadWorker(workers.AbortableWorker):
                     on_file_offset=file_offset_cb,
                 )
                 logging.debug("_UploadWorker.run(): process_uploads RETURNED failed=%s session_expired=%s", failed, session_expired)
-        except uploader.SessionExpiredError:
-            logging.debug("_UploadWorker.run(): caught SessionExpiredError")
+        except uploader.SessionExpiredError as e:
+            logging.debug("_UploadWorker.run(): caught SessionExpiredError (%s)", e)
             session_expired = True
             failed = [f["filename"] for f in self._all_source_files()]
             reasons = {name: "Session expired" for name in failed}
-            self.batch_event.emit("session_expired", {})
+            self.batch_event.emit("session_expired", {
+                "status_code": getattr(e, "status_code", None),
+                "is_cf_challenge": bool(getattr(e, "is_cf_challenge", False)),
+                "reason": str(e),
+            })
         except Exception as e:
             # Catch-all: whatever this was, every file this worker was
             # responsible for gets reported failed with the real error
@@ -312,6 +317,7 @@ class _UploadWorker(workers.AbortableWorker):
 class UploadProgressScreen(QWidget):
     upload_finished = Signal(set, float)
     back_requested = Signal()
+    auth_recovered = Signal(object, str, object, str)
 
     def __init__(self, files, session, manga_id, group_ids, upload_type,
                  language, scanlator_name, thread_count, per_file_group_map=None,
@@ -379,6 +385,7 @@ class UploadProgressScreen(QWidget):
         self._cancelled_filenames = set()
         self._upload_running = False
         self._autosaved = False
+        self._session_expired_info = None
 
         # filename -> wall-clock time.time() the row's current verify
         # attempt began, used by _tick_verifying_timers to render a
@@ -1091,6 +1098,7 @@ class UploadProgressScreen(QWidget):
         self._pause_requested = False
         self._paused_files = []
         self._is_paused_state = False
+        self._session_expired_info = None
         self.cancel_button.setEnabled(True)
         self.pause_icon_button.setEnabled(True)
         self.pause_icon_button.set_kind("pause", "Pause upload")
@@ -1557,7 +1565,20 @@ class UploadProgressScreen(QWidget):
         if event == "batch_init_failed":
             self.status_label.setText(f"A batch failed to start: {kwargs.get('error', 'unknown error')}")
         elif event == "session_expired":
-            self.status_label.setText("Session expired mid-upload \u2014 will pause once the current batch finishes.")
+            self._session_expired_info = dict(kwargs or {})
+            code = self._session_expired_info.get("status_code")
+            if code == 401:
+                self.status_label.setText(
+                    "Authentication failed (HTTP 401: token/session invalid) \u2014 pausing cleanly."
+                )
+            elif code == 403 and self._session_expired_info.get("is_cf_challenge"):
+                self.status_label.setText(
+                    "Cloudflare challenge encountered (HTTP 403) \u2014 pausing cleanly."
+                )
+            else:
+                self.status_label.setText(
+                    "Session expired mid-upload \u2014 will pause once the current batch finishes."
+                )
         elif event == "batch_complete_failed":
             self.status_label.setText(
                 f"Warning: batch {kwargs.get('batch_id')} uploaded but the server-side "
@@ -1614,12 +1635,8 @@ class UploadProgressScreen(QWidget):
             return
 
         if session_expired:
-            # Keep the saved state now: it holds each file's confirmed offset,
-            # so closing the app here (or re-logging in) resumes byte-exact.
-            if self._was_resuming and not self._autosaved:
-                config_mod.clear_paused_upload()
-            else:
-                self._persist_paused_state()
+            # Always preserve byte-exact paused_upload.json on mid-upload auth expiry.
+            self._persist_paused_state()
             self.overall_progress.setProperty("state", "danger")
             self.overall_progress.style().unpolish(self.overall_progress)
             self.overall_progress.style().polish(self.overall_progress)
@@ -1711,31 +1728,65 @@ class UploadProgressScreen(QWidget):
         self._final_elapsed = elapsed
 
     def _handle_session_expired(self, failed):
-        msg = QMessageBox(self)
-        msg.setIcon(QMessageBox.Warning)
-        msg.setWindowTitle("Session expired")
-        msg.setText("Your MangaDot session expired mid-upload. You'll need to log back in to resume the remaining files.")
-        ok_btn = msg.addButton(QMessageBox.Ok)
-        msg.addButton(QMessageBox.Cancel)
-        msg.setDefaultButton(QMessageBox.Ok)
-        msg.exec()
-        if msg.clickedButton() != ok_btn:
-            self.status_label.setText("Upload paused \u2014 session expired. Click Continue to stop here.")
+        info = self._session_expired_info or {}
+        status_code = info.get("status_code")
+        is_cf = bool(info.get("is_cf_challenge"))
+
+        was_bearer = bool(self.session and self.session.headers.get("Authorization"))
+        if was_bearer:
+            active_id = tokens.get_active_token_id()
+            if active_id:
+                if status_code == 401:
+                    tokens.mark_token_status(
+                        active_id, "invalid",
+                        "Upload token rejected mid-upload (HTTP 401)"
+                    )
+                elif status_code == 403 or is_cf:
+                    tokens.mark_token_status(
+                        active_id, "cf_challenge",
+                        "Cloudflare challenge encountered mid-upload (HTTP 403)"
+                    )
+
+        dlg = _MidUploadAuthRecoveryDialog(
+            self.session,
+            status_code=status_code,
+            is_cf_challenge=is_cf,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.Accepted or not dlg.recovered_auth:
+            self.status_label.setText(
+                "Upload paused \u2014 authentication required. Progress is saved in paused_upload.json."
+            )
             self.done_button.setEnabled(True)
+            self.back_button.setEnabled(True)
             self._final_failed_set = set(failed)
             self._final_elapsed = time.time() - self._upload_start
             return
 
-        self.status_label.setText("Re-authenticating\u2026")
-        self._reauth_thread = QThread()
-        self._reauth_worker = _ReauthWorker(self.session)
-        self._reauth_worker.moveToThread(self._reauth_thread)
-        self._reauth_thread.started.connect(self._reauth_worker.run)
-        self._reauth_worker.finished.connect(self._on_reauth_finished)
-        self._reauth_worker.finished.connect(self._reauth_thread.quit)
-        self._reauth_worker.finished.connect(self._reauth_worker.deleteLater)
-        self._reauth_thread.finished.connect(self._reauth_thread.deleteLater)
-        self._reauth_thread.start()
+        rec = dlg.recovered_auth
+        new_username = rec.get("username") or ""
+        new_user_id = rec.get("user_id")
+        auth_label = rec.get("auth_label") or ""
+        if new_user_id is not None:
+            self.current_user_id = new_user_id
+
+        self.auth_recovered.emit(self.session, new_username, new_user_id, auth_label)
+
+        paused_state = config_mod.load_paused_upload()
+        if paused_state and paused_state.get("files"):
+            files_to_resume = paused_state["files"]
+            already_done = paused_state.get("completed_files") or []
+            self.resume_paused_state = paused_state
+            self._was_resuming = True
+            self.status_label.setText(f"Resuming upload for {len(files_to_resume)} paused file(s)\u2026")
+            self._start_upload(files_to_resume, already_done_files=already_done)
+            return
+
+        failed_set = set(failed)
+        remaining = [f for f in self.all_files if f["filename"] in failed_set]
+        self.status_label.setText(f"Resuming upload for {len(remaining)} paused chapter(s)\u2026")
+        self.resume_paused_state = self._resume_state_for(remaining)
+        self._start_upload(remaining)
 
     def _on_reauth_finished(self, winner):
         if not winner:
@@ -2417,5 +2468,257 @@ class _ReauthWorker(QObject):
         self.session = session
 
     def run(self):
+        tokens.clear_bearer_from_session(self.session)
         winner, _ = auth.try_all_browsers(self.session)
         self.finished.emit(winner)
+
+
+class _MidUploadAuthRecoveryDialog(QDialog):
+    """Recovery dialog shown when mid-upload requests hit HTTP 401 or HTTP 403 CF."""
+
+    def __init__(self, session, status_code=None, is_cf_challenge=False, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.status_code = status_code
+        self.is_cf_challenge = bool(is_cf_challenge)
+        self.recovered_auth = None
+        self._op_thread = None
+        self._op_worker = None
+
+        self.setWindowTitle("Authentication Recovery")
+        self.setModal(True)
+        self.setFixedWidth(540)
+        self._build_ui()
+
+    def _build_ui(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 16)
+        outer.setSpacing(12)
+
+        if self.status_code == 401:
+            sub = (
+                "MangaDot rejected authentication with HTTP 401 (token/session invalid or revoked). "
+                "Your upload offsets were preserved byte-exact."
+            )
+        elif self.status_code == 403 and self.is_cf_challenge:
+            sub = (
+                "Cloudflare served a challenge (HTTP 403 / Cf-Mitigated: challenge). "
+                "Your token may still work after switching/retrying, or you can fall back to browser cookies."
+            )
+        else:
+            sub = (
+                "Upload paused due to an authentication error. "
+                "Select or add an Upload Token, or explicitly fall back to browser cookies."
+            )
+
+        outer.addWidget(heading("Mid-upload auth recovery", sub))
+
+        self.status_label = QLabel("Choose a recovery method below to resume.")
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY};")
+        outer.addWidget(self.status_label)
+
+        dark_style = theme.dark_input_style()
+
+        # 1. Saved tokens
+        tok_card = QFrame()
+        tok_card.setProperty("glass", "true")
+        tok_layout = QVBoxLayout(tok_card)
+        tok_layout.setContentsMargins(12, 10, 12, 10)
+        tok_layout.setSpacing(6)
+        tok_layout.addWidget(section_label("Use Saved Upload Token"))
+
+        tok_row = QHBoxLayout()
+        tok_row.setSpacing(8)
+        self.token_combo = QComboBox()
+        self.token_combo.setMinimumHeight(34)
+        self.use_token_button = action_button("Verify && Resume", "primary", "refresh")
+        self.use_token_button.clicked.connect(self._on_use_saved_token)
+        tok_row.addWidget(self.token_combo, 1)
+        tok_row.addWidget(self.use_token_button)
+        tok_layout.addLayout(tok_row)
+        outer.addWidget(tok_card)
+
+        # 2. Add new token
+        add_card = QFrame()
+        add_card.setProperty("glass", "true")
+        add_layout = QVBoxLayout(add_card)
+        add_layout.setContentsMargins(12, 10, 12, 10)
+        add_layout.setSpacing(6)
+        add_layout.addWidget(section_label("Add New Upload Token"))
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("Site token name")
+        self.name_input.setStyleSheet(dark_style)
+        self.name_input.setMinimumHeight(34)
+        self.secret_input = QLineEdit()
+        self.secret_input.setPlaceholderText("Paste mdot_... token")
+        self.secret_input.setEchoMode(QLineEdit.Password)
+        self.secret_input.setStyleSheet(dark_style)
+        self.secret_input.setMinimumHeight(34)
+        self.add_token_button = action_button("Add && Resume", "secondary", "forward")
+        self.add_token_button.clicked.connect(self._on_add_and_resume)
+        add_row.addWidget(self.name_input, 2)
+        add_row.addWidget(self.secret_input, 3)
+        add_row.addWidget(self.add_token_button)
+        add_layout.addLayout(add_row)
+        outer.addWidget(add_card)
+
+        # 3. Explicit browser cookie fallback
+        fb_card = QFrame()
+        fb_card.setProperty("glass", "true")
+        fb_layout = QVBoxLayout(fb_card)
+        fb_layout.setContentsMargins(12, 10, 12, 10)
+        fb_layout.setSpacing(6)
+        fb_layout.addWidget(section_label("Browser Cookie Fallback (Manual)"))
+
+        fb_row = QHBoxLayout()
+        fb_row.setSpacing(8)
+        self.browser_combo = QComboBox()
+        self.browser_combo.addItem("All Browsers (Auto)", "__all__")
+        for b in auth.ALL_BROWSER_CHOICES:
+            self.browser_combo.addItem(b.title(), b)
+        self.browser_combo.setMinimumHeight(34)
+        self.browser_button = action_button("Use Browser Cookies", "secondary", "globe")
+        self.browser_button.clicked.connect(self._on_browser_fallback)
+        fb_row.addWidget(self.browser_combo, 1)
+        fb_row.addWidget(self.browser_button)
+        fb_layout.addLayout(fb_row)
+        outer.addWidget(fb_card)
+
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        self.cancel_button = action_button("Keep Paused", "flat")
+        self.cancel_button.clicked.connect(self.reject)
+        bottom.addWidget(self.cancel_button)
+        outer.addLayout(bottom)
+
+        self._populate_tokens()
+
+    def _populate_tokens(self):
+        self.token_combo.clear()
+        toks = tokens.list_tokens()
+        active_id = tokens.get_active_token_id()
+        sel = 0
+        for idx, t in enumerate(toks):
+            uname = f"@{t['username']}" if t.get("username") else t.get("status", "unverified")
+            self.token_combo.addItem(
+                f"{t['name']} ({uname}) \u2014 {t['masked']} [{t.get('status', 'unverified')}]",
+                t["id"],
+            )
+            if t["id"] == active_id:
+                sel = idx
+        if toks:
+            self.token_combo.setCurrentIndex(sel)
+        self.use_token_button.setEnabled(bool(toks))
+
+    def _set_busy(self, busy):
+        for w in (
+            self.token_combo, self.use_token_button,
+            self.name_input, self.secret_input, self.add_token_button,
+            self.browser_combo, self.browser_button,
+        ):
+            w.setEnabled(not busy)
+        if busy:
+            self.use_token_button.setEnabled(False)
+        else:
+            self.use_token_button.setEnabled(self.token_combo.count() > 0)
+
+    def _session_proxies_verify(self):
+        proxies = dict(self.session.proxies) if getattr(self.session, "proxies", None) else None
+        verify = getattr(self.session, "verify", True)
+        return proxies, bool(verify)
+
+    def _on_use_saved_token(self):
+        tid = self.token_combo.currentData()
+        if not tid:
+            return
+        self._set_busy(True)
+        self.status_label.setText("Verifying selected Upload Token\u2026")
+        proxies, verify = self._session_proxies_verify()
+
+        def _do():
+            try:
+                tokens.set_active_token_id(tid)
+                return tokens.verify_token(tid, proxies=proxies, verify=verify), ""
+            except Exception as e:
+                return None, util.redact_tokens(str(e))
+
+        self._op_thread, self._op_worker = workers.run_callable(_do, on_finished=self._on_token_result)
+
+    def _on_add_and_resume(self):
+        name = self.name_input.text().strip()
+        secret = self.secret_input.text().strip()
+        if not secret:
+            self.status_label.setText("Paste an mdot_... Upload Token first.")
+            return
+        self.secret_input.clear()
+        self._set_busy(True)
+        self.status_label.setText(f"Verifying token ({tokens.mask_token(secret)})\u2026")
+        proxies, verify = self._session_proxies_verify()
+
+        def _do():
+            try:
+                return tokens.add_token(
+                    name, secret, verify=True, make_active=True, proxies=proxies, proxy_verify=verify
+                ), ""
+            except Exception as e:
+                return None, util.redact_tokens(str(e))
+
+        self._op_thread, self._op_worker = workers.run_callable(_do, on_finished=self._on_token_result)
+
+    def _on_token_result(self, res):
+        entry, err = res
+        self._set_busy(False)
+        self._populate_tokens()
+        if err or not entry:
+            self.status_label.setText(f"Token check failed: {err or 'Unknown error'}")
+            return
+        if entry.get("status") == "valid" and entry.get("user_id") is not None:
+            applied = tokens.apply_token_to_session(self.session, token_id=entry["id"]) or entry
+            self.recovered_auth = {
+                "auth_mode": "token",
+                "username": applied["username"],
+                "user_id": applied["user_id"],
+                "auth_label": f"Token: {applied['name']} ({applied['masked']})",
+            }
+            self.accept()
+            return
+        msg = util.redact_tokens(entry.get("status_message") or entry.get("status") or "Failed")
+        self.status_label.setText(f"Token '{entry['name']}' ({entry['masked']}) failed: {msg}")
+
+    def _on_browser_fallback(self):
+        choice = self.browser_combo.currentData()
+        browsers = None if choice == "__all__" else [choice]
+        self._set_busy(True)
+        self.status_label.setText("Checking browser cookies\u2026")
+
+        def _do():
+            tokens.clear_bearer_from_session(self.session)
+            winner, _ = auth.try_all_browsers(self.session, browsers=browsers)
+            return winner
+
+        self._op_thread, self._op_worker = workers.run_callable(_do, on_finished=self._on_browser_result)
+
+    def _on_browser_result(self, winner):
+        self._set_busy(False)
+        if winner:
+            self.recovered_auth = {
+                "auth_mode": "browser",
+                "username": winner["username"],
+                "user_id": winner["user_id"],
+                "auth_label": winner["browser"].title(),
+            }
+            self.accept()
+            return
+        self.status_label.setText(
+            "No valid MangaDot session found in browser cookies. Try another browser or an Upload Token."
+        )
+
+    def closeEvent(self, event):
+        if self._op_thread is not None and thread_is_running(self._op_thread):
+            self._op_thread.quit()
+            self._op_thread.wait(2000)
+        super().closeEvent(event)
