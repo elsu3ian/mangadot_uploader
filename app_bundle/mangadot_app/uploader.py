@@ -383,10 +383,26 @@ def _interruptible_sleep(delay, abort_event, slice_seconds=0.1):
     return not abort_event.is_set()
 
 
+def _raise_for_auth_response(res):
+    if res.status_code == 401:
+        raise SessionExpiredError(
+            "HTTP 401 (token/session invalid or revoked)",
+            status_code=401,
+            is_cf_challenge=False,
+        )
+    if res.status_code == 403:
+        is_cf = net.is_cf_challenge_response(res)
+        raise SessionExpiredError(
+            "Cloudflare challenge (HTTP 403)" if is_cf else "HTTP 403 (forbidden)",
+            status_code=403,
+            is_cf_challenge=is_cf,
+        )
+
+
 def _tus_offset(session, location):
     try:
         r = session.head(location, headers={"Tus-Resumable": "1.0.0"}, timeout=(10, 30))
-        if r.status_code in (401, 403): raise SessionExpiredError()
+        _raise_for_auth_response(r)
         if r.status_code in (200, 204):
             off = r.headers.get("Upload-Offset")
             if off is not None:
@@ -486,8 +502,7 @@ def _init_batch(req_session, init_payload, abort_event):
             return None, "Aborted"
         try:
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
-            if res.status_code in (401, 403):
-                raise SessionExpiredError()
+            _raise_for_auth_response(res)
             if res.status_code in RETRYABLE_STATUSES:
                 last_err = f"HTTP {res.status_code}"
                 if attempt < MAX_INIT_RETRIES - 1:
@@ -685,7 +700,7 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                 try:
                     progress_callback(filename, "Creating upload...", 0.0)
                     res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
-                    if res.status_code in (401, 403): raise SessionExpiredError()
+                    _raise_for_auth_response(res)
                     if res.status_code == 409:
                         already_exists = True
                         break
@@ -772,8 +787,8 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                             stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
                             patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
 
-                            if patch_res.status_code in (401, 403): raise SessionExpiredError()
-                            elif patch_res.status_code == 204:
+                            _raise_for_auth_response(patch_res)
+                            if patch_res.status_code == 204:
                                 server_off = patch_res.headers.get("Upload-Offset")
                                 if server_off is not None:
                                     offset = int(server_off)
@@ -1228,10 +1243,15 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     init_payload["scanlator_name"] = scanlator_name
                 try:
                     batch_id, init_err = _init_batch(req_session, init_payload, abort_event)
-                except SessionExpiredError:
+                except SessionExpiredError as e:
                     session_expired = True
                     abort_event.set()
-                    on_batch_event("session_expired")
+                    on_batch_event(
+                        "session_expired",
+                        status_code=getattr(e, "status_code", None),
+                        is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                        reason=str(e),
+                    )
                     for f in chunk:
                         mark_failed(f["filename"], "Paused — authentication expired", "⏸️ Paused (Auth)")
                     continue
@@ -1347,10 +1367,15 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                                 mark_failed(result['key'], "Cancelled", "❌ Cancelled")
                             else:
                                 mark_failed(result['key'], result.get('error', 'Unknown error'), f"❌ {result['error']}")
-                    except SessionExpiredError:
+                    except SessionExpiredError as e:
                         session_expired = True
                         abort_event.set()
-                        on_batch_event("session_expired")
+                        on_batch_event(
+                            "session_expired",
+                            status_code=getattr(e, "status_code", None),
+                            is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                            reason=str(e),
+                        )
                         mark_failed(f_info["filename"], "Paused — authentication expired", "⏸️ Paused (Auth)")
 
                 try:
