@@ -1,6 +1,8 @@
 """Small shared helpers with no natural home in auth/net/parser/uploader -
 string formatting and sensitive-data redaction used by more than one module."""
+import os
 import re
+import tempfile
 import urllib.parse
 from pathlib import Path
 
@@ -80,3 +82,48 @@ def fmt_duration(seconds) -> str:
     if h: return f"{h}h {m}m {s}s"
     if m: return f"{m}m {s}s"
     return f"{s}s"
+
+
+def mask_token(token) -> str:
+    """Masks an upload token for safe UI/API/log display (e.g. 'mdot_jIyj...cFxd')."""
+    t = str(token or "").strip()
+    if not t:
+        return ""
+    if len(t) <= 10:
+        return t[:2] + "..." + t[-2:] if len(t) > 4 else "***"
+    return f"{t[:9]}...{t[-4:]}"
+
+
+_TOKEN_SECRET_RE = re.compile(r"\bmdot_[A-Za-z0-9_-]{6,}\b")
+
+
+def redact_tokens(text) -> str:
+    """Replaces any raw mdot_... upload tokens embedded in text with their masked form."""
+    if text is None:
+        return ""
+    return _TOKEN_SECRET_RE.sub(lambda m: mask_token(m.group(0)), str(text))
+
+
+def atomic_write_bytes(path, data: bytes) -> Path:
+    """Writes bytes atomically: temp file in the same directory + fsync + os.replace."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".tmp.", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return p
+
+
+def atomic_write_text(path, text: str, encoding="utf-8") -> Path:
+    """Atomic text-file write (see atomic_write_bytes)."""
+    return atomic_write_bytes(path, str(text).encode(encoding))

@@ -75,65 +75,96 @@ _migrate_legacy_cache_files()
 _paused_upload_lock = threading.Lock()
 
 
+_config_lock = threading.RLock()
+
+
 def load_config():
-    try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, json.JSONDecodeError) as e:
-        logging.debug("load_config: could not read %s (%s); starting with empty config.", CONFIG_PATH, e)
-        return {}
+    with _config_lock:
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, json.JSONDecodeError) as e:
+            logging.debug("load_config: could not read %s (%s); starting with empty config.", CONFIG_PATH, e)
+            return {}
 
 
 def save_config(cfg):
-    """No file locking - this does a plain read-modify-write via the
-    caller (typically load_config() then save_config(cfg)), so two
-    concurrent writers could race and one write could silently clobber
-    the other.
-
-    Most callers are GUI slots (button clicks, "on proceed" handlers,
-    etc.) and therefore run on the main thread, where this isn't an
-    issue in practice - the app never has two GUI slots executing
-    concurrently. The one confirmed exception: net.py's UA-cache
-    persistence (inside get_dynamic_user_agent()) is reached via
-    auth.try_all_browsers() -> auth.try_browser(), which _AuthWorker
-    (login_screen.py) runs on its own QThread - so this function
-    genuinely can be called off the main thread. In the current
-    codebase that's still safe in practice, since nothing else writes
-    config while a login/auth attempt is in flight, but if a future
-    change ever has two background workers persisting config
-    concurrently, this function's lack of locking would need
-    revisiting.
-    """
-    # Atomic tempfile + os.replace write, same pattern as save_db() -
-    # this file previously used a plain open("w"), so a crash mid-write
-    # could tear it; load_config() degrades gracefully but the user's
-    # library path / UA cache would silently reset.
-    try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(CACHE_DIR), prefix=".mangadot_cfg_", suffix=".tmp")
+    """Thread-safe atomic read-write persistence for .mangadot_uploader.json."""
+    with _config_lock:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
-            os.replace(tmp, CONFIG_PATH)
-        finally:
-            if os.path.exists(tmp):
-                try: os.remove(tmp)
-                except OSError: pass
-    except (OSError, TypeError, ValueError) as e:
-        logging.debug("save_config: failed to write %s: %s", CONFIG_PATH, e)
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(CACHE_DIR), prefix=".mangadot_cfg_", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2)
+                os.replace(tmp, CONFIG_PATH)
+            finally:
+                if os.path.exists(tmp):
+                    try: os.remove(tmp)
+                    except OSError: pass
+        except (OSError, TypeError, ValueError) as e:
+            logging.debug("save_config: failed to write %s: %s", CONFIG_PATH, e)
 
 
 def remember_library(lib):
     if not lib:
         return
     lib = os.path.normpath(lib)
-    cfg = load_config()
-    if cfg.get("library") != lib:
-        cfg["library"] = lib
+    with _config_lock:
+        cfg = load_config()
+        if cfg.get("library") != lib:
+            cfg["library"] = lib
+            save_config(cfg)
+
+
+def get_skip_profile_screen() -> bool:
+    """True when the user opted to skip ProfileLoginPage after sign-in."""
+    return bool(load_config().get("skip_profile_screen", False))
+
+
+def set_skip_profile_screen(enabled: bool):
+    with _config_lock:
+        cfg = load_config()
+        cfg["skip_profile_screen"] = bool(enabled)
         save_config(cfg)
+
+
+def get_window_geometry():
+    """Returns persisted MainWindow size/maximized state dict or None."""
+    cfg = load_config()
+    w = cfg.get("window_width")
+    h = cfg.get("window_height")
+    maximized = bool(cfg.get("window_maximized", False))
+    if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+        return {"width": w, "height": h, "maximized": maximized}
+    if maximized:
+        return {"width": None, "height": None, "maximized": True}
+    return None
+
+
+def save_window_geometry(width, height, maximized=False):
+    with _config_lock:
+        cfg = load_config()
+        if width is not None and height is not None:
+            cfg["window_width"] = int(width)
+            cfg["window_height"] = int(height)
+        cfg["window_maximized"] = bool(maximized)
+        save_config(cfg)
+
+
+def clear_window_geometry():
+    with _config_lock:
+        cfg = load_config()
+        changed = False
+        for key in ("window_width", "window_height", "window_maximized"):
+            if key in cfg:
+                cfg.pop(key, None)
+                changed = True
+        if changed:
+            save_config(cfg)
 
 
 # ==============================================================================

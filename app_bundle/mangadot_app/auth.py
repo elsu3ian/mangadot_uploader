@@ -850,12 +850,25 @@ def _parse_profile_response(res):
     detect and name it plainly instead of retrying with something that
     can't succeed.
     """
-    if res.headers.get("Cf-Mitigated", "").lower() == "challenge":
+def _is_cf_challenge_response(res):
+    return net.is_cf_challenge_response(res)
+
+
+def _parse_profile_response(res):
+    """Returns (name, user_id, reason) - name is None if not a genuine login.
+
+    Cloudflare's Cf-Mitigated: challenge header (or HTML 403 challenge body)
+    is the marker for a managed/JS challenge response rather than an API JSON
+    401/403 error.
+    """
+    if _is_cf_challenge_response(res):
         return None, None, (
             "Cloudflare served a managed/JS challenge (Cf-Mitigated: challenge) "
             "instead of the real API response. This has to be solved by an actual "
             "browser - copying cookies into a plain HTTP request can't clear it."
         )
+    if res.status_code == 401:
+        return None, None, "HTTP 401 (token invalid or revoked)"
     if res.status_code != 200:
         return None, None, f"HTTP {res.status_code}"
     try:
@@ -868,6 +881,49 @@ def _parse_profile_response(res):
     if name:
         return name, user_id, "ok"
     return None, None, "HTTP 200 valid JSON but no profile/username in it (session likely not authenticated)"
+
+
+def validate_token(token, session=None, proxies=None, verify=True, debug_enabled=False, timeout=(10, 20)):
+    """Validates a MangaDot upload token (Bearer) via GET /api/profile with Firefox Gecko UA.
+
+    Returns (username, user_id, reason, status_code).
+    """
+    tok = str(token or "").strip()
+    if not tok:
+        return None, None, "Empty upload token", 0
+    owns = session is None
+    if session is not None:
+        s = session
+    else:
+        s = net.create_base_session(
+            proxy_url=(proxies or {}).get("https") or (proxies or {}).get("http") if proxies else None,
+            proxy_no_verify=not verify,
+            debug_enabled=debug_enabled,
+        )
+    try:
+        if proxies:
+            s.proxies.update(proxies)
+        if not verify:
+            s.verify = False
+        ua = net.get_dynamic_user_agent("firefox") or net.DEFAULT_USER_AGENTS["firefox"]
+        headers = {
+            "Authorization": f"Bearer {tok}",
+            "User-Agent": ua,
+            "Accept": "application/json, text/plain, */*",
+            "Origin": BASE_URL,
+            "Referer": f"{BASE_URL}/",
+        }
+        # Never send leftover browser cookies when verifying a Bearer token.
+        res = s.get(f"{BASE_URL}/api/profile", headers=headers, cookies={}, timeout=timeout)
+        name, user_id, reason = _parse_profile_response(res)
+        return name, user_id, reason, res.status_code
+    except requests.exceptions.RequestException as e:
+        return None, None, f"network error: {type(e).__name__}: {util.redact_tokens(e)}", 0
+    except Exception as e:
+        return None, None, f"unexpected error: {type(e).__name__}: {util.redact_tokens(e)}", 0
+    finally:
+        if owns:
+            s.close()
 
 
 def validate_session(session):
@@ -925,6 +981,7 @@ def try_browser(req_session, browser_name, on_cdp_launch=None):
 
     try:
         req_session.cookies.clear()
+        req_session.headers.pop("Authorization", None)
         req_session.headers.update({"User-Agent": net.get_dynamic_user_agent(base_browser)})
 
         if needs_launch_callback:

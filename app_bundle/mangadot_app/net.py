@@ -373,11 +373,38 @@ def get_dynamic_user_agent(browser, force_refresh=False):
 
 BASE_URL = "https://mangadot.net"
 
-def create_base_session(proxy_url=None, proxy_no_verify=False, debug_enabled=False):
+
+class SessionExpiredError(Exception):
+    """Raised when MangaDot rejects authentication (HTTP 401) or Cloudflare serves a challenge (HTTP 403)."""
+
+    def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.is_cf_challenge = bool(is_cf_challenge)
+
+
+def is_cf_challenge_response(res) -> bool:
+    """True when an HTTP response is a Cloudflare managed/JS challenge (not an API 401)."""
+    if res is None:
+        return False
+    if str(res.headers.get("Cf-Mitigated", "")).lower() == "challenge":
+        return True
+    if res.status_code == 403:
+        ctype = (res.headers.get("Content-Type") or "").lower()
+        body_low = (getattr(res, "text", "") or "")[:1024].lower()
+        if "text/html" in ctype or "<!doctype html" in body_low or "just a moment" in body_low or "cloudflare" in body_low:
+            return True
+    return False
+
+
+def create_base_session(proxy_url=None, proxy_no_verify=False, debug_enabled=False, user_agent=None):
     import urllib3
 
     session = requests.Session()
+    ua = user_agent or get_dynamic_user_agent("firefox") or DEFAULT_USER_AGENTS["firefox"]
     session.headers.update({
+        "User-Agent": ua,
+        "Accept": "application/json, text/plain, */*",
         "Origin": "https://mangadot.net",
         "Referer": "https://mangadot.net/"
     })
@@ -1116,8 +1143,15 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
         params["language"] = language
     try:
         res = session.get(f"{BASE_URL}/api/uploads/mine", params=params, timeout=(10, 30))
-        if res.status_code in (401, 403):
-            raise SessionExpiredError()
+        if res.status_code == 401:
+            raise SessionExpiredError("HTTP 401 (unauthorized)", status_code=401, is_cf_challenge=False)
+        if res.status_code == 403:
+            is_cf = is_cf_challenge_response(res)
+            raise SessionExpiredError(
+                "Cloudflare challenge (HTTP 403)" if is_cf else "HTTP 403 (forbidden)",
+                status_code=403,
+                is_cf_challenge=is_cf,
+            )
         res.raise_for_status()
         return res.json()
     except requests.exceptions.RequestException as e:

@@ -233,8 +233,7 @@ class _ChunkStream(io.BytesIO):
         return d
 
 
-class SessionExpiredError(Exception):
-    pass
+from .net import SessionExpiredError
 
 
 class BatchInitError(Exception):
