@@ -1734,18 +1734,16 @@ class UploadProgressScreen(QWidget):
 
         was_bearer = bool(self.session and self.session.headers.get("Authorization"))
         if was_bearer:
-            active_id = tokens.get_active_token_id()
-            if active_id:
-                if status_code == 401:
-                    tokens.mark_token_status(
-                        active_id, "invalid",
-                        "Upload token rejected mid-upload (HTTP 401)"
-                    )
-                elif status_code == 403 or is_cf:
-                    tokens.mark_token_status(
-                        active_id, "cf_challenge",
-                        "Cloudflare challenge encountered mid-upload (HTTP 403)"
-                    )
+            if status_code == 401:
+                tokens.mark_session_token_status(
+                    self.session, "invalid",
+                    "Upload token rejected mid-upload (HTTP 401)"
+                )
+            elif status_code == 403 or is_cf:
+                tokens.mark_session_token_status(
+                    self.session, "cf_challenge",
+                    "Cloudflare challenge encountered mid-upload (HTTP 403)"
+                )
 
         dlg = _MidUploadAuthRecoveryDialog(
             self.session,

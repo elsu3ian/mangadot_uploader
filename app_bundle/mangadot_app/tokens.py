@@ -381,6 +381,33 @@ def mark_token_status(
         return sanitize_token_entry(entry)
 
 
+def mark_session_token_status(
+    session: Optional[requests.Session],
+    status: str,
+    status_message: Optional[str] = None,
+    path: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Finds the token matching `session`'s Bearer Authorization header (falling back
+    to active_token_id) and marks its persisted status."""
+    if session is None:
+        return None
+    auth_hdr = str(session.headers.get("Authorization") or "").strip()
+    if not auth_hdr.lower().startswith("bearer "):
+        return None
+    secret = auth_hdr[7:].strip()
+    if not secret:
+        return None
+    with _TOKENS_LOCK:
+        data = load_tokens(path=path)
+        for tid, entry in data.get("tokens", {}).items():
+            if entry.get("token") == secret:
+                return mark_token_status(tid, status, status_message, path=path)
+        active_id = get_active_token_id(path=path)
+        if active_id:
+            return mark_token_status(active_id, status, status_message, path=path)
+    return None
+
+
 def get_token(token_id: Optional[str] = None, path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Returns internal token record (including 'token' secret) or None."""
     data = load_tokens(path=path)
