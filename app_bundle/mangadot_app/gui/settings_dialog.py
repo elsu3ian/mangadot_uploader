@@ -1,26 +1,37 @@
-"""Startup settings dialog."""
-from PySide6.QtCore import Qt, Signal
+"""Startup settings dialog (3-tab layout for 720p/768p compatibility)."""
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit,
-    QCheckBox, QPushButton, QDialogButtonBox, QMessageBox, QGroupBox,
-    QRadioButton, QSpinBox, QButtonGroup, QFrame, QGridLayout
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QMessageBox, QGroupBox, QRadioButton, QSpinBox,
+    QButtonGroup, QFrame, QGridLayout, QTabWidget, QWidget,
+    QListWidget, QListWidgetItem, QInputDialog
 )
 
+from .. import config as config_mod
 from .. import debugging
-from .widgets import (heading, hint_label, make_flat, make_flat_link, GlassBox, section_label,
-                      action_button, glyph_tile, ResponsiveRow)
+from .. import tokens
+from .. import util
+from .widgets import (
+    heading, hint_label, section_label, action_button,
+    glyph_tile, ResponsiveRow, StatusPill
+)
 from . import theme, thread_is_running, workers
 from .theme import Color
 
 
+_TOKEN_STATUS_KIND = {
+    "valid": "success",
+    "invalid": "danger",
+    "cf_challenge": "warning",
+    "error": "danger",
+    "unverified": "neutral",
+}
+
+
 class StartupSettingsDialog(QDialog):
-    # Emitted once settings are confirmed and validated (proxy check passed,
-    # or the user chose to continue anyway). Fires instead of closing the
-    # dialog when `stay_open_on_accept` is set, so callers that want the
-    # dialog to remain on screen (e.g. to reuse it for a second instance)
-    # can listen for this rather than relying on exec()/accept() to return.
     settings_confirmed = Signal()
+    window_size_reset_requested = Signal()
 
     def __init__(self, parent=None, stay_open_on_accept=False, session=None, username=None):
         super().__init__(parent)
@@ -28,12 +39,12 @@ class StartupSettingsDialog(QDialog):
         self.session = session
         self.username = username or ""
         self.setWindowTitle("MangaDot Uploader \u2014 Settings")
-        
         self.setWindowFlags(self.windowFlags() | Qt.MSWindowsFixedSizeDialogHint)
 
         self.proxy_url = None
         self.proxy_no_verify = False
         self.debug_enabled = False
+        self.skip_profile_screen = config_mod.get_skip_profile_screen()
 
         self.opt_mode = "disabled"
         self.opt_pingo = False
@@ -44,27 +55,170 @@ class StartupSettingsDialog(QDialog):
         self.opt_threads = 4
 
         self.launch_mode = "normal"
-
         self._dark_input_style = theme.dark_input_style()
 
         self._proxy_test_thread = None
         self._proxy_test_worker = None
         self._accept_check_thread = None
         self._accept_check_worker = None
+        self._token_op_thread = None
+        self._token_op_worker = None
 
         self._build_ui()
+        self._reload_tokens_ui()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 18)
-        outer.setSpacing(14)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(10)
 
-        outer.addWidget(heading("Before we start", "Set up networking and image optimization, then continue."))
+        outer.addWidget(heading(
+            "Before we start",
+            "Manage Upload Tokens, networking & app behavior, and image optimization."
+        ))
 
-        columns = ResponsiveRow(breakpoint=700, spacing=14)
+        self.tabs = QTabWidget()
+        self.tokens_tab = QWidget()
+        self.network_tab = QWidget()
+        self.optimizer_tab = QWidget()
 
-        # ---- left: network ----
-        net_group = QGroupBox("NETWORK && DEBUGGING")   # "&&" shows one "&" (a single one is a shortcut marker)
+        self._build_tokens_tab()
+        self._build_network_tab()
+        self._build_optimizer_tab()
+
+        self.tabs.addTab(self.tokens_tab, "Account && Tokens")
+        self.tabs.addTab(self.network_tab, "Network && App")
+        self.tabs.addTab(self.optimizer_tab, "CBZ Optimizer")
+        outer.addWidget(self.tabs, 1)
+
+        # ---- shortcuts: Upload History and Dry Run ----
+        shortcuts = ResponsiveRow(breakpoint=560, spacing=12)
+
+        def _shortcut(glyph, title, text, button, tint):
+            tile = QFrame()
+            tile.setProperty("glass", "true")
+            row = QHBoxLayout(tile)
+            row.setContentsMargins(10, 8, 10, 8)
+            row.setSpacing(10)
+            row.addWidget(glyph_tile(glyph, tint, 16, 32), 0, Qt.AlignVCenter)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            t = QLabel(title)
+            t.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
+            col.addWidget(t)
+            col.addWidget(hint_label(text))
+            row.addLayout(col, 1)
+            row.addWidget(button, 0, Qt.AlignVCenter)
+            return tile
+
+        self.history_button = action_button("Open", "secondary", "history")
+        self.history_button.clicked.connect(self._on_open_upload_history)
+        shortcuts.addWidget(_shortcut(
+            "history", "Upload history",
+            "Recorded series, chapter counts and release sync.",
+            self.history_button, Color.ACCENT
+        ), 1)
+
+        self.dry_run_button = action_button("Dry run", "danger", "flask")
+        self.dry_run_button.clicked.connect(self._on_dry_run)
+        shortcuts.addWidget(_shortcut(
+            "flask", "Preview only",
+            "See how your files are parsed, without signing in or uploading.",
+            self.dry_run_button, Color.CRIMSON
+        ), 1)
+        outer.addWidget(shortcuts)
+
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(10)
+        bottom_row.addStretch(1)
+        self.cancel_button = action_button("Cancel", "flat")
+        self.cancel_button.clicked.connect(self.reject)
+        bottom_row.addWidget(self.cancel_button)
+        self.continue_button = action_button("  Continue", "primary", "forward")
+        self.continue_button.setLayoutDirection(Qt.RightToLeft)
+        self.continue_button.setMinimumWidth(140)
+        self.continue_button.setDefault(True)
+        self.continue_button.clicked.connect(self._on_accept)
+        bottom_row.addWidget(self.continue_button)
+        outer.addLayout(bottom_row)
+
+        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
+        self.setFixedWidth(min(780, int(screen_geo.width() * 0.94)))
+        self.adjustSize()
+        self.setFixedHeight(min(self.sizeHint().height(), int(screen_geo.height() * 0.92)))
+
+        x = screen_geo.x() + (screen_geo.width() - self.width()) // 2
+        y = screen_geo.y() + (screen_geo.height() - self.height()) // 2
+        self.move(max(screen_geo.x(), x), max(screen_geo.y(), y))
+
+    def _build_tokens_tab(self):
+        layout = QVBoxLayout(self.tokens_tab)
+        layout.setContentsMargins(4, 8, 4, 4)
+        layout.setSpacing(10)
+
+        header_row = QHBoxLayout()
+        header_row.setSpacing(8)
+        self.active_token_summary = QLabel("No Upload Token configured.")
+        self.active_token_summary.setWordWrap(True)
+        self.active_token_summary.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
+        header_row.addWidget(self.active_token_summary, 1)
+
+        self.verify_all_tokens_button = action_button("Verify all", "secondary", "refresh")
+        self.verify_all_tokens_button.clicked.connect(self._on_verify_all_tokens)
+        header_row.addWidget(self.verify_all_tokens_button)
+        layout.addLayout(header_row)
+
+        # Add token bar
+        add_card = QFrame()
+        add_card.setProperty("glass", "true")
+        add_layout = QVBoxLayout(add_card)
+        add_layout.setContentsMargins(10, 8, 10, 8)
+        add_layout.setSpacing(6)
+        add_layout.addWidget(section_label("Add Named Upload Token"))
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        self.token_name_input = QLineEdit()
+        self.token_name_input.setPlaceholderText("Site token name (e.g. Main)")
+        self.token_name_input.setStyleSheet(self._dark_input_style)
+        self.token_name_input.setMinimumHeight(34)
+
+        self.token_secret_input = QLineEdit()
+        self.token_secret_input.setPlaceholderText("Paste mdot_... upload token")
+        self.token_secret_input.setEchoMode(QLineEdit.Password)
+        self.token_secret_input.setStyleSheet(self._dark_input_style)
+        self.token_secret_input.setMinimumHeight(34)
+
+        self.add_token_button = action_button("Add && Verify", "primary", "forward")
+        self.add_token_button.clicked.connect(self._on_add_token)
+
+        add_row.addWidget(self.token_name_input, 2)
+        add_row.addWidget(self.token_secret_input, 3)
+        add_row.addWidget(self.add_token_button)
+        add_layout.addLayout(add_row)
+        layout.addWidget(add_card)
+
+        self.token_status_label = hint_label(
+            "Tokens are stored masked in UI and verified against MangaDot /api/profile."
+        )
+        layout.addWidget(self.token_status_label)
+
+        self.token_list = QListWidget()
+        self.token_list.setObjectName("TransparentList")
+        self.token_list.setFrameShape(QFrame.NoFrame)
+        self.token_list.setFocusPolicy(Qt.NoFocus)
+        self.token_list.setSelectionMode(QListWidget.NoSelection)
+        self.token_list.setMinimumHeight(140)
+        self.token_list.setMaximumHeight(190)
+        self.token_list.setSpacing(4)
+        layout.addWidget(self.token_list, 1)
+
+    def _build_network_tab(self):
+        layout = QVBoxLayout(self.network_tab)
+        layout.setContentsMargins(4, 8, 4, 4)
+        layout.setSpacing(10)
+
+        net_group = QGroupBox("NETWORK && DEBUGGING")
         net_layout = QVBoxLayout(net_group)
         net_layout.setContentsMargins(0, 0, 0, 0)
         net_layout.setSpacing(8)
@@ -73,7 +227,7 @@ class StartupSettingsDialog(QDialog):
         self.proxy_input = QLineEdit()
         self.proxy_input.setPlaceholderText("http://user:pass@host:port (blank = no proxy)")
         self.proxy_input.setStyleSheet(self._dark_input_style)
-        self.proxy_input.setMinimumHeight(36)
+        self.proxy_input.setMinimumHeight(34)
         net_layout.addWidget(self.proxy_input)
 
         self.no_verify_checkbox = QCheckBox("Disable SSL verification")
@@ -87,18 +241,50 @@ class StartupSettingsDialog(QDialog):
 
         test_row = QHBoxLayout()
         test_row.setSpacing(10)
-        self.test_button = action_button("Test proxy", "secondary", "globe",
-                                         "Check that the proxy above can reach MangaDot")
+        self.test_button = action_button(
+            "Test proxy", "secondary", "globe",
+            "Check that the proxy above can reach MangaDot"
+        )
         self.test_button.clicked.connect(self._on_test_proxy)
         test_row.addWidget(self.test_button)
         self.test_result_label = QLabel("")
         self.test_result_label.setWordWrap(True)
         test_row.addWidget(self.test_result_label, 1)
         net_layout.addLayout(test_row)
-        net_layout.addStretch(1)
-        columns.addWidget(net_group, 1)
+        layout.addWidget(net_group)
 
-        # ---- right: CBZ optimizer ----
+        app_group = QGroupBox("APP PREFERENCES")
+        app_layout = QVBoxLayout(app_group)
+        app_layout.setContentsMargins(0, 0, 0, 0)
+        app_layout.setSpacing(8)
+
+        self.skip_profile_checkbox = QCheckBox(
+            "Skip profile screen after sign-in (go straight to Manga Picker)"
+        )
+        self.skip_profile_checkbox.setChecked(self.skip_profile_screen)
+        self.skip_profile_checkbox.setStyleSheet(self._dark_input_style)
+        app_layout.addWidget(self.skip_profile_checkbox)
+
+        win_row = QHBoxLayout()
+        win_row.setSpacing(10)
+        self.reset_window_button = action_button(
+            "Reset window size", "secondary", "refresh",
+            "Reset remembered MainWindow size and maximized state back to default screen fit"
+        )
+        self.reset_window_button.clicked.connect(self._on_reset_window_size)
+        win_row.addWidget(self.reset_window_button)
+        self.reset_window_status = hint_label("")
+        win_row.addWidget(self.reset_window_status, 1)
+        app_layout.addLayout(win_row)
+
+        layout.addWidget(app_group)
+        layout.addStretch(1)
+
+    def _build_optimizer_tab(self):
+        layout = QVBoxLayout(self.optimizer_tab)
+        layout.setContentsMargins(4, 8, 4, 4)
+        layout.setSpacing(8)
+
         opt_group = QGroupBox("CBZ OPTIMIZER")
         opt_layout = QVBoxLayout(opt_group)
         opt_layout.setSpacing(8)
@@ -174,69 +360,182 @@ class StartupSettingsDialog(QDialog):
         options_layout.addLayout(spinner_grid)
 
         opt_layout.addWidget(self.options_container)
-        opt_layout.addStretch(1)
-        columns.addWidget(opt_group, 1)
+        layout.addWidget(opt_group)
+        layout.addStretch(1)
 
-        outer.addWidget(columns)
         self._toggle_optimizer_options(self.radio_disabled, True)
         self._toggle_quality_spinners(False)
 
-        # ---- shortcuts: Upload History and Dry Run as two small tiles ----
-        shortcuts = ResponsiveRow(breakpoint=600, spacing=14)
+    # ---- Token CRUD helpers ----
+    def _dialog_proxies(self):
+        p = self.proxy_input.text().strip()
+        return {"http": p, "https": p} if p else None
 
-        def _shortcut(glyph, title, text, button, tint):
-            tile = QFrame()
-            tile.setProperty("glass", "true")
-            row = QHBoxLayout(tile)
-            row.setContentsMargins(12, 10, 10, 10)
-            row.setSpacing(12)
-            row.addWidget(glyph_tile(glyph, tint, 18, 36), 0, Qt.AlignVCenter)
-            col = QVBoxLayout()
-            col.setSpacing(1)
-            t = QLabel(title)
-            t.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
-            col.addWidget(t)
-            col.addWidget(hint_label(text))
-            row.addLayout(col, 1)
-            row.addWidget(button, 0, Qt.AlignVCenter)
-            return tile
+    def _reload_tokens_ui(self):
+        self.token_list.clear()
+        toks = tokens.list_tokens()
+        active_id = tokens.get_active_token_id()
+        active_entry = next((t for t in toks if t["id"] == active_id), None)
+        if active_entry:
+            uname = f"@{active_entry['username']}" if active_entry.get("username") else active_entry.get("status", "unverified")
+            self.active_token_summary.setText(
+                f"Active token: {active_entry['name']} ({uname}) \u2014 {active_entry['masked']}"
+            )
+        else:
+            self.active_token_summary.setText("No Upload Token configured.")
 
-        self.history_button = action_button("Open", "secondary", "history")
-        self.history_button.clicked.connect(self._on_open_upload_history)
-        shortcuts.addWidget(_shortcut("history", "Upload history",
-                                      "Recorded series, chapter counts and release sync.",
-                                      self.history_button, Color.ACCENT), 1)
+        for t in toks:
+            is_active = t["id"] == active_id
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(0, 50) if hasattr(item, "setSizeHint") else None)
 
-        self.dry_run_button = action_button("Dry run", "danger", "flask")
-        self.dry_run_button.clicked.connect(self._on_dry_run)
-        shortcuts.addWidget(_shortcut("flask", "Preview only",
-                                      "See how your files are parsed, without signing in or uploading.",
-                                      self.dry_run_button, Color.CRIMSON), 1)
-        outer.addWidget(shortcuts)
+            row_frame = QFrame()
+            row_frame.setProperty("glass", "true")
+            row = QHBoxLayout(row_frame)
+            row.setContentsMargins(10, 6, 10, 6)
+            row.setSpacing(8)
 
-        bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(10)
-        bottom_row.addStretch(1)
-        self.cancel_button = action_button("Cancel", "flat")
-        self.cancel_button.clicked.connect(self.reject)
-        bottom_row.addWidget(self.cancel_button)
-        self.continue_button = action_button("  Continue", "primary", "forward")
-        self.continue_button.setLayoutDirection(Qt.RightToLeft)      # arrow after the text
-        self.continue_button.setMinimumWidth(140)
-        self.continue_button.setDefault(True)
-        self.continue_button.clicked.connect(self._on_accept)
-        bottom_row.addWidget(self.continue_button)
-        outer.addLayout(bottom_row)
+            info_col = QVBoxLayout()
+            info_col.setSpacing(1)
+            title_txt = f"{t['name']}" + ("  [Active]" if is_active else "")
+            title_lbl = QLabel(title_txt)
+            title_lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
+            sub_parts = [t["masked"]]
+            if t.get("username"):
+                sub_parts.append(f"@{t['username']}")
+            sub_lbl = hint_label(" \u00b7 ".join(sub_parts))
+            sub_lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; background: transparent;")
+            info_col.addWidget(title_lbl)
+            info_col.addWidget(sub_lbl)
+            row.addLayout(info_col, 1)
 
-        # fit the screen: never wider or taller than its free area
-        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
-        self.setFixedWidth(min(860, int(screen_geo.width() * 0.95)))
-        self.adjustSize()
-        self.setFixedHeight(min(self.sizeHint().height(), int(screen_geo.height() * 0.95)))
+            status = t.get("status", "unverified")
+            pill = StatusPill(status, _TOKEN_STATUS_KIND.get(status, "neutral"))
+            row.addWidget(pill)
 
-        x = screen_geo.x() + (screen_geo.width() - self.width()) // 2
-        y = screen_geo.y() + (screen_geo.height() - self.height()) // 2
-        self.move(max(screen_geo.x(), x), max(screen_geo.y(), y))
+            use_btn = action_button("Active" if is_active else "Use", "primary" if not is_active else "secondary")
+            use_btn.setEnabled(not is_active)
+            use_btn.clicked.connect(lambda _=False, tid=t["id"]: self._on_activate_token(tid))
+            row.addWidget(use_btn)
+
+            ver_btn = action_button("Verify", "secondary")
+            ver_btn.clicked.connect(lambda _=False, tid=t["id"]: self._on_verify_token(tid))
+            row.addWidget(ver_btn)
+
+            ren_btn = action_button("Rename", "flat")
+            ren_btn.clicked.connect(lambda _=False, tid=t["id"], cur=t["name"]: self._on_rename_token(tid, cur))
+            row.addWidget(ren_btn)
+
+            del_btn = action_button("Delete", "danger")
+            del_btn.clicked.connect(lambda _=False, tid=t["id"], cur=t["name"]: self._on_delete_token(tid, cur))
+            row.addWidget(del_btn)
+
+            self.token_list.addItem(item)
+            self.token_list.setItemWidget(item, row_frame)
+
+    def _set_token_ops_enabled(self, enabled):
+        for w in (self.add_token_button, self.verify_all_tokens_button):
+            w.setEnabled(enabled)
+
+    def _on_add_token(self):
+        name = self.token_name_input.text().strip()
+        secret = self.token_secret_input.text().strip()
+        if not secret:
+            self.token_status_label.setText("Enter an mdot_... Upload Token secret first.")
+            return
+        self.token_secret_input.clear()
+        self._set_token_ops_enabled(False)
+        self.token_status_label.setText(f"Verifying token ({tokens.mask_token(secret)})\u2026")
+        proxies = self._dialog_proxies()
+        verify = not self.no_verify_checkbox.isChecked()
+        dbg = self.debug_checkbox.isChecked()
+
+        def _do():
+            try:
+                return tokens.add_token(
+                    name, secret, verify=True, proxies=proxies, proxy_verify=verify, debug_enabled=dbg
+                ), ""
+            except Exception as e:
+                return None, util.redact_tokens(str(e))
+
+        self._token_op_thread, self._token_op_worker = workers.run_callable(
+            _do, on_finished=self._on_token_op_done
+        )
+
+    def _on_verify_token(self, token_id):
+        self._set_token_ops_enabled(False)
+        self.token_status_label.setText("Verifying token against MangaDot /api/profile\u2026")
+        proxies = self._dialog_proxies()
+        verify = not self.no_verify_checkbox.isChecked()
+        dbg = self.debug_checkbox.isChecked()
+
+        def _do():
+            try:
+                return tokens.verify_token(
+                    token_id, proxies=proxies, verify=verify, debug_enabled=dbg
+                ), ""
+            except Exception as e:
+                return None, util.redact_tokens(str(e))
+
+        self._token_op_thread, self._token_op_worker = workers.run_callable(
+            _do, on_finished=self._on_token_op_done
+        )
+
+    def _on_verify_all_tokens(self):
+        self._set_token_ops_enabled(False)
+        self.token_status_label.setText("Verifying all saved tokens\u2026")
+
+        def _do():
+            try:
+                tokens.verify_all_tokens()
+                return {"status": "ok", "status_message": "All tokens checked."}, ""
+            except Exception as e:
+                return None, util.redact_tokens(str(e))
+
+        self._token_op_thread, self._token_op_worker = workers.run_callable(
+            _do, on_finished=self._on_token_op_done
+        )
+
+    def _on_token_op_done(self, res):
+        entry, err = res
+        self._set_token_ops_enabled(True)
+        self._reload_tokens_ui()
+        if err:
+            self.token_status_label.setText(f"\u274c {err}")
+        elif entry:
+            msg = util.redact_tokens(entry.get("status_message") or entry.get("status") or "Updated.")
+            prefix = "\u2705 " if entry.get("status") in ("valid", "ok") else "\u26a0\ufe0f "
+            self.token_status_label.setText(f"{prefix}{msg}")
+
+    def _on_activate_token(self, token_id):
+        tokens.set_active_token_id(token_id)
+        self._reload_tokens_ui()
+        self.token_status_label.setText("Active Upload Token updated.")
+
+    def _on_rename_token(self, token_id, current_name):
+        new_name, ok = QInputDialog.getText(self, "Rename Upload Token", "Site token name:", text=current_name)
+        if ok and new_name.strip():
+            tokens.rename_token(token_id, new_name.strip())
+            self._reload_tokens_ui()
+
+    def _on_delete_token(self, token_id, current_name):
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Question)
+        msg.setWindowTitle("Delete Upload Token")
+        msg.setText(f"Remove saved token '{current_name}' from MangaDot Uploader?")
+        yes_btn = msg.addButton(QMessageBox.Yes)
+        msg.addButton(QMessageBox.No)
+        msg.setDefaultButton(QMessageBox.No)
+        msg.exec()
+        if msg.clickedButton() == yes_btn:
+            tokens.remove_token(token_id)
+            self._reload_tokens_ui()
+
+    # ---- Network / App helpers ----
+    def _on_reset_window_size(self):
+        config_mod.clear_window_geometry()
+        self.window_size_reset_requested.emit()
+        self.reset_window_status.setText("Window size reset to screen default.")
 
     def _toggle_optimizer_options(self, *_args):
         enabled = not self.radio_disabled.isChecked()
@@ -255,9 +554,6 @@ class StartupSettingsDialog(QDialog):
         self.test_result_label.setText("Testing\u2026")
         self.test_button.setEnabled(False)
         verify = not self.no_verify_checkbox.isChecked()
-        # check_proxy() does a real network request with up to a 10s
-        # timeout - running it directly here would freeze the whole
-        # dialog (and the whole app, since this is modal) for that long.
         self._proxy_test_thread, self._proxy_test_worker = workers.run_callable(
             debugging.check_proxy, proxy_url, verify=verify,
             on_finished=self._on_proxy_test_result,
@@ -289,6 +585,8 @@ class StartupSettingsDialog(QDialog):
     def _on_dry_run(self):
         self.launch_mode = "dry_run"
         self.opt_mode = "disabled"
+        self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
+        config_mod.set_skip_profile_screen(self.skip_profile_screen)
         if self.stay_open_on_accept:
             self.settings_confirmed.emit()
         else:
@@ -328,6 +626,8 @@ class StartupSettingsDialog(QDialog):
         self.proxy_url = proxy_url or None
         self.proxy_no_verify = self.no_verify_checkbox.isChecked()
         self.debug_enabled = self.debug_checkbox.isChecked()
+        self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
+        config_mod.set_skip_profile_screen(self.skip_profile_screen)
         self.launch_mode = "normal"
 
         if self.radio_chained.isChecked():
@@ -345,7 +645,7 @@ class StartupSettingsDialog(QDialog):
             self.accept()
 
     def closeEvent(self, event):
-        for thread in (self._proxy_test_thread, self._accept_check_thread):
+        for thread in (self._proxy_test_thread, self._accept_check_thread, self._token_op_thread):
             if thread is not None and thread_is_running(thread):
                 thread.quit()
                 thread.wait(2000)
