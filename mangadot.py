@@ -604,6 +604,323 @@ _UA_CACHE_LOCK = threading.Lock()
 _VERIFY_SEM      = None
 _VERIFY_SEM_LOCK = threading.Lock()
 
+
+def _default_cache_dir():
+    """Matches app_bundle/mangadot_app/config.py CACHE_DIR so GUI and CLI share upload_tokens.json."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+    elif sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(base) / "MangaDotUploader" / "cache"
+
+
+TOKENS_PATH = _default_cache_dir() / "upload_tokens.json"
+_TOKENS_LOCK = threading.RLock()
+TOKENS_SCHEMA_VERSION = 1
+_TOKEN_SECRET_RE = re.compile(r"\bmdot_[A-Za-z0-9_-]{6,}\b")
+
+
+def mask_token(token):
+    """Masks an upload token for safe UI/log display ('mdot_xxxx...yyyy')."""
+    t = str(token or "").strip()
+    if not t:
+        return ""
+    if len(t) <= 10:
+        return t[:2] + "..." + t[-2:] if len(t) > 4 else "***"
+    return f"{t[:9]}...{t[-4:]}"
+
+
+def _redact_tokens(text):
+    if text is None:
+        return ""
+    return _TOKEN_SECRET_RE.sub(lambda m: mask_token(m.group(0)), str(text))
+
+
+def _atomic_write_text(path, text, encoding="utf-8"):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".tmp.", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(str(text).encode(encoding))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return p
+
+
+def _next_token_id(tokens_map):
+    idx = 1
+    while f"tok_{idx}" in tokens_map:
+        idx += 1
+    return f"tok_{idx}"
+
+
+def _normalize_token_entry(tid, raw):
+    if not isinstance(raw, dict):
+        return None
+    secret = str(raw.get("token") or "").strip()
+    if not secret:
+        return None
+    name = str(raw.get("name") or raw.get("label") or "").strip()
+    if not name:
+        name = str(raw.get("username") or mask_token(secret) or tid)
+    return {
+        "id": str(raw.get("id") or tid),
+        "name": name,
+        "token": secret,
+        "masked": mask_token(secret),
+        "username": raw.get("username"),
+        "user_id": raw.get("user_id"),
+        "status": raw.get("status") or "unverified",
+        "status_message": raw.get("status_message"),
+        "added_at": float(raw.get("added_at") or 0.0),
+        "last_verified": float(raw.get("last_verified") or 0.0),
+    }
+
+
+def _sanitize_token_entry(entry):
+    tid = str(entry.get("id") or "")
+    name = str(entry.get("name") or entry.get("username") or tid)
+    masked = entry.get("masked") or mask_token(entry.get("token"))
+    return {
+        "id": tid,
+        "name": name,
+        "masked": masked,
+        "username": entry.get("username"),
+        "user_id": entry.get("user_id"),
+        "status": entry.get("status", "unverified"),
+        "status_message": entry.get("status_message"),
+        "added_at": float(entry.get("added_at") or 0.0),
+        "last_verified": float(entry.get("last_verified") or 0.0),
+    }
+
+
+def _first_preferred_token_id(tokens_map):
+    for tid, t in tokens_map.items():
+        if t.get("status") == "valid":
+            return tid
+    for tid in tokens_map:
+        return tid
+    return ""
+
+
+def load_tokens(path=None):
+    target = Path(path) if path else TOKENS_PATH
+    with _TOKENS_LOCK:
+        default_data = {"version": TOKENS_SCHEMA_VERSION, "active_token_id": "", "tokens": {}}
+        if not target.is_file():
+            return default_data
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                raw_data = json.load(f)
+            if not isinstance(raw_data, dict):
+                return default_data
+            tokens_raw = raw_data.get("tokens")
+            tokens_map = {}
+            if isinstance(tokens_raw, dict):
+                for tid, entry in tokens_raw.items():
+                    norm = _normalize_token_entry(str(tid), entry)
+                    if norm:
+                        tokens_map[norm["id"]] = norm
+            elif isinstance(tokens_raw, list):
+                for entry in tokens_raw:
+                    if isinstance(entry, dict):
+                        tid = str(entry.get("id") or _next_token_id(tokens_map))
+                        norm = _normalize_token_entry(tid, entry)
+                        if norm:
+                            tokens_map[norm["id"]] = norm
+            active_id = str(raw_data.get("active_token_id") or "").strip()
+            if active_id not in tokens_map:
+                active_id = _first_preferred_token_id(tokens_map)
+            return {"version": TOKENS_SCHEMA_VERSION, "active_token_id": active_id, "tokens": tokens_map}
+        except Exception as e:
+            logging.debug("load_tokens: failed reading %s (%s)", target, e)
+            return default_data
+
+
+def save_tokens(data, path=None):
+    target = Path(path) if path else TOKENS_PATH
+    with _TOKENS_LOCK:
+        tokens_out = {}
+        for tid, entry in (data.get("tokens") or {}).items():
+            norm = _normalize_token_entry(str(tid), entry)
+            if norm:
+                tokens_out[norm["id"]] = norm
+        active_id = str(data.get("active_token_id") or "").strip()
+        if active_id not in tokens_out:
+            active_id = _first_preferred_token_id(tokens_out)
+        payload = {"version": TOKENS_SCHEMA_VERSION, "active_token_id": active_id, "tokens": tokens_out}
+        return _atomic_write_text(target, json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def get_active_token_id(path=None):
+    data = load_tokens(path=path)
+    tokens_map = data.get("tokens", {})
+    active = str(data.get("active_token_id") or "").strip()
+    return active if active in tokens_map else _first_preferred_token_id(tokens_map)
+
+
+def set_active_token_id(token_id, path=None):
+    tid = str(token_id or "").strip()
+    with _TOKENS_LOCK:
+        data = load_tokens(path=path)
+        if tid and tid not in data.get("tokens", {}):
+            raise ValueError(f"Unknown upload token ID: {tid!r}")
+        data["active_token_id"] = tid
+        save_tokens(data, path=path)
+        return data
+
+
+def _apply_probe_result(entry, username, user_id, reason, status_code):
+    entry["last_verified"] = time.time()
+    if username and user_id is not None:
+        entry["username"] = username
+        entry["user_id"] = user_id
+        entry["status"] = "valid"
+        entry["status_message"] = f"Authenticated as {username} (ID: {user_id})"
+    elif status_code == 403 or (reason and "Cloudflare" in reason):
+        entry["status"] = "cf_challenge"
+        entry["status_message"] = reason or "Cloudflare challenge (HTTP 403)"
+    elif status_code == 401 or (reason and "401" in reason):
+        entry["status"] = "invalid"
+        entry["status_message"] = reason or "Upload token invalid or revoked (HTTP 401)"
+    else:
+        entry["status"] = "error"
+        entry["status_message"] = reason or "Verification failed"
+    return entry
+
+
+def add_token(name, raw_token, verify=True, path=None, session=None, make_active=False):
+    secret = str(raw_token or "").strip()
+    if not secret:
+        raise ValueError("Upload token cannot be empty.")
+    clean_name = str(name or "").strip()
+    probe_res = validate_token(secret, session=session) if verify else None
+    with _TOKENS_LOCK:
+        data = load_tokens(path=path)
+        tokens_map = data.setdefault("tokens", {})
+        existing_id = next((tid for tid, ex in tokens_map.items() if ex.get("token") == secret), None)
+        tid = existing_id or _next_token_id(tokens_map)
+        prev = tokens_map.get(tid, {})
+        now = time.time()
+        entry = {
+            "id": tid,
+            "name": clean_name or prev.get("name") or "",
+            "token": secret,
+            "masked": mask_token(secret),
+            "username": prev.get("username"),
+            "user_id": prev.get("user_id"),
+            "status": prev.get("status", "unverified"),
+            "status_message": prev.get("status_message"),
+            "added_at": float(prev.get("added_at") or now),
+            "last_verified": float(prev.get("last_verified") or 0.0),
+        }
+        if probe_res is not None:
+            _apply_probe_result(entry, *probe_res)
+        if not entry["name"]:
+            entry["name"] = str(entry.get("username") or entry["masked"] or tid)
+        tokens_map[tid] = entry
+        if make_active or not data.get("active_token_id") or data["active_token_id"] not in tokens_map:
+            data["active_token_id"] = tid
+        save_tokens(data, path=path)
+        return _sanitize_token_entry(entry)
+
+
+def verify_token(token_id=None, path=None, session=None):
+    data = load_tokens(path=path)
+    tid = str(token_id or "").strip() or get_active_token_id(path=path)
+    entry = data.get("tokens", {}).get(tid)
+    if not entry:
+        raise ValueError(f"Unknown upload token ID: {tid!r}")
+    uname, uid, reason, code = validate_token(entry["token"], session=session)
+    with _TOKENS_LOCK:
+        fresh = load_tokens(path=path)
+        target = fresh.get("tokens", {}).get(tid)
+        if not target:
+            raise ValueError(f"Unknown upload token ID: {tid!r}")
+        _apply_probe_result(target, uname, uid, reason, code)
+        save_tokens(fresh, path=path)
+        return _sanitize_token_entry(target)
+
+
+def mark_token_status(token_id, status, status_message=None, path=None):
+    tid = str(token_id or "").strip()
+    if not tid:
+        return None
+    with _TOKENS_LOCK:
+        data = load_tokens(path=path)
+        entry = data.get("tokens", {}).get(tid)
+        if not entry:
+            return None
+        entry["status"] = status
+        if status_message is not None:
+            entry["status_message"] = _redact_tokens(status_message)
+        entry["last_verified"] = time.time()
+        save_tokens(data, path=path)
+        return _sanitize_token_entry(entry)
+
+
+def mark_session_token_status(session, status, status_message=None, path=None):
+    if session is None:
+        return None
+    auth_hdr = str(session.headers.get("Authorization") or "").strip()
+    if not auth_hdr.lower().startswith("bearer "):
+        return None
+    secret = auth_hdr[7:].strip()
+    if not secret:
+        return None
+    with _TOKENS_LOCK:
+        data = load_tokens(path=path)
+        for tid, entry in data.get("tokens", {}).items():
+            if entry.get("token") == secret:
+                return mark_token_status(tid, status, status_message, path=path)
+        active_id = get_active_token_id(path=path)
+        if active_id:
+            return mark_token_status(active_id, status, status_message, path=path)
+    return None
+
+
+def get_token(token_id=None, path=None):
+    data = load_tokens(path=path)
+    tid = str(token_id or "").strip() or get_active_token_id(path=path)
+    entry = data.get("tokens", {}).get(tid)
+    return dict(entry) if entry else None
+
+
+def list_tokens(path=None):
+    data = load_tokens(path=path)
+    return [_sanitize_token_entry(entry) for entry in data.get("tokens", {}).values()]
+
+
+def clear_bearer_from_session(session):
+    if session is not None:
+        session.headers.pop("Authorization", None)
+
+
+def apply_token_to_session(session, token_id=None, path=None):
+    entry = get_token(token_id=token_id, path=path)
+    if not entry or not entry.get("token"):
+        return None
+    session.cookies.clear()
+    ua = get_dynamic_user_agent("firefox") or DEFAULT_USER_AGENTS["firefox"]
+    session.headers.update({
+        "Authorization": f"Bearer {entry['token']}",
+        "User-Agent": ua,
+        "Accept": "application/json, text/plain, */*",
+        "Origin": BASE_URL,
+        "Referer": f"{BASE_URL}/",
+    })
+    return _sanitize_token_entry(entry)
+
 def _verify_concurrency_for(thread_count):
     """A fixed handful of verify slots starves big batches: with 30 threads,
     most files sat in the semaphore queue burning their own verify_timeout
@@ -2896,8 +3213,7 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
     try:
         res = session.get(f"{BASE_URL}/api/uploads/mine", params=params,
                           headers={"Referer": f"{BASE_URL}/upload"}, timeout=(10, 30))
-        if res.status_code in (401, 403):
-            raise SessionExpiredError()
+        _raise_for_auth_response(res)
         res.raise_for_status()
         data = res.json()
         return data if isinstance(data, dict) else {"uploads": data if isinstance(data, list) else []}
@@ -3700,14 +4016,77 @@ def run_optimize(directory, replace=False, lossy=False, jpeg_quality=85, png_lev
 # 🔑 AUTH & API HELPERS
 # ==============================================================================
 
+def _is_cf_challenge_response(res):
+    if res is None:
+        return False
+    if str(res.headers.get("Cf-Mitigated", "")).lower() == "challenge":
+        return True
+    if res.status_code == 403:
+        ctype = (res.headers.get("Content-Type") or "").lower()
+        body_low = (getattr(res, "text", "") or "")[:1024].lower()
+        if "text/html" in ctype or "<!doctype html" in body_low or "just a moment" in body_low or "cloudflare" in body_low:
+            return True
+    return False
+
+
+def _parse_profile_response(res):
+    if _is_cf_challenge_response(res):
+        return None, None, "Cloudflare served a managed/JS challenge (Cf-Mitigated: challenge)"
+    if res.status_code == 401:
+        return None, None, "HTTP 401 (token invalid or revoked)"
+    if res.status_code != 200:
+        return None, None, f"HTTP {res.status_code}"
+    try:
+        data = res.json()
+    except json.JSONDecodeError:
+        return None, None, "HTTP 200 but non-JSON body"
+    profile = data.get("profile", {})
+    name = profile.get("username") or profile.get("email")
+    user_id = profile.get("id") or profile.get("user_id") or profile.get("uid")
+    if name:
+        return name, user_id, "ok"
+    return None, None, "HTTP 200 valid JSON but no profile/username"
+
+
+def validate_token(token, session=None, proxies=None, verify=True, timeout=(10, 20)):
+    """Validates a MangaDot upload token (Bearer) via GET /api/profile with Firefox Gecko UA.
+    Returns (username, user_id, reason, status_code).
+    """
+    tok = str(token or "").strip()
+    if not tok:
+        return None, None, "Empty upload token", 0
+    owns = session is None
+    s = session or requests.Session()
+    try:
+        if proxies:
+            s.proxies.update(proxies)
+        if not verify:
+            s.verify = False
+        ua = get_dynamic_user_agent("firefox") or DEFAULT_USER_AGENTS["firefox"]
+        headers = {
+            "Authorization": f"Bearer {tok}",
+            "User-Agent": ua,
+            "Accept": "application/json, text/plain, */*",
+            "Origin": BASE_URL,
+            "Referer": f"{BASE_URL}/",
+        }
+        res = s.get(f"{BASE_URL}/api/profile", headers=headers, cookies={}, timeout=timeout)
+        name, user_id, reason = _parse_profile_response(res)
+        return name, user_id, reason, res.status_code
+    except requests.exceptions.RequestException as e:
+        return None, None, f"network error: {type(e).__name__}: {_redact_tokens(e)}", 0
+    except Exception as e:
+        return None, None, f"unexpected error: {type(e).__name__}: {_redact_tokens(e)}", 0
+    finally:
+        if owns:
+            s.close()
+
+
 def validate_session(session):
     try:
         res = session.get(f"{BASE_URL}/api/profile", timeout=(10, 30))
-        if res.status_code == 200:
-            data = res.json()
-            profile = data.get("profile", {})
-            name = profile.get("username") or profile.get("email")
-            user_id = profile.get("id") or profile.get("user_id") or profile.get("uid")
+        name, user_id, _reason = _parse_profile_response(res)
+        if name is not None:
             return name, user_id
     except requests.exceptions.RequestException as e:
         logging.debug("validate_session: network error: %s", e)
@@ -4009,7 +4388,29 @@ def resolve_group_names(names, session):
 
     return group_ids, unresolved
 
-class SessionExpiredError(Exception): pass
+class SessionExpiredError(Exception):
+    def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.is_cf_challenge = bool(is_cf_challenge)
+
+
+def _raise_for_auth_response(res):
+    if res.status_code == 401:
+        raise SessionExpiredError(
+            "HTTP 401 (token/session invalid or revoked)",
+            status_code=401,
+            is_cf_challenge=False,
+        )
+    if res.status_code == 403:
+        is_cf = _is_cf_challenge_response(res)
+        raise SessionExpiredError(
+            "Cloudflare challenge (HTTP 403)" if is_cf else "HTTP 403 (forbidden)",
+            status_code=403,
+            is_cf_challenge=is_cf,
+        )
+
+
 class BatchInitError(Exception): pass
 
 def _read_cookie_db_safely(db_path, domains=None):
@@ -4613,13 +5014,10 @@ def get_gecko_debug_cookies(browser_key, domains=None):
 
     return cookies
 
-def authenticate_session(req_session, force_browser=None):
+def _scan_browsers_for_cookies(req_session, force_browser=None):
     supported_browsers = {
         "zen": lambda domains=None: get_gecko_cookies("zen", domains=domains),
         "chrome": rookiepy.chrome,
-        # Firefox/Zen read passively off disk first (newest profile wins);
-        # if Cloudflare or a locked DB gets in the way, the dedicated
-        # "(debug)" variants below launch a real Gecko engine instead.
         "firefox": lambda domains=None: get_gecko_cookies("firefox", domains=domains),
         "brave": rookiepy.brave,
         "edge": rookiepy.edge,
@@ -4644,16 +5042,17 @@ def authenticate_session(req_session, force_browser=None):
     browsers_to_try = {force_browser: all_browsers[force_browser]} if force_browser else supported_browsers
 
     if not force_browser:
-        print_info("Scanning all installed browsers for an active MangaDot session...")
+        print_info("Scanning installed browsers for an active MangaDot session...")
 
     for browser_name, get_cookies_fn in browsers_to_try.items():
         try:
+            clear_bearer_from_session(req_session)
             req_session.cookies.clear()
             ua_key = browser_name.replace(" (cdp)", "").replace(" (debug)", "")
             req_session.headers.update({"User-Agent": get_dynamic_user_agent(ua_key)})
 
             loud = force_browser or (browser_name == "zen")
-            
+
             browser_cookies = get_cookies_fn(domains=["mangadot.net", ".mangadot.net"])
             if not browser_cookies:
                 if loud:
@@ -4662,12 +5061,11 @@ def authenticate_session(req_session, force_browser=None):
                     console.print(f"  [dim]· {browser_name.title()}: no session cookies found[/dim]")
                 continue
 
-            for cookie in browser_cookies: 
+            for cookie in browser_cookies:
                 req_session.cookies.set(cookie['name'], cookie['value'], domain=cookie['domain'])
-    
+
             email, user_id = validate_session(req_session)
             if not email:
-                # Maybe the cached UA is stale (browser updated): re-detect once and retry.
                 fresh_ua = get_dynamic_user_agent(ua_key, force_refresh=True)
                 if fresh_ua != req_session.headers.get("User-Agent"):
                     req_session.headers.update({"User-Agent": fresh_ua})
@@ -4681,7 +5079,7 @@ def authenticate_session(req_session, force_browser=None):
                               f"but the server didn't recognize the session as logged in.")
             else:
                 console.print(f"  [dim]· {browser_name.title()}: found {len(browser_cookies)} cookie(s), session not recognized[/dim]")
-        
+
         except Exception as e:
             safe_loud = force_browser or (browser_name == "zen")
             hint = ""
@@ -4693,23 +5091,130 @@ def authenticate_session(req_session, force_browser=None):
                 print_warning(f"{browser_name.title()}: {type(e).__name__}: {_redact_home_path(e)}{hint}")
             else:
                 console.print(f"  [dim]· {browser_name.title()}: {type(e).__name__}: {_redact_home_path(e)}[/dim]{hint}")
-            continue 
+            continue
 
-    print_error("No valid MangaDot session found. Ensure your browser is FULLY CLOSED and you are logged in.")
-    print_info("Zen/Firefox are read directly and should just work if you're logged in there; "
-               "if Cloudflare blocks them, try 'Zen (Debug)' / 'Firefox (Debug)' (opens a real browser window). "
-               "Chrome/Brave/Edge/Opera/Vivaldi usually can't be read directly (encrypted cookie store) — "
-               "use their '(CDP)' option instead of the plain one.")
-    
-    browser_choices = [questionary.Choice(title=name.title(), value=name) for name in all_browsers.keys()]
-    browser_choices.append(questionary.Choice(title="Quit script", value="__quit__"))
+    return None, None
 
-    choice = ask_select("Select a browser to retry manually:", browser_choices)
-    if choice == "__quit__":
-        print_info("Exiting script.")
-        sys.exit(0)
-        
-    return authenticate_session(req_session, force_browser=choice)
+
+def _prompt_token_secret(label="Paste MangaDot Upload Token (mdot_...)"):
+    try:
+        val = questionary.password(label).ask()
+        if val is not None:
+            return val.strip()
+    except Exception:
+        pass
+    import getpass
+    return getpass.getpass(f"{label}: ").strip()
+
+
+def authenticate_session(req_session, force_browser=None, tokens_path=None):
+    """Primary auth: verifies active MangaDot Upload Token (Bearer mdot_...).
+    Never silently scans browsers; browser cookie grabbing is an explicit user choice.
+    """
+    if force_browser:
+        b_name, uid = _scan_browsers_for_cookies(req_session, force_browser=force_browser)
+        if b_name:
+            return b_name, uid
+
+    all_browser_names = [
+        "zen", "chrome", "firefox", "brave", "edge", "opera", "vivaldi",
+        "chrome (cdp)", "edge (cdp)", "brave (cdp)", "vivaldi (cdp)", "opera (cdp)",
+        "zen (debug)", "firefox (debug)",
+    ]
+
+    # Step 1: Verify active saved Upload Token if not explicitly forcing a browser
+    if not force_browser:
+        active = get_token(path=tokens_path)
+        if active:
+            masked = mask_token(active.get("token"))
+            print_info(f"Verifying active Upload Token '{active['name']}' ({masked})...")
+            verified = verify_token(active["id"], path=tokens_path, session=req_session)
+            if verified.get("status") == "valid" and verified.get("user_id") is not None:
+                apply_token_to_session(req_session, token_id=verified["id"], path=tokens_path)
+                label = f"Token: {verified['name']} ({verified['masked']})"
+                print_success(f"Authenticated as [bold]{verified['username']}[/bold] via {label}")
+                return label, verified["user_id"]
+            print_warning(
+                f"Upload Token '{verified['name']}' ({verified['masked']}) did not verify: "
+                f"{_redact_tokens(verified.get('status_message') or verified.get('status'))}"
+            )
+        else:
+            print_info("No MangaDot Upload Token configured yet.")
+
+    # Step 2: Explicit interactive choice (Add token / Switch token / Browser cookie fallback)
+    while True:
+        saved = list_tokens(path=tokens_path)
+        choices = [
+            questionary.Choice(title="Add & verify a new Upload Token (mdot_...)", value="add_token"),
+        ]
+        if saved:
+            choices.append(questionary.Choice(title="Switch / re-verify a saved Upload Token", value="pick_token"))
+        choices.extend([
+            questionary.Choice(title="Fall back to browser cookies (scan installed browsers)", value="scan_browsers"),
+            questionary.Choice(title="Pick a specific browser for cookie fallback", value="pick_browser"),
+            questionary.Choice(title="Quit script", value="__quit__"),
+        ])
+
+        action = ask_select("How would you like to authenticate with MangaDot?", choices)
+        if action == "__quit__":
+            print_info("Exiting script.")
+            sys.exit(0)
+
+        if action == "add_token":
+            t_name = prompt("Site token name (e.g. Main)", required=False, default="")
+            t_secret = _prompt_token_secret()
+            if not t_secret:
+                print_warning("Token cannot be empty.")
+                continue
+            print_info(f"Verifying Upload Token ({mask_token(t_secret)})...")
+            entry = add_token(t_name, t_secret, verify=True, path=tokens_path, session=req_session, make_active=True)
+            if entry.get("status") == "valid" and entry.get("user_id") is not None:
+                apply_token_to_session(req_session, token_id=entry["id"], path=tokens_path)
+                label = f"Token: {entry['name']} ({entry['masked']})"
+                print_success(f"Authenticated as [bold]{entry['username']}[/bold] via {label}")
+                return label, entry["user_id"]
+            print_error(f"Token verification failed: {_redact_tokens(entry.get('status_message') or entry.get('status'))}")
+            continue
+
+        if action == "pick_token":
+            tok_choices = [
+                questionary.Choice(
+                    title=f"{t['name']} ({'@' + t['username'] if t.get('username') else t['status']}) — {t['masked']}",
+                    value=t["id"],
+                )
+                for t in saved
+            ]
+            tok_choices.append(questionary.Choice(title="Back", value="__back__"))
+            tid = ask_select("Select saved Upload Token:", tok_choices)
+            if tid == "__back__":
+                continue
+            set_active_token_id(tid, path=tokens_path)
+            verified = verify_token(tid, path=tokens_path, session=req_session)
+            if verified.get("status") == "valid" and verified.get("user_id") is not None:
+                apply_token_to_session(req_session, token_id=verified["id"], path=tokens_path)
+                label = f"Token: {verified['name']} ({verified['masked']})"
+                print_success(f"Authenticated as [bold]{verified['username']}[/bold] via {label}")
+                return label, verified["user_id"]
+            print_error(f"Token verification failed: {_redact_tokens(verified.get('status_message') or verified.get('status'))}")
+            continue
+
+        if action == "scan_browsers":
+            b_name, uid = _scan_browsers_for_cookies(req_session, force_browser=None)
+            if b_name:
+                return b_name, uid
+            print_error("No valid MangaDot session found in installed browsers.")
+            continue
+
+        if action == "pick_browser":
+            b_choices = [questionary.Choice(title=n.title(), value=n) for n in all_browser_names]
+            b_choices.append(questionary.Choice(title="Back", value="__back__"))
+            chosen = ask_select("Select a browser for cookie fallback:", b_choices)
+            if chosen == "__back__":
+                continue
+            b_name, uid = _scan_browsers_for_cookies(req_session, force_browser=chosen)
+            if b_name:
+                return b_name, uid
+            print_error(f"Could not authenticate via {chosen.title()}.")
 
 # ==============================================================================
 # 📤 TUS UPLOAD WORKER
@@ -4747,7 +5252,7 @@ def _interruptible_sleep(delay, abort_event, slice_seconds=0.1):
 def _tus_offset(session, location):
     try:
         r = session.head(location, headers={"Tus-Resumable": "1.0.0"}, timeout=(10, 30))
-        if r.status_code in (401, 403): raise SessionExpiredError()
+        _raise_for_auth_response(r)
         if r.status_code in (200, 204):
             off = r.headers.get("Upload-Offset")
             if off is not None:
@@ -4926,7 +5431,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                 try:
                     renderer.update_chapter_status(filename, "Creating upload...", None, current=0, total=size)
                     res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
-                    if res.status_code in (401, 403): raise SessionExpiredError()
+                    _raise_for_auth_response(res)
                     if res.status_code == 409:
                         already_exists = True
                         break
@@ -4993,8 +5498,8 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                             stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
                             patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
 
-                            if patch_res.status_code in (401, 403): raise SessionExpiredError()
-                            elif patch_res.status_code == 204:
+                            _raise_for_auth_response(patch_res)
+                            if patch_res.status_code == 204:
                                 server_off = patch_res.headers.get("Upload-Offset")
                                 if server_off is not None:
                                     offset = int(server_off)
@@ -5616,8 +6121,7 @@ def _init_batch(req_session, init_payload, abort_event):
             return None, "Aborted"
         try:
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
-            if res.status_code in (401, 403):
-                raise SessionExpiredError()
+            _raise_for_auth_response(res)
             if res.status_code in RETRYABLE_STATUSES:
                 last_err = f"HTTP {res.status_code}"
                 if attempt < MAX_INIT_RETRIES - 1:
@@ -5678,7 +6182,8 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     is_group_upload=None, skip_verification=True,
                     stitch_spreads=False, auto_volume_cover=False,
                     per_file_scanlator_map=None, per_file_language_map=None,
-                    resume_hints=None, pause_event=None, controls=None, tracker=None):
+                    resume_hints=None, pause_event=None, controls=None, tracker=None,
+                    on_session_expired=None):
     """Uploads files_to_upload in batches of MAX_BATCH_SIZE.
 
     Returns (failed_chapters, session_expired, failure_reasons, paused), where
@@ -5833,9 +6338,15 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     init_payload["scanlator_name"] = scanlator_name
                 try:
                     batch_id, init_err = _init_batch(req_session, init_payload, abort_event)
-                except SessionExpiredError:
+                except SessionExpiredError as e:
                     session_expired = True
                     abort_event.set()
+                    if on_session_expired:
+                        on_session_expired(
+                            status_code=getattr(e, "status_code", None),
+                            is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                            reason=str(e),
+                        )
                     for f in live_chunk:
                         mark_failed(f["filename"], "Paused — authentication expired", "⏸️ Paused (Auth)")
                     continue
@@ -5887,9 +6398,15 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     fc = file_controls[name]
                     try:
                         result = future.result()
-                    except SessionExpiredError:
+                    except SessionExpiredError as e:
                         session_expired = True
                         abort_event.set()
+                        if on_session_expired:
+                            on_session_expired(
+                                status_code=getattr(e, "status_code", None),
+                                is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                                reason=str(e),
+                            )
                         mark_failed(name, "Paused — authentication expired", "⏸️ Paused (Auth)")
                         return
                     except Exception as e:  # never let one file's crash take down the batch
@@ -6526,6 +7043,13 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
 
     try:
         while True:
+            last_auth_err = {}
+
+            def _on_auth_err(status_code=None, is_cf_challenge=False, reason=""):
+                last_auth_err["status_code"] = status_code
+                last_auth_err["is_cf_challenge"] = is_cf_challenge
+                last_auth_err["reason"] = reason
+
             hints = _verify_resume_hints(req_session, current_files_to_upload, tracker)
             controls = LiveControls()
             if controls.enabled:
@@ -6546,26 +7070,39 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
                 resume_hints=hints,
                 controls=controls,
                 tracker=tracker,
+                on_session_expired=_on_auth_err,
             )
             tracker.persist(force=True)
 
             if session_expired:
+                status_code = last_auth_err.get("status_code")
+                is_cf = bool(last_auth_err.get("is_cf_challenge"))
+                if req_session.headers.get("Authorization"):
+                    if status_code == 401:
+                        mark_session_token_status(req_session, "invalid", "Upload token rejected mid-upload (HTTP 401)")
+                    elif status_code == 403 or is_cf:
+                        mark_session_token_status(req_session, "cf_challenge", "Cloudflare challenge mid-upload (HTTP 403)")
+
                 console.print()
-                console.rule("[bold red]Session Expired[/bold red]")
-                print_warning("UPLOAD PAUSED: Session token expired or unauthorized.")
-                print_warning(f"Progress saved — you can close the script and resume later "
+                console.rule("[bold red]Authentication Recovery[/bold red]")
+                if status_code == 401:
+                    print_warning("UPLOAD PAUSED (HTTP 401): Active Upload Token or session was rejected/revoked.")
+                elif status_code == 403 and is_cf:
+                    print_warning("UPLOAD PAUSED (HTTP 403): Cloudflare served a challenge (Cf-Mitigated: challenge).")
+                else:
+                    print_warning("UPLOAD PAUSED: Authentication expired or unauthorized.")
+                print_warning(f"Progress saved byte-exact — you can close the script and resume later "
                               f"({len(tracker.remaining_files())} file(s) pending).")
-                print_warning("Refresh your login/Cloudflare check in your browser, then return here.")
                 time.sleep(1.5)
                 flush_input_buffer()
-                choice = ask_select("Session expired — what now?", [
-                    questionary.Choice(title="Re-authenticate now and continue", value="reauth"),
+                choice = ask_select("Authentication interrupted — what now?", [
+                    questionary.Choice(title="Switch/add Upload Token or fall back to browser cookies & resume", value="reauth"),
                     questionary.Choice(title="Pause & exit — resume next run", value="pause"),
                 ])
                 if choice == "pause":
                     print_info(f"Paused {len(tracker.remaining_files())} file(s) — run the script again to resume.")
                     sys.exit(0)
-                current_browser, current_user_id = authenticate_session(req_session, current_browser)
+                current_browser, current_user_id = authenticate_session(req_session)
                 batch_config["current_user_id"] = current_user_id
                 current_files_to_upload = _still_pending(set(failed_chapters) | set(paused))
                 tracker.persist(force=True)
@@ -6893,7 +7430,13 @@ def main():
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             print_warning("SSL verification disabled — traffic is NOT verified end-to-end.")
 
-    req_session.headers.update({"Origin": BASE_URL, "Referer": f"{BASE_URL}/"})
+    gecko_ua = get_dynamic_user_agent("firefox") or DEFAULT_USER_AGENTS["firefox"]
+    req_session.headers.update({
+        "User-Agent": gecko_ua,
+        "Accept": "application/json, text/plain, */*",
+        "Origin": BASE_URL,
+        "Referer": f"{BASE_URL}/",
+    })
     no_retry_adapter = HTTPAdapter(max_retries=0)
     req_session.mount("https://", no_retry_adapter)
     req_session.mount("http://",  no_retry_adapter)
