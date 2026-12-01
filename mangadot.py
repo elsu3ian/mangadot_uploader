@@ -1733,7 +1733,7 @@ def apply_removal_pattern(pattern, text):
         return None
 
 def parse_filename_details(filename, upload_type="chapter", chapter_naming="extract", custom_regex=None, strip_groups=False, custom_renames=None):
-    name_no_ext = re.sub(r'\.(cbz|zip)$', '', filename, flags=re.IGNORECASE)
+    name_no_ext = _ARCHIVE_EXT_RE.sub('', filename)
 
     if upload_type == "volume":
         raw_groups, name_clean = _extract_parenthesis_groups(name_no_ext)
@@ -1972,28 +1972,156 @@ def parse_filename_details(filename, upload_type="chapter", chapter_naming="extr
 
     return num, candidates, raw_groups, shape_key, num_source, episode_label_num
 
-ARCHIVE_IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif')
+ARCHIVE_IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.jxl')
+VALID_ARCHIVE_EXTENSIONS = ('.cbz', '.cb7', '.cbr', '.zip', '.7z', '.rar')
+OPTIMIZER_ARCHIVE_EXTENSIONS = ('.cbz', '.zip')
+MAX_ARCHIVE_BYTES = 900 * 1024 * 1024
+_ARCHIVE_EXT_RE = re.compile(r'\.(?:cbz|cb7|cbr|zip|7z|rar)$', re.IGNORECASE)
+_MAGIC_RAR = b'Rar!\x1a\x07'
+_MAGIC_7Z = b'7z\xbc\xaf\x27\x1c'
+_MAGIC_ZIP_PK = b'PK\x03\x04'
+_MAGIC_ZIP_EMPTY = b'PK\x05\x06'
+_ARCHIVE_MIME_BY_EXT = {
+    '.zip': 'application/zip',
+    '.cbz': 'application/vnd.comicbook+zip',
+    '.7z':  'application/x-7z-compressed',
+    '.cb7': 'application/vnd.comicbook+7z',
+    '.rar': 'application/vnd.rar',
+    '.cbr': 'application/vnd.comicbook-rar',
+}
+_7ZA_PATH_CACHE = None
+
+
+def _find_7z_binary():
+    global _7ZA_PATH_CACHE
+    if _7ZA_PATH_CACHE is not None:
+        return _7ZA_PATH_CACHE
+    candidates = []
+    for exe in ("7za", "7z"):
+        found = shutil.which(exe)
+        if found:
+            candidates.append(Path(found))
+    for env in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(env)
+        if base:
+            candidates.append(Path(base) / "7-Zip" / "7z.exe")
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                _7ZA_PATH_CACHE = cand
+                return _7ZA_PATH_CACHE
+        except OSError:
+            continue
+    _7ZA_PATH_CACHE = False
+    return _7ZA_PATH_CACHE
+
+
+def archive_kind(filepath):
+    """Detects archive container format from magic bytes ('zip'|'7z'|'rar'|None)."""
+    try:
+        with open(filepath, 'rb') as f:
+            head = f.read(8)
+    except OSError:
+        return None
+    if head.startswith(_MAGIC_RAR):
+        return 'rar'
+    if head.startswith(_MAGIC_7Z):
+        return '7z'
+    if head.startswith(_MAGIC_ZIP_PK) or head.startswith(_MAGIC_ZIP_EMPTY):
+        return 'zip'
+    return None
+
+
+def archive_mime_type(filepath):
+    ext = os.path.splitext(str(filepath or ""))[1].lower()
+    kind = archive_kind(filepath) if filepath else None
+    if kind == 'zip':
+        return _ARCHIVE_MIME_BY_EXT.get(ext, 'application/zip') if ext in ('.zip', '.cbz') else 'application/zip'
+    if kind == '7z':
+        return _ARCHIVE_MIME_BY_EXT.get(ext, 'application/x-7z-compressed') if ext in ('.7z', '.cb7') else 'application/x-7z-compressed'
+    if kind == 'rar':
+        return _ARCHIVE_MIME_BY_EXT.get(ext, 'application/vnd.rar') if ext in ('.rar', '.cbr') else 'application/vnd.rar'
+    return _ARCHIVE_MIME_BY_EXT.get(ext, 'application/zip')
+
+
+def _list_nonzip_names(filepath, kind):
+    try:
+        sevenzip = _find_7z_binary()
+        if sevenzip:
+            out = subprocess.run(
+                [str(sevenzip), "l", "-ba", "-slt", str(filepath)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                stdin=subprocess.DEVNULL, timeout=120,
+            )
+            if out.returncode != 0:
+                return None
+            entries = {}
+            cur = None
+            for line in out.stdout.splitlines():
+                key, sep, val = line.partition(" = ")
+                if not sep:
+                    continue
+                if key == "Path":
+                    cur = val.strip()
+                    entries[cur] = False
+                elif key == "Folder" and cur is not None and val.strip() == "+":
+                    entries[cur] = True
+            return [n for n, is_dir in entries.items() if n and not is_dir]
+        if kind == '7z':
+            try:
+                import py7zr
+                with py7zr.SevenZipFile(filepath, mode='r') as z:
+                    return [i.filename for i in z.files() if not i.is_directory]
+            except ImportError:
+                pass
+    except Exception:
+        return None
+    return None
+
 
 def validate_archive(filepath):
     try:
-        with zipfile.ZipFile(filepath) as zf:
-            namelist = zf.namelist()
-            file_names = (n for n in namelist if not n.endswith('/'))
-            has_any = False
-            has_image = False
-            for n in file_names:
-                has_any = True
-                if n.lower().endswith(ARCHIVE_IMAGE_EXTS):
-                    has_image = True
-                    break
-            if not has_any:
-                return "archive is empty"
-            if not has_image:
-                return "no image files inside"
-    except zipfile.BadZipFile:
-        return "not a valid ZIP/CBZ archive"
-    except (OSError, EOFError) as e:
+        if os.path.getsize(filepath) > MAX_ARCHIVE_BYTES:
+            return "archive exceeds 900 MiB limit"
+    except OSError as e:
         return f"unreadable archive ({str(e)[:40]})"
+
+    kind = archive_kind(filepath)
+    if kind is None:
+        ext = os.path.splitext(str(filepath or ""))[1].lower()
+        if ext in OPTIMIZER_ARCHIVE_EXTENSIONS:
+            return "not a valid ZIP/CBZ archive"
+        return "not a recognizable archive (zip/cbz, 7z/cb7, rar/cbr)"
+
+    if kind == 'zip':
+        try:
+            with zipfile.ZipFile(filepath) as zf:
+                namelist = zf.namelist()
+                file_names = (n for n in namelist if not n.endswith('/'))
+                has_any = False
+                has_image = False
+                for n in file_names:
+                    has_any = True
+                    if n.lower().endswith(ARCHIVE_IMAGE_EXTS):
+                        has_image = True
+                        break
+                if not has_any:
+                    return "archive is empty"
+                if not has_image:
+                    return "no image files inside"
+        except zipfile.BadZipFile:
+            return "not a valid ZIP/CBZ archive"
+        except (OSError, EOFError) as e:
+            return f"unreadable archive ({str(e)[:40]})"
+        return None
+
+    file_names = _list_nonzip_names(filepath, kind)
+    if file_names is None:
+        return None
+    if not file_names:
+        return "archive is empty"
+    if not any(n.lower().endswith(ARCHIVE_IMAGE_EXTS) for n in file_names):
+        return "no image files inside"
     return None
 
 # Folder names never treated as group folders: the optimizer's own output.
@@ -2015,7 +2143,7 @@ def find_group_subfolders(directory):
         try:
             if not e.is_dir() or e.name.startswith(".") or e.name.lower() in GROUP_FOLDER_IGNORE:
                 continue
-            count = sum(1 for c in os.scandir(e.path) if c.is_file() and c.name.lower().endswith(('.cbz', '.zip')))
+            count = sum(1 for c in os.scandir(e.path) if c.is_file() and c.name.lower().endswith(VALID_ARCHIVE_EXTENSIONS))
         except OSError:
             continue
         if count:
@@ -2076,7 +2204,7 @@ def list_upload_archives(directory):
     for folder in [directory] + [fp for _, fp, _ in find_group_subfolders(directory)]:
         try:
             for e in os.scandir(folder):
-                if e.is_file() and e.name.lower().endswith(('.cbz', '.zip')):
+                if e.is_file() and e.name.lower().endswith(VALID_ARCHIVE_EXTENSIONS):
                     paths.append(_norm_filepath(e.path))
         except OSError:
             continue
@@ -2183,7 +2311,7 @@ def _correct_episode_drift(parsed):
             item["candidates"] = updated_candidates
 
 def get_files_in_dir(directory, upload_type, chapter_naming="extract", custom_regex=None, strip_groups=False, validate=True, custom_renames=None, select_subset=False, picker_style="range"):
-    valid_extensions = ('.cbz', '.zip')
+    valid_extensions = VALID_ARCHIVE_EXTENSIONS
     parsed = []
 
     if not directory or not os.path.isdir(directory):
@@ -3423,7 +3551,7 @@ def _get_picker_style():
 def _count_archives(path):
     try:
         return sum(1 for f in os.listdir(path)
-                   if f.lower().endswith(('.cbz', '.zip')) and os.path.isfile(os.path.join(path, f)))
+                   if f.lower().endswith(VALID_ARCHIVE_EXTENSIONS) and os.path.isfile(os.path.join(path, f)))
     except OSError:
         return 0
 
@@ -3510,7 +3638,7 @@ def run_dry_run(library_dir=None):
     print_info("Scanning directory for files...")
     files = get_files_in_dir(directory, upload_type, chapter_naming, custom_regex, strip_groups=advanced_strip_groups, custom_renames=custom_renames, select_subset=True, picker_style=_get_picker_style())
     if not files:
-        print_error("No valid .cbz or .zip files found.")
+        print_error("No valid archive files found (.cbz/.cb7/.cbr/.zip/.7z/.rar).")
         sys.exit(1)
 
     print_files_table(files, upload_type)
@@ -4415,7 +4543,7 @@ def _group_search_queries(name):
     return queries
 
 def detect_groups_from_filenames(directory, upload_type="chapter"):
-    valid_ext = ('.cbz', '.zip')
+    valid_ext = VALID_ARCHIVE_EXTENSIONS
     counter   = {}
     per_file  = {}
 
@@ -4426,7 +4554,7 @@ def detect_groups_from_filenames(directory, upload_type="chapter"):
 
     for filename in filenames:
         filepath = _norm_filepath(os.path.join(directory, filename))
-        name  = re.sub(r'\.(cbz|zip)$', '', filename, flags=re.IGNORECASE)
+        name  = _ARCHIVE_EXT_RE.sub('', filename)
         
         found, _ = _extract_parenthesis_groups(name) if upload_type == "volume" else _extract_bracket_groups(name)
 
@@ -5518,6 +5646,9 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
     filepath = file_info["filepath"]
     size     = file_info["size"]
 
+    if size > MAX_ARCHIVE_BYTES:
+        return {"key": filename, "success": False, "error": "Archive exceeds 900 MiB limit"}
+
     def _cancelled():
         return abort_event.is_set() or (file_control is not None and file_control.is_cancelled())
 
@@ -5557,6 +5688,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
             offset = max(0, min(int(resume_hint.get("offset") or 0), size))
             renderer.update_chapter_status(filename, "Resuming...", None, current=offset, total=size)
         else:
+            mime_type = archive_mime_type(filepath)
             tus_metadata = {
                 "manga_id":       manga_id,
                 "chapter_number": "0" if upload_type == "volume" else file_info["number"],
@@ -5566,8 +5698,8 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                 "upload_type":    upload_type,
                 "batch_id":       batch_id,
                 "name":           os.path.basename(filepath),
-                "type":           "application/zip",
-                "filetype":       "application/zip",
+                "type":           mime_type,
+                "filetype":       mime_type,
                 "filename":       os.path.basename(filepath),
             }
             raw_title = str(file_info.get("title") or "").strip()
@@ -6941,7 +7073,7 @@ def _resolve_group_folders(directory, req_session, folders, per_file_group_map,
         lang_note = f" [dim](language: {folder_lang})[/dim]" if folder_lang else ""
         try:
             paths = [_norm_filepath(os.path.join(folder_path, f)) for f in os.listdir(folder_path)
-                     if f.lower().endswith(('.cbz', '.zip')) and os.path.isfile(os.path.join(folder_path, f))]
+                     if f.lower().endswith(VALID_ARCHIVE_EXTENSIONS) and os.path.isfile(os.path.join(folder_path, f))]
         except OSError:
             continue
 
@@ -7021,7 +7153,7 @@ def _ask_group_folder_languages(directory, language, skipped_paths=frozenset()):
             continue
         try:
             paths = [_norm_filepath(os.path.join(path, f)) for f in os.listdir(path)
-                     if f.lower().endswith(('.cbz', '.zip'))]
+                     if f.lower().endswith(VALID_ARCHIVE_EXTENSIONS)]
         except OSError:
             continue
         if paths and all(p in skipped_paths for p in paths):
@@ -7030,7 +7162,7 @@ def _ask_group_folder_languages(directory, language, skipped_paths=frozenset()):
     if has_group_folders:
         try:
             loose = sum(1 for f in os.listdir(directory)
-                        if f.lower().endswith(('.cbz', '.zip')) and os.path.isfile(os.path.join(directory, f)))
+                        if f.lower().endswith(VALID_ARCHIVE_EXTENSIONS) and os.path.isfile(os.path.join(directory, f)))
         except OSError:
             loose = 0
         if loose:
@@ -7861,7 +7993,7 @@ def main():
     print_info("Scanning directory for files...")
     files = get_files_in_dir(directory, upload_type, chapter_naming, custom_regex, strip_groups=strip_bracket_groups, custom_renames=custom_renames, select_subset=True, picker_style=_get_picker_style())
     if not files:
-        print_error("No valid .cbz or .zip files found.")
+        print_error("No valid archive files found (.cbz/.cb7/.cbr/.zip/.7z/.rar).")
         sys.exit(1)
 
     if skipped_paths:

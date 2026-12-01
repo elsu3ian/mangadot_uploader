@@ -634,6 +634,9 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
     filepath = file_info["filepath"]
     size     = file_info["size"]
 
+    if size > parser_mod.MAX_ARCHIVE_BYTES:
+        return {"key": filename, "success": False, "error": "Archive exceeds 900 MiB limit"}
+
     def _cancelled():
         return (abort_event.is_set() if abort_event is not None else False) or \
                (file_control.is_cancelled() if file_control is not None else False)
@@ -670,6 +673,7 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
             offset = resume_hint["offset"]
             start_time = time.time()
         else:
+            mime_type = parser_mod.archive_mime_type(filepath)
             tus_metadata = {
                 "manga_id":       manga_id,
                 "chapter_number": "0" if upload_type == "volume" else file_info["number"],
@@ -679,8 +683,8 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                 "upload_type":    upload_type,
                 "batch_id":       batch_id,
                 "name":           os.path.basename(filepath),
-                "type":           "application/zip",
-                "filetype":       "application/zip",
+                "type":           mime_type,
+                "filetype":       mime_type,
                 "filename":       os.path.basename(filepath),
             }
             if upload_type == "volume":

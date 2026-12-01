@@ -271,6 +271,65 @@ class ScanDirectoryTest(unittest.TestCase):
         self.assertEqual(parsed, [])
         self.assertEqual(len(errors), 1)
 
+    def test_magic_bytes_extended_archives_and_900mib_limit(self):
+        from unittest.mock import patch
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import mangadot as cli_mod
+        from mangadot_app import uploader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cb7_path = os.path.join(tmp, "Series Ch.3.cb7")
+            cbr_path = os.path.join(tmp, "Series Ch.4.cbr")
+            fake_cbz_is_rar = os.path.join(tmp, "Series Ch.5.cbz")
+            with open(cb7_path, "wb") as f:
+                f.write(b"7z\xbc\xaf\x27\x1c\x00\x04payload")
+            with open(cbr_path, "wb") as f:
+                f.write(b"Rar!\x1a\x07\x01\x00payload")
+            with open(fake_cbz_is_rar, "wb") as f:
+                f.write(b"Rar!\x1a\x07\x01\x00payload")
+
+            parsed, errors = parser.scan_directory_files(tmp, "chapter")
+            self.assertEqual(errors, [])
+            self.assertEqual([f["number"] for f in parsed], [3.0, 4.0, 5.0])
+
+            # Optimizer target scanner must still skip .cb7/.cbr
+            self.assertEqual([os.path.basename(p) for p in parser.list_archive_targets(tmp)], ["Series Ch.5.cbz"])
+
+            self.assertEqual(parser.archive_kind(cb7_path), "7z")
+            self.assertEqual(parser.archive_kind(cbr_path), "rar")
+            self.assertEqual(parser.archive_kind(fake_cbz_is_rar), "rar")
+            self.assertEqual(parser.archive_mime_type(cb7_path), "application/vnd.comicbook+7z")
+            self.assertEqual(parser.archive_mime_type(cbr_path), "application/vnd.comicbook-rar")
+            self.assertEqual(parser.archive_mime_type(fake_cbz_is_rar), "application/vnd.rar")
+
+            self.assertEqual(cli_mod.archive_kind(cb7_path), "7z")
+            self.assertEqual(cli_mod.archive_mime_type(cbr_path), "application/vnd.comicbook-rar")
+
+            # 900 MiB guard in validate_archive and upload_file_worker
+            with patch("os.path.getsize", return_value=parser.MAX_ARCHIVE_BYTES + 1):
+                self.assertIn("900 MiB", parser.validate_archive(cb7_path))
+                self.assertIn("900 MiB", cli_mod.validate_archive(cb7_path))
+
+            oversized_gui = uploader.upload_file_tus(
+                session=None,
+                file_info={"filename": "huge.cb7", "filepath": cb7_path, "size": parser.MAX_ARCHIVE_BYTES + 1, "number": 1},
+                manga_id=1, group_ids=[], upload_type="chapter", batch_id="b1",
+                language="en", scanlator_name=None, abort_event=None,
+            )
+            self.assertFalse(oversized_gui["success"])
+            self.assertIn("900 MiB", oversized_gui["error"])
+
+            oversized_cli = cli_mod.upload_file_tus_worker(
+                session=None, renderer=None,
+                file_info={"filename": "huge.cb7", "filepath": cb7_path, "size": cli_mod.MAX_ARCHIVE_BYTES + 1, "number": 1},
+                manga_id=1, group_ids=[], upload_type="chapter", batch_id="b1",
+                language="en", scanlator_name=None, abort_event=None,
+            )
+            self.assertFalse(oversized_cli["success"])
+            self.assertIn("900 MiB", oversized_cli["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
