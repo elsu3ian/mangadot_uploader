@@ -100,21 +100,404 @@ SPACE_XL = 32
 # Glass: translucent layers over the gradient backdrop (widgets.Backdrop paints it).
 # Qt has no real blur-behind, so "glass" here is tint + a hairline border with a
 # brighter top edge, the same trick the uploader's glossy buttons use.
+# Multi-theme palette registry (see THEMES + set_theme + apply_theme)
+DEFAULT_THEME_ID = "abyss"
+
+_DARK_SEMANTICS = {
+    "SUCCESS": "#4ADE80",
+    "SUCCESS_SOFT": "#173626",
+    "WARNING": "#FBBF24",
+    "WARNING_SOFT": "#3a2f12",
+    "DANGER": "#F87171",
+    "DANGER_SOFT": "#3a1c1c",
+    "VIOLET": "#A78BFA",
+    "VIOLET_SOFT": "#2a2145",
+    "VIOLET_SOFT_BORDER": "#4c3d80",
+    "CRIMSON": "#DC143C",
+    "CRIMSON_HOVER": "#E8395A",
+    "CRIMSON_SOFT_BORDER": "#6b2436",
+}
+
+_LIGHT_SEMANTICS = {
+    "SUCCESS": "#16A34A",
+    "SUCCESS_SOFT": "#DCFCE7",
+    "WARNING": "#D97706",
+    "WARNING_SOFT": "#FEF3C7",
+    "DANGER": "#DC2626",
+    "DANGER_SOFT": "#FEE2E2",
+    "VIOLET": "#7C3AED",
+    "VIOLET_SOFT": "#EDE9FE",
+    "VIOLET_SOFT_BORDER": "#C4B5FD",
+    "CRIMSON": "#E11D48",
+    "CRIMSON_HOVER": "#F43F5E",
+    "CRIMSON_SOFT_BORDER": "#FDA4AF",
+}
+
+THEMES = {
+    "abyss": {
+        "label": "Abyssal Horizon",
+        "is_light": False,
+        "colors": {
+            "BG_APP": "#0f1216",
+            "BG_BASE": "#14181e",
+            "BG_SURFACE": "#1a1f27",
+            "BG_RAISED": "#212832",
+            "BG_HOVER": "#262e3a",
+            "BG_PRESSED": "#1a2029",
+            "BG_INPUT": "#171c23",
+            "BORDER": "#2a323e",
+            "BORDER_SOFT": "#232a34",
+            "TEXT_BRIGHT": "#ffffff",
+            "TEXT_PRIMARY": "#e8ecf1",
+            "TEXT_SECONDARY": "#9aa5b3",
+            "TEXT_MUTED": "#6b7686",
+            "TEXT_DISABLED": "#4c5561",
+            "TEXT_ON_ACCENT": "#062328",
+            "TEXT_ON_SUCCESS": "#052e16",
+            "ACCENT": "#5CE1E6",
+            "ACCENT_HOVER": "#7CEAEE",
+            "ACCENT_PRESSED": "#3FC7CC",
+            "ACCENT_SOFT": "#1c3438",
+            "ACCENT_SOFT_BORDER": "#2f545a",
+            "ROW_ALT": "#171c23",
+            "ROW_HOVER": "#1f2731",
+            "ROW_SELECTED": "#233842",
+            "ROW_DUPLICATE": "#3a1f24",
+            "ROW_DUPLICATE_HOVER": "#452530",
+        },
+        "primary_text": "#eafffb",
+        "backdrop_top": "#0d1117",
+        "backdrop_bottom": "#0a0d11",
+        "glow_primary": (92, 225, 230, 46),
+        "glow_secondary": (167, 139, 250, 30),
+        "sidebar_top": "rgba(26, 32, 41, 215)",
+        "sidebar_bottom": "rgba(16, 20, 26, 215)",
+        "glass_panel": "rgba(24, 30, 38, 165)",
+        "table_bg": "rgba(16, 20, 26, 175)",
+        "input_bg": "rgba(8, 11, 15, 150)",
+        "input_bg_focus": "rgba(8, 11, 15, 210)",
+    },
+    "crimson_forge": {
+        "label": "Crimson Forge",
+        "is_light": False,
+        "colors": {
+            "BG_APP": "#111114",
+            "BG_BASE": "#16161b",
+            "BG_SURFACE": "#1c1c23",
+            "BG_RAISED": "#24242d",
+            "BG_HOVER": "#2b2b36",
+            "BG_PRESSED": "#1b1b22",
+            "BG_INPUT": "#18181f",
+            "BORDER": "#2e2e3a",
+            "BORDER_SOFT": "#252530",
+            "TEXT_BRIGHT": "#ffffff",
+            "TEXT_PRIMARY": "#f1f1f4",
+            "TEXT_SECONDARY": "#a6a6b6",
+            "TEXT_MUTED": "#747486",
+            "TEXT_DISABLED": "#525260",
+            "TEXT_ON_ACCENT": "#ffffff",
+            "TEXT_ON_SUCCESS": "#052e16",
+            "ACCENT": "#F43F5E",
+            "ACCENT_HOVER": "#FB7185",
+            "ACCENT_PRESSED": "#E11D48",
+            "ACCENT_SOFT": "#381822",
+            "ACCENT_SOFT_BORDER": "#6d2638",
+            "ROW_ALT": "#18181f",
+            "ROW_HOVER": "#23202a",
+            "ROW_SELECTED": "#3b1d28",
+            "ROW_DUPLICATE": "#3f1a1f",
+            "ROW_DUPLICATE_HOVER": "#4c2026",
+        },
+        "primary_text": "#fff1f2",
+        "backdrop_top": "#141218",
+        "backdrop_bottom": "#0b0b0e",
+        "glow_primary": (244, 63, 94, 46),
+        "glow_secondary": (245, 158, 11, 26),
+        "sidebar_top": "rgba(28, 28, 35, 222)",
+        "sidebar_bottom": "rgba(17, 17, 20, 222)",
+        "glass_panel": "rgba(28, 28, 35, 172)",
+        "table_bg": "rgba(18, 18, 23, 180)",
+        "input_bg": "rgba(10, 10, 14, 155)",
+        "input_bg_focus": "rgba(10, 10, 14, 215)",
+    },
+    "twilight_prism": {
+        "label": "Twilight Prism",
+        "is_light": False,
+        "colors": {
+            "BG_APP": "#0e0f1a",
+            "BG_BASE": "#131524",
+            "BG_SURFACE": "#191c30",
+            "BG_RAISED": "#21253e",
+            "BG_HOVER": "#292e4c",
+            "BG_PRESSED": "#171a2b",
+            "BG_INPUT": "#151829",
+            "BORDER": "#2d3252",
+            "BORDER_SOFT": "#242842",
+            "TEXT_BRIGHT": "#ffffff",
+            "TEXT_PRIMARY": "#eceefe",
+            "TEXT_SECONDARY": "#a2a7cb",
+            "TEXT_MUTED": "#6f759c",
+            "TEXT_DISABLED": "#4d5272",
+            "TEXT_ON_ACCENT": "#0f0b1e",
+            "TEXT_ON_SUCCESS": "#052e16",
+            "ACCENT": "#A78BFA",
+            "ACCENT_HOVER": "#C4B5FD",
+            "ACCENT_PRESSED": "#8B5CF6",
+            "ACCENT_SOFT": "#28214a",
+            "ACCENT_SOFT_BORDER": "#4c3f8a",
+            "ROW_ALT": "#151728",
+            "ROW_HOVER": "#1f2238",
+            "ROW_SELECTED": "#2d2552",
+            "ROW_DUPLICATE": "#3c1f2e",
+            "ROW_DUPLICATE_HOVER": "#492537",
+        },
+        "primary_text": "#f5f3ff",
+        "backdrop_top": "#101222",
+        "backdrop_bottom": "#090a12",
+        "glow_primary": (167, 139, 250, 50),
+        "glow_secondary": (56, 189, 248, 28),
+        "sidebar_top": "rgba(25, 28, 48, 220)",
+        "sidebar_bottom": "rgba(14, 15, 26, 220)",
+        "glass_panel": "rgba(25, 28, 48, 170)",
+        "table_bg": "rgba(16, 18, 33, 178)",
+        "input_bg": "rgba(9, 10, 19, 155)",
+        "input_bg_focus": "rgba(9, 10, 19, 215)",
+    },
+    "verdant_pulse": {
+        "label": "Verdant Pulse",
+        "is_light": False,
+        "colors": {
+            "BG_APP": "#0b1210",
+            "BG_BASE": "#101916",
+            "BG_SURFACE": "#15221e",
+            "BG_RAISED": "#1b2c27",
+            "BG_HOVER": "#223630",
+            "BG_PRESSED": "#14201c",
+            "BG_INPUT": "#121c19",
+            "BORDER": "#263c35",
+            "BORDER_SOFT": "#1e302a",
+            "TEXT_BRIGHT": "#ffffff",
+            "TEXT_PRIMARY": "#e6f4ef",
+            "TEXT_SECONDARY": "#97b6ac",
+            "TEXT_MUTED": "#65857b",
+            "TEXT_DISABLED": "#465f57",
+            "TEXT_ON_ACCENT": "#052e1e",
+            "TEXT_ON_SUCCESS": "#052e16",
+            "ACCENT": "#34D399",
+            "ACCENT_HOVER": "#6EE7B7",
+            "ACCENT_PRESSED": "#10B981",
+            "ACCENT_SOFT": "#15362b",
+            "ACCENT_SOFT_BORDER": "#26634f",
+            "ROW_ALT": "#121c19",
+            "ROW_HOVER": "#1a2823",
+            "ROW_SELECTED": "#1b3d31",
+            "ROW_DUPLICATE": "#3a2024",
+            "ROW_DUPLICATE_HOVER": "#47262b",
+        },
+        "primary_text": "#ecfdf5",
+        "backdrop_top": "#0d1613",
+        "backdrop_bottom": "#080d0b",
+        "glow_primary": (52, 211, 153, 44),
+        "glow_secondary": (45, 212, 191, 26),
+        "sidebar_top": "rgba(21, 34, 30, 220)",
+        "sidebar_bottom": "rgba(11, 18, 16, 220)",
+        "glass_panel": "rgba(21, 34, 30, 170)",
+        "table_bg": "rgba(14, 23, 20, 178)",
+        "input_bg": "rgba(8, 14, 12, 155)",
+        "input_bg_focus": "rgba(8, 14, 12, 215)",
+    },
+    "ivory_daybreak": {
+        "label": "Ivory Daybreak",
+        "is_light": True,
+        "colors": {
+            "BG_APP": "#f4f6f9",
+            "BG_BASE": "#edf1f5",
+            "BG_SURFACE": "#ffffff",
+            "BG_RAISED": "#ffffff",
+            "BG_HOVER": "#e2e8f0",
+            "BG_PRESSED": "#cbd5e1",
+            "BG_INPUT": "#ffffff",
+            "BORDER": "#cbd5e1",
+            "BORDER_SOFT": "#e2e8f0",
+            "TEXT_BRIGHT": "#0f172a",
+            "TEXT_PRIMARY": "#1e293b",
+            "TEXT_SECONDARY": "#475569",
+            "TEXT_MUTED": "#64748b",
+            "TEXT_DISABLED": "#94a3b8",
+            "TEXT_ON_ACCENT": "#ffffff",
+            "TEXT_ON_SUCCESS": "#ffffff",
+            "ACCENT": "#0891B2",
+            "ACCENT_HOVER": "#0E7490",
+            "ACCENT_PRESSED": "#06B6D4",
+            "ACCENT_SOFT": "#cffafe",
+            "ACCENT_SOFT_BORDER": "#67e8f9",
+            "ROW_ALT": "#f8fafc",
+            "ROW_HOVER": "#e0f2fe",
+            "ROW_SELECTED": "#bae6fd",
+            "ROW_DUPLICATE": "#fee2e2",
+            "ROW_DUPLICATE_HOVER": "#fecaca",
+        },
+        "primary_text": "#ffffff",
+        "backdrop_top": "#f8fafc",
+        "backdrop_bottom": "#e9eef5",
+        "glow_primary": (8, 145, 178, 28),
+        "glow_secondary": (124, 58, 237, 18),
+        "sidebar_top": "rgba(255, 255, 255, 232)",
+        "sidebar_bottom": "rgba(241, 245, 249, 232)",
+        "glass_panel": "rgba(255, 255, 255, 215)",
+        "table_bg": "rgba(255, 255, 255, 235)",
+        "input_bg": "rgba(255, 255, 255, 240)",
+        "input_bg_focus": "#ffffff",
+    },
+}
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = str(hex_color or "").lstrip("#")
+    if len(h) != 6:
+        return (92, 225, 230)
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def accent_rgba(alpha: int) -> str:
+    r, g, b = _hex_to_rgb(Color.ACCENT)
+    return f"rgba({r}, {g}, {b}, {int(alpha)})"
+
+
+def accent_qcolor(alpha: int = 255) -> QColor:
+    r, g, b = _hex_to_rgb(Color.ACCENT)
+    return QColor(r, g, b, int(alpha))
+
+
+def available_themes() -> list[tuple[str, str]]:
+    """Returns ordered [(theme_id, display_name)] pairs."""
+    return [(tid, spec["label"]) for tid, spec in THEMES.items()]
+
+
+_ACTIVE_THEME_ID = DEFAULT_THEME_ID
+
 GLASS_BG         = "rgba(255, 255, 255, 10)"
 GLASS_BG_HOVER   = "rgba(255, 255, 255, 20)"
 GLASS_BG_PRESSED = "rgba(255, 255, 255, 6)"
 GLASS_BORDER     = "rgba(255, 255, 255, 20)"
 GLASS_HILITE     = "rgba(255, 255, 255, 38)"
 GLASS_PANEL      = "rgba(24, 30, 38, 165)"
+SIDEBAR_TOP      = "rgba(26, 32, 41, 215)"
+SIDEBAR_BOTTOM   = "rgba(16, 20, 26, 215)"
 TABLE_BG         = "rgba(16, 20, 26, 175)"
 INPUT_BG         = "rgba(8, 11, 15, 150)"
 INPUT_BG_FOCUS   = "rgba(8, 11, 15, 210)"
+PRIMARY_TEXT     = "#eafffb"
+SUBTLE_BG        = "rgba(255, 255, 255, 5)"
+SUBTLE_BORDER    = "rgba(255, 255, 255, 10)"
+SCROLL_HANDLE    = "rgba(255, 255, 255, 30)"
+ROW_ALT_TINT     = "rgba(255, 255, 255, 6)"
 
 # Backdrop gradient + the two soft light spots behind the glass
 BACKDROP_TOP     = "#0d1117"
 BACKDROP_BOTTOM  = "#0a0d11"
-GLOW_CYAN        = (92, 225, 230, 46)
-GLOW_VIOLET      = (167, 139, 250, 30)
+GLOW_PRIMARY     = (92, 225, 230, 46)
+GLOW_SECONDARY   = (167, 139, 250, 30)
+GLOW_CYAN        = GLOW_PRIMARY
+GLOW_VIOLET      = GLOW_SECONDARY
+
+
+def get_theme_id() -> str:
+    return _ACTIVE_THEME_ID
+
+
+def is_light_theme(theme_id: str | None = None) -> bool:
+    tid = theme_id or _ACTIVE_THEME_ID
+    spec = THEMES.get(tid) or THEMES[DEFAULT_THEME_ID]
+    return bool(spec.get("is_light"))
+
+
+def set_theme(theme_id: str | None) -> str:
+    """Switches active palette colors and module-level theme tokens."""
+    global _ACTIVE_THEME_ID
+    global GLASS_BG, GLASS_BG_HOVER, GLASS_BG_PRESSED, GLASS_BORDER, GLASS_HILITE
+    global GLASS_PANEL, SIDEBAR_TOP, SIDEBAR_BOTTOM, TABLE_BG, INPUT_BG, INPUT_BG_FOCUS
+    global PRIMARY_TEXT, SUBTLE_BG, SUBTLE_BORDER, SCROLL_HANDLE, ROW_ALT_TINT
+    global BACKDROP_TOP, BACKDROP_BOTTOM, GLOW_PRIMARY, GLOW_SECONDARY, GLOW_CYAN, GLOW_VIOLET
+
+    tid = str(theme_id or DEFAULT_THEME_ID).strip()
+    if tid not in THEMES:
+        tid = DEFAULT_THEME_ID
+    spec = THEMES[tid]
+    is_light = bool(spec.get("is_light"))
+    sem = _LIGHT_SEMANTICS if is_light else _DARK_SEMANTICS
+
+    merged = dict(sem)
+    merged.update(spec["colors"])
+    merged["BORDER_FOCUS"] = merged["ACCENT"]
+    merged["INFO"] = merged["ACCENT"]
+    for attr, val in merged.items():
+        setattr(Color, attr, val)
+
+    _ACTIVE_THEME_ID = tid
+    PRIMARY_TEXT = spec["primary_text"]
+    BACKDROP_TOP = spec["backdrop_top"]
+    BACKDROP_BOTTOM = spec["backdrop_bottom"]
+    GLOW_PRIMARY = spec["glow_primary"]
+    GLOW_SECONDARY = spec["glow_secondary"]
+    GLOW_CYAN = GLOW_PRIMARY
+    GLOW_VIOLET = GLOW_SECONDARY
+    SIDEBAR_TOP = spec["sidebar_top"]
+    SIDEBAR_BOTTOM = spec["sidebar_bottom"]
+    GLASS_PANEL = spec["glass_panel"]
+    TABLE_BG = spec["table_bg"]
+    INPUT_BG = spec["input_bg"]
+    INPUT_BG_FOCUS = spec["input_bg_focus"]
+
+    if is_light:
+        GLASS_BG         = "rgba(15, 23, 42, 10)"
+        GLASS_BG_HOVER   = "rgba(15, 23, 42, 22)"
+        GLASS_BG_PRESSED = "rgba(15, 23, 42, 34)"
+        GLASS_BORDER     = "rgba(15, 23, 42, 34)"
+        GLASS_HILITE     = "rgba(255, 255, 255, 210)"
+        SUBTLE_BG        = "rgba(15, 23, 42, 8)"
+        SUBTLE_BORDER    = "rgba(15, 23, 42, 20)"
+        SCROLL_HANDLE    = "rgba(15, 23, 42, 55)"
+        ROW_ALT_TINT     = "rgba(15, 23, 42, 8)"
+    else:
+        GLASS_BG         = "rgba(255, 255, 255, 10)"
+        GLASS_BG_HOVER   = "rgba(255, 255, 255, 20)"
+        GLASS_BG_PRESSED = "rgba(255, 255, 255, 6)"
+        GLASS_BORDER     = "rgba(255, 255, 255, 20)"
+        GLASS_HILITE     = "rgba(255, 255, 255, 38)"
+        SUBTLE_BG        = "rgba(255, 255, 255, 5)"
+        SUBTLE_BORDER    = "rgba(255, 255, 255, 10)"
+        SCROLL_HANDLE    = "rgba(255, 255, 255, 30)"
+        ROW_ALT_TINT     = "rgba(255, 255, 255, 6)"
+
+    return tid
+
+
+def apply_theme(app=None, theme_id: str | None = None, *, persist: bool = False) -> str:
+    """Applies `theme_id` to `QApplication` (palette + QSS) and refreshes open widgets."""
+    from PySide6.QtWidgets import QApplication
+    from .. import config as config_mod
+
+    if theme_id is None:
+        theme_id = config_mod.get_theme()
+    resolved = set_theme(theme_id)
+    if persist:
+        config_mod.set_theme(resolved)
+
+    qapp = app or QApplication.instance()
+    if qapp is not None:
+        qapp.setPalette(dark_palette())
+        qapp.setStyleSheet(stylesheet())
+        for w in list(qapp.allWidgets()):
+            refresh_fn = getattr(w, "apply_theme_colors", None)
+            if callable(refresh_fn):
+                try:
+                    refresh_fn()
+                except Exception:
+                    pass
+            elif w.metaObject().className() == "Backdrop":
+                w.update()
+    return resolved
 
 
 def dark_input_style() -> str:
@@ -272,13 +655,47 @@ def dark_palette() -> QPalette:
 
 
 def stylesheet() -> str:
-    """The app-wide QSS: dark glass panels over the gradient backdrop (see widgets.Backdrop).
+    """The app-wide QSS: glass panels over the gradient backdrop (see widgets.Backdrop).
 
     Nothing paints an opaque background by default: pages, stacks and scroll areas are
     transparent so the backdrop shows through, and every surface that must be solid
     (dialogs, menus, popups, tooltips) gets its own background below."""
     C = Color
     A = ASSETS.as_posix()
+    light = is_light_theme()
+    ar, ag, ab = _hex_to_rgb(C.ACCENT)
+    hr, hg, hb = _hex_to_rgb(C.ACCENT_HOVER)
+    dr, dg, db = _hex_to_rgb(C.DANGER)
+
+    p_top = f"rgba({ar}, {ag}, {ab}, {230 if light else 70})"
+    p_bot = f"rgba({ar}, {ag}, {ab}, {195 if light else 30})"
+    p_bdr = f"rgba({ar}, {ag}, {ab}, {245 if light else 120})"
+    p_top_hi = f"rgba({min(255, hr + 40)}, {min(255, hg + 40)}, {min(255, hb + 40)}, {200 if light else 160})"
+    p_hov_top = f"rgba({hr}, {hg}, {hb}, {245 if light else 95})"
+    p_hov_bot = f"rgba({hr}, {hg}, {hb}, {215 if light else 50})"
+    p_hov_bdr = f"rgba({hr}, {hg}, {hb}, {255 if light else 180})"
+    p_hov_hi = f"rgba({min(255, hr + 55)}, {min(255, hg + 55)}, {min(255, hb + 55)}, {230 if light else 200})"
+    p_press = f"rgba({ar}, {ag}, {ab}, {210 if light else 85})"
+    p_dis_fg = "rgba(255, 255, 255, 175)" if light else f"rgba(234, 255, 251, 80)"
+    p_dis_bg = f"rgba({ar}, {ag}, {ab}, {70 if light else 12})"
+    p_dis_bdr = f"rgba({ar}, {ag}, {ab}, {90 if light else 36})"
+
+    d_fg = "#991b1b" if light else "#ffd6d6"
+    d_bg = f"rgba({dr}, {dg}, {db}, {26 if light else 22})"
+    d_bdr = f"rgba({dr}, {dg}, {db}, {130 if light else 90})"
+    d_top_hi = f"rgba(255, 210, 210, {180 if light else 110})"
+    d_hov_bg = f"rgba({dr}, {dg}, {db}, {46 if light else 45})"
+    d_hov_bdr = f"rgba({dr}, {dg}, {db}, {200 if light else 160})"
+    d_dis_fg = "rgba(153, 27, 27, 110)" if light else "rgba(255, 214, 214, 70)"
+    d_dis_bg = f"rgba({dr}, {dg}, {db}, 8)"
+    d_dis_bdr = f"rgba({dr}, {dg}, {db}, 35)"
+
+    tab_sel_bg = f"rgba({ar}, {ag}, {ab}, {215 if light else 40})"
+    tab_sel_fg = PRIMARY_TEXT
+    tab_sel_bdr = f"rgba({ar}, {ag}, {ab}, {245 if light else 120})"
+    sel_bg = f"rgba({ar}, {ag}, {ab}, {42 if light else 34})"
+    sel_bdr = f"rgba({ar}, {ag}, {ab}, {150 if light else 110})"
+
     return f"""
 /* ============================== Base ============================== */
 QWidget {{
@@ -290,7 +707,7 @@ QMainWindow {{
     background-color: {C.BG_APP};
 }}
 QDialog, QMessageBox {{
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #151b23, stop:1 {C.BG_APP});
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {C.BG_SURFACE}, stop:1 {C.BG_APP});
 }}
 QStackedWidget, QScrollArea, QTabWidget > QStackedWidget {{
     background: transparent;
@@ -371,49 +788,49 @@ QPushButton:pressed {{
 }}
 QPushButton:disabled {{
     color: {C.TEXT_DISABLED};
-    background-color: rgba(255, 255, 255, 5);
-    border-color: rgba(255, 255, 255, 10);
+    background-color: {SUBTLE_BG};
+    border-color: {SUBTLE_BORDER};
 }}
 QPushButton:focus {{
     border: 1px solid {C.ACCENT_SOFT_BORDER};
 }}
 
 QPushButton[variant="primary"] {{
-    color: #eafffb;
+    color: {PRIMARY_TEXT};
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(103, 232, 249, 70), stop:1 rgba(103, 232, 249, 30));
-    border: 1px solid rgba(103, 232, 249, 120);
-    border-top: 1px solid rgba(190, 248, 255, 160);
+        stop:0 {p_top}, stop:1 {p_bot});
+    border: 1px solid {p_bdr};
+    border-top: 1px solid {p_top_hi};
 }}
 QPushButton[variant="primary"]:hover {{
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(103, 232, 249, 95), stop:1 rgba(103, 232, 249, 50));
-    border: 1px solid rgba(103, 232, 249, 180);
-    border-top: 1px solid rgba(210, 252, 255, 200);
+        stop:0 {p_hov_top}, stop:1 {p_hov_bot});
+    border: 1px solid {p_hov_bdr};
+    border-top: 1px solid {p_hov_hi};
 }}
 QPushButton[variant="primary"]:pressed {{
-    background-color: rgba(103, 232, 249, 85);
+    background-color: {p_press};
 }}
 QPushButton[variant="primary"]:disabled {{
-    color: rgba(234, 255, 251, 80);
-    background-color: rgba(103, 232, 249, 12);
-    border: 1px solid rgba(103, 232, 249, 36);
+    color: {p_dis_fg};
+    background-color: {p_dis_bg};
+    border: 1px solid {p_dis_bdr};
 }}
 
 QPushButton[variant="danger"] {{
-    color: #ffd6d6;
-    background-color: rgba(248, 113, 113, 22);
-    border: 1px solid rgba(248, 113, 113, 90);
-    border-top: 1px solid rgba(255, 190, 190, 110);
+    color: {d_fg};
+    background-color: {d_bg};
+    border: 1px solid {d_bdr};
+    border-top: 1px solid {d_top_hi};
 }}
 QPushButton[variant="danger"]:hover {{
-    background-color: rgba(248, 113, 113, 45);
-    border-color: rgba(248, 113, 113, 160);
+    background-color: {d_hov_bg};
+    border-color: {d_hov_bdr};
 }}
 QPushButton[variant="danger"]:disabled {{
-    color: rgba(255, 214, 214, 70);
-    background-color: rgba(248, 113, 113, 8);
-    border: 1px solid rgba(248, 113, 113, 30);
+    color: {d_dis_fg};
+    background-color: {d_dis_bg};
+    border: 1px solid {d_dis_bdr};
 }}
 
 QPushButton[variant="flat"] {{
@@ -450,7 +867,7 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
 }}
 QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{
     color: {C.TEXT_DISABLED};
-    background-color: rgba(255, 255, 255, 4);
+    background-color: {SUBTLE_BG};
 }}
 QLineEdit[echoMode="2"] {{
     lineedit-password-character: 9679;
@@ -502,7 +919,7 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
     height: 6px;
 }}
 QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
-    background-color: rgba(255, 255, 255, 14);
+    background-color: {GLASS_BG_HOVER};
     border-radius: 4px;
 }}
 
@@ -518,11 +935,11 @@ QRadioButton[tile="true"] {{
 }}
 QRadioButton[tile="true"]:hover {{
     background-color: {GLASS_BG_HOVER};
-    border-color: rgba(92, 225, 230, 90);
+    border-color: rgba({ar}, {ag}, {ab}, 100);
 }}
 QRadioButton[tile="true"]:checked {{
-    background-color: rgba(92, 225, 230, 26);
-    border: 1px solid rgba(92, 225, 230, 150);
+    background-color: rgba({ar}, {ag}, {ab}, 28);
+    border: 1px solid rgba({ar}, {ag}, {ab}, 160);
     color: {C.TEXT_BRIGHT};
 }}
 QCheckBox, QRadioButton {{
@@ -580,8 +997,8 @@ QFrame[card="true"], QFrame[glass="true"] {{
 }}
 QFrame[glass="info"] {{
     background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba(92, 225, 230, 38), stop:1 rgba(92, 225, 230, 10));
-    border: 1px solid rgba(92, 225, 230, 70);
+        stop:0 rgba({ar}, {ag}, {ab}, 38), stop:1 rgba({ar}, {ag}, {ab}, 10));
+    border: 1px solid rgba({ar}, {ag}, {ab}, 85);
     border-radius: {RADIUS_MD}px;
 }}
 QGroupBox {{
@@ -614,7 +1031,7 @@ QGroupBox QLabel[role="hint"] {{
 /* =============================== Sidebar =============================== */
 QFrame#sidebar {{
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(26, 32, 41, 215), stop:1 rgba(16, 20, 26, 215));
+        stop:0 {SIDEBAR_TOP}, stop:1 {SIDEBAR_BOTTOM});
     border: none;
     border-right: 1px solid {GLASS_BORDER};
 }}
@@ -651,15 +1068,15 @@ QTabBar::tab:hover {{
     border-color: {C.ACCENT_SOFT_BORDER};
 }}
 QTabBar::tab:selected {{
-    color: #eafffb;
-    background-color: rgba(103, 232, 249, 40);
-    border: 1px solid rgba(103, 232, 249, 120);
+    color: {tab_sel_fg};
+    background-color: {tab_sel_bg};
+    border: 1px solid {tab_sel_bdr};
 }}
 
 /* =============================== Tables =============================== */
 QTableWidget, QTableView {{
     background-color: {TABLE_BG};
-    alternate-background-color: rgba(255, 255, 255, 6);
+    alternate-background-color: {ROW_ALT_TINT};
     border: 1px solid {GLASS_BORDER};
     border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_LG}px;
@@ -675,7 +1092,7 @@ QTableWidget::item, QTableView::item {{
     border: none;
 }}
 QTableWidget::item:selected, QTableView::item:selected {{
-    background-color: rgba(92, 225, 230, 34);
+    background-color: {sel_bg};
     color: {C.TEXT_BRIGHT};
 }}
 QTableWidget::item:hover {{
@@ -717,12 +1134,12 @@ QListWidget::item, QListView::item {{
     margin: 2px;
 }}
 QListWidget::item:hover, QListView::item:hover {{
-    background-color: rgba(255, 255, 255, 12);
+    background-color: {GLASS_BG};
 }}
 QListWidget::item:selected, QListView::item:selected {{
-    background-color: rgba(92, 225, 230, 34);
+    background-color: {sel_bg};
     color: {C.TEXT_BRIGHT};
-    border: 1px solid rgba(92, 225, 230, 110);
+    border: 1px solid {sel_bdr};
 }}
 QListWidget#coverGrid::item {{
     padding: 8px 6px 6px 6px;
@@ -758,7 +1175,7 @@ QScrollBar:vertical {{
     margin: 4px 2px 4px 0px;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(255, 255, 255, 30);
+    background: {SCROLL_HANDLE};
     min-height: 28px;
     border-radius: 4px;
 }}
@@ -780,7 +1197,7 @@ QScrollBar:horizontal {{
     margin: 0px 4px 2px 4px;
 }}
 QScrollBar::handle:horizontal {{
-    background: rgba(255, 255, 255, 30);
+    background: {SCROLL_HANDLE};
     min-width: 28px;
     border-radius: 4px;
 }}
@@ -799,7 +1216,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
 
 /* =============================== Progress bars =============================== */
 QProgressBar {{
-    background-color: rgba(255, 255, 255, 10);
+    background-color: {SUBTLE_BORDER};
     border: none;
     border-radius: 4px;
     text-align: center;

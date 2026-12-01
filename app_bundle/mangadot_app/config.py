@@ -132,6 +132,22 @@ def set_skip_profile_screen(enabled: bool):
         save_config(cfg)
 
 
+def get_theme() -> str:
+    """Returns persisted UI theme id (defaults to 'abyss')."""
+    val = str(load_config().get("theme") or "abyss").strip()
+    return val or "abyss"
+
+
+def set_theme(theme_id: str) -> str:
+    """Persists UI theme id atomically and returns the normalized id."""
+    clean = str(theme_id or "abyss").strip() or "abyss"
+    with _config_lock:
+        cfg = load_config()
+        cfg["theme"] = clean
+        save_config(cfg)
+    return clean
+
+
 def get_window_geometry():
     """Returns persisted MainWindow size/maximized state dict or None."""
     cfg = load_config()

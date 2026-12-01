@@ -414,6 +414,15 @@ class UploadHistoryPanel(QWidget):
         self.status_label.setText(text)
         self.status_changed.emit(text)
 
+    def apply_theme_colors(self):
+        self._dark_input_style = theme.dark_input_style()
+        self.search_input.setStyleSheet(self._dark_input_style)
+        if hasattr(self, "synced_at_lbl"):
+            self.synced_at_lbl.setStyleSheet(
+                f"color: {Color.TEXT_MUTED}; font-size: 11px; padding-left: 4px;"
+            )
+        self._populate_table()
+
     def _load_data(self):
         """Loads all tracked series + site-wide totals from storage and populates the table."""
         self._all_series = config_mod.get_all_tracked_series()

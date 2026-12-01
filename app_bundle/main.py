@@ -1388,9 +1388,8 @@ def main():
         app.setWindowIcon(QIcon(str(icon_path)))
 
     app.setStyle("Fusion")
-    app.setPalette(theme.dark_palette())
     app.setFont(theme.base_font())
-    app.setStyleSheet(theme.stylesheet())
+    theme.apply_theme(app)
 
     # Upload reminders: checked every minute while the app is open, on every
     # screen. Clicking a notification opens My uploads in the newest window.

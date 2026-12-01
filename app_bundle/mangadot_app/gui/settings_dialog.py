@@ -2,10 +2,10 @@
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QCheckBox, QMessageBox, QGroupBox, QRadioButton, QSpinBox,
     QButtonGroup, QFrame, QGridLayout, QTabWidget, QWidget,
-    QListWidget, QListWidgetItem, QInputDialog
+    QListWidget, QListWidgetItem, QInputDialog, QComboBox
 )
 
 from .. import config as config_mod
@@ -32,6 +32,7 @@ _TOKEN_STATUS_KIND = {
 class StartupSettingsDialog(QDialog):
     settings_confirmed = Signal()
     window_size_reset_requested = Signal()
+    theme_changed = Signal(str)
 
     def __init__(self, parent=None, stay_open_on_accept=False, session=None, username=None):
         super().__init__(parent)
@@ -45,6 +46,10 @@ class StartupSettingsDialog(QDialog):
         self.proxy_no_verify = False
         self.debug_enabled = False
         self.skip_profile_screen = config_mod.get_skip_profile_screen()
+        saved_theme = config_mod.get_theme()
+        self.theme_id = saved_theme if saved_theme in theme.THEMES else theme.get_theme_id()
+        if self.theme_id != theme.get_theme_id():
+            theme.apply_theme(QApplication.instance(), self.theme_id)
 
         self.opt_mode = "disabled"
         self.opt_pingo = False
@@ -264,6 +269,23 @@ class StartupSettingsDialog(QDialog):
         self.skip_profile_checkbox.setChecked(self.skip_profile_screen)
         self.skip_profile_checkbox.setStyleSheet(self._dark_input_style)
         app_layout.addWidget(self.skip_profile_checkbox)
+
+        theme_row = QHBoxLayout()
+        theme_row.setSpacing(10)
+        theme_lbl = QLabel("Color theme:")
+        theme_lbl.setProperty("role", "muted")
+        self.theme_combo = QComboBox()
+        self.theme_combo.setMinimumHeight(34)
+        self.theme_combo.setStyleSheet(self._dark_input_style)
+        for tid, label in theme.available_themes():
+            self.theme_combo.addItem(label, tid)
+        cur_idx = self.theme_combo.findData(self.theme_id)
+        if cur_idx >= 0:
+            self.theme_combo.setCurrentIndex(cur_idx)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        theme_row.addWidget(theme_lbl)
+        theme_row.addWidget(self.theme_combo, 1)
+        app_layout.addLayout(theme_row)
 
         win_row = QHBoxLayout()
         win_row.setSpacing(10)
@@ -583,6 +605,35 @@ class StartupSettingsDialog(QDialog):
             self.test_result_label.setText(f"\u274c {err}")
             self.test_result_label.setStyleSheet(f"color: {Color.DANGER};")
 
+    def _on_theme_combo_changed(self, _index=None):
+        tid = self.theme_combo.currentData()
+        if not tid:
+            return
+        self.theme_id = theme.apply_theme(QApplication.instance(), tid, persist=True)
+        self.theme_changed.emit(self.theme_id)
+
+    def apply_theme_colors(self):
+        self._dark_input_style = theme.dark_input_style()
+        for w in (
+            self.token_name_input, self.token_secret_input,
+            self.proxy_input, self.no_verify_checkbox, self.debug_checkbox,
+            self.skip_profile_checkbox, self.theme_combo,
+            self.radio_disabled, self.radio_chained, self.radio_standalone,
+            self.pingo_cb, self.replace_cb, self.lossy_cb,
+            self.jpeg_spin, self.webp_spin, self.threads_spin,
+        ):
+            if w is not None:
+                w.setStyleSheet(self._dark_input_style)
+        if hasattr(self, "options_container"):
+            self.options_container.setStyleSheet(f"""
+                QFrame#optionsCard {{
+                    background-color: {theme.INPUT_BG};
+                    border: 1px solid {theme.GLASS_BORDER};
+                    border-radius: {theme.RADIUS_MD}px;
+                }}
+            """)
+        self._reload_tokens_ui()
+
     def _collect_optimizer_settings(self):
         self.opt_pingo = self.pingo_cb.isChecked()
         self.opt_replace = self.replace_cb.isChecked()
@@ -601,6 +652,9 @@ class StartupSettingsDialog(QDialog):
         self.opt_mode = "disabled"
         self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
         config_mod.set_skip_profile_screen(self.skip_profile_screen)
+        if hasattr(self, "theme_combo") and self.theme_combo.currentData():
+            self.theme_id = str(self.theme_combo.currentData())
+            config_mod.set_theme(self.theme_id)
         if self.stay_open_on_accept:
             self.settings_confirmed.emit()
         else:
@@ -642,6 +696,9 @@ class StartupSettingsDialog(QDialog):
         self.debug_enabled = self.debug_checkbox.isChecked()
         self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
         config_mod.set_skip_profile_screen(self.skip_profile_screen)
+        if hasattr(self, "theme_combo") and self.theme_combo.currentData():
+            self.theme_id = str(self.theme_combo.currentData())
+            config_mod.set_theme(self.theme_id)
         self.launch_mode = "normal"
 
         if self.radio_chained.isChecked():

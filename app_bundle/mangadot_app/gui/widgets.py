@@ -84,15 +84,45 @@ class DialogSafeLineEdit(QLineEdit):
 
 
 def apply_glass_cyan_button(button):
-    button.setStyleSheet(_GLOSSY_CYAN_BUTTON_STYLE)
+    r, g, b = theme._hex_to_rgb(Color.ACCENT)
+    hr, hg, hb = theme._hex_to_rgb(Color.ACCENT_HOVER)
+    light = theme.is_light_theme()
+    button.setStyleSheet(f"""
+QPushButton {{
+    color: {theme.PRIMARY_TEXT};
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba({r}, {g}, {b}, {225 if light else 70}), stop:1 rgba({r}, {g}, {b}, {195 if light else 30}));
+    border: 1px solid rgba({r}, {g}, {b}, {245 if light else 120});
+    border-top: 1px solid rgba({min(255, hr + 40)}, {min(255, hg + 40)}, {min(255, hb + 40)}, {200 if light else 160});
+    border-radius: 10px;
+    font-weight: 600;
+    font-size: 13px;
+    padding: 6px 18px;
+}}
+QPushButton:hover {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba({hr}, {hg}, {hb}, {245 if light else 95}), stop:1 rgba({hr}, {hg}, {hb}, {215 if light else 50}));
+    border: 1px solid rgba({hr}, {hg}, {hb}, {255 if light else 180});
+    border-top: 1px solid rgba({min(255, hr + 55)}, {min(255, hg + 55)}, {min(255, hb + 55)}, {230 if light else 200});
+}}
+QPushButton:pressed {{
+    background-color: rgba({r}, {g}, {b}, {210 if light else 85});
+    border: 1px solid rgba({r}, {g}, {b}, {255 if light else 190});
+}}
+QPushButton:disabled {{
+    color: {"rgba(255, 255, 255, 175)" if light else "rgba(234, 255, 251, 90)"};
+    background-color: rgba({r}, {g}, {b}, {70 if light else 14});
+    border: 1px solid rgba({r}, {g}, {b}, {90 if light else 40});
+}}
+""")
     glow = QGraphicsDropShadowEffect(button)
     glow.setBlurRadius(24)
     glow.setOffset(0, 0)
-    glow.setColor(QColor(103, 232, 249, 130))
+    glow.setColor(theme.accent_qcolor(130))
     button.setGraphicsEffect(glow)
 
     def _sync_glow(enabled, _glow=glow):
-        _glow.setColor(QColor(103, 232, 249, 130 if enabled else 25))
+        _glow.setColor(theme.accent_qcolor(130 if enabled else 25))
 
     original_set_enabled = button.setEnabled
 
@@ -179,19 +209,20 @@ def glyph_label(name, color=Color.TEXT_SECONDARY, pixel_size=18):
     return lb
 
 
-def glyph_tile(name, color=Color.ACCENT, pixel_size=20, size=40, round_=False):
+def glyph_tile(name, color=None, pixel_size=20, size=40, round_=False):
     """An icon in a small tinted glass tile (a circle when round_)."""
-    lb = glyph_label(name, color, pixel_size)
+    fg = color or Color.ACCENT
+    lb = glyph_label(name, fg, pixel_size)
     lb.setFixedSize(size, size)
     radius = size // 2 if round_ else max(8, size // 4)
-    lb.setStyleSheet(_glyph_css(color, pixel_size) +
-                     f" border-radius: {radius}px; border: 1px solid rgba(92, 225, 230, 70);"
-                     " background-color: rgba(92, 225, 230, 22);")
+    lb.setStyleSheet(_glyph_css(fg, pixel_size) +
+                     f" border-radius: {radius}px; border: 1px solid {theme.accent_rgba(75)};"
+                     f" background-color: {theme.accent_rgba(22)};")
     return lb
 
 
 class GlowButton(QPushButton):
-    """Glossy cyan primary button with a soft glow that dims while disabled
+    """Glossy primary button with a soft theme-tinted glow that dims while disabled
     (follows the enabled state through changeEvent, no setEnabled patching)."""
 
     def __init__(self, text="", parent=None):
@@ -203,7 +234,11 @@ class GlowButton(QPushButton):
         self._sync_glow()
 
     def _sync_glow(self):
-        self._glow.setColor(QColor(103, 232, 249, 120 if self.isEnabled() else 0))
+        alpha = (150 if theme.is_light_theme() else 120) if self.isEnabled() else 0
+        self._glow.setColor(theme.accent_qcolor(alpha))
+
+    def apply_theme_colors(self):
+        self._sync_glow()
 
     def changeEvent(self, event):
         if event.type() == QEvent.EnabledChange:
@@ -211,17 +246,24 @@ class GlowButton(QPushButton):
         super().changeEvent(event)
 
 
-_BUTTON_ICON_COLOR = {"primary": "#eafffb", "danger": "#ffd6d6", "flat": Color.TEXT_SECONDARY}
+def _button_icon_color(variant):
+    if variant == "primary":
+        return theme.PRIMARY_TEXT
+    if variant == "danger":
+        return "#991b1b" if theme.is_light_theme() else "#ffd6d6"
+    if variant == "flat":
+        return Color.TEXT_SECONDARY
+    return Color.TEXT_PRIMARY
 
 
 def action_button(text, variant="secondary", glyph=None, tooltip=""):
-    """The one button system: variant 'primary' (glowing cyan), 'secondary'
+    """The one button system: variant 'primary' (glowing accent), 'secondary'
     (glass), 'danger' (red glass) or 'flat' (text only); optional icon glyph."""
     b = GlowButton(text) if variant == "primary" else QPushButton(text)
     if variant != "secondary":
         b.setProperty("variant", variant)
     if glyph:
-        ic = glyph_icon(glyph, _BUTTON_ICON_COLOR.get(variant, Color.TEXT_PRIMARY), 16)
+        ic = glyph_icon(glyph, _button_icon_color(variant), 16)
         if not ic.isNull():
             b.setIcon(ic)
             b.setIconSize(QSize(16, 16))
@@ -289,13 +331,16 @@ def heading(text, subtitle=None, parent=None, glyph=None):
     if icon_family():
         tile = QFrame()
         tile.setFixedSize(44, 44)
+        sr, sg, sb, _sa = theme.GLOW_SECONDARY
+        light = theme.is_light_theme()
         tile.setStyleSheet(
-            "QFrame { border-radius: 12px; border: 1px solid rgba(92, 225, 230, 90);"
+            f"QFrame {{ border-radius: 12px; border: 1px solid {theme.accent_rgba(180 if light else 90)};"
             " background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
-            " stop:0 rgba(92, 225, 230, 60), stop:1 rgba(167, 139, 250, 34)); }")
+            f" stop:0 {theme.accent_rgba(220 if light else 60)}, stop:1 rgba({sr}, {sg}, {sb}, {130 if light else 34})); }}"
+        )
         tl = QVBoxLayout(tile)
         tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(glyph_label(glyph, "#eafffb", 20))
+        tl.addWidget(glyph_label(glyph, theme.PRIMARY_TEXT, 20))
         layout.addWidget(tile, 0, Qt.AlignTop)
 
     col = QVBoxLayout()
@@ -392,15 +437,24 @@ class VDivider(QFrame):
 
 
 class StatusPill(QLabel):
-    _STYLES = {
-        "neutral": (Color.BG_HOVER, Color.TEXT_SECONDARY, Color.BORDER),
-        "info":    (Color.ACCENT_SOFT, Color.ACCENT, Color.ACCENT_SOFT_BORDER),
-        "success": (Color.SUCCESS_SOFT, Color.SUCCESS, "#215c3c"),
-        "warning": (Color.WARNING_SOFT, Color.WARNING, "#5c4a1a"),
-        "danger":  (Color.DANGER_SOFT, Color.DANGER, "#5c2c2c"),
-        "violet":  (Color.VIOLET_SOFT, Color.VIOLET, Color.VIOLET_SOFT_BORDER),
-    }
     _MAX_CHARS = 28
+
+    @classmethod
+    def _style_for(cls, kind):
+        light = theme.is_light_theme()
+        styles = {
+            "neutral": (Color.BG_HOVER, Color.TEXT_SECONDARY, Color.BORDER),
+            "info":    (Color.ACCENT_SOFT, Color.ACCENT, Color.ACCENT_SOFT_BORDER),
+            "success": (Color.SUCCESS_SOFT, Color.SUCCESS, "#86efac" if light else "#215c3c"),
+            "warning": (Color.WARNING_SOFT, Color.WARNING, "#fcd34d" if light else "#5c4a1a"),
+            "danger":  (Color.DANGER_SOFT, Color.DANGER, "#fca5a5" if light else "#5c2c2c"),
+            "violet":  (Color.VIOLET_SOFT, Color.VIOLET, Color.VIOLET_SOFT_BORDER),
+        }
+        return styles.get(kind, styles["neutral"])
+
+    def apply_theme_colors(self):
+        self._apply(self._kind)
+        self._render()
 
     def __init__(self, text="", kind="neutral", parent=None):
         super().__init__(parent)
@@ -465,7 +519,7 @@ class StatusPill(QLabel):
         return self._detail
 
     def _apply(self, kind):
-        bg, fg, border = self._STYLES.get(kind, self._STYLES["neutral"])
+        bg, fg, border = self._style_for(kind)
         self.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
             f"border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
@@ -508,26 +562,35 @@ class StepBadge(QLabel):
         self.setText(f"{number}")
         self._text = text
         self.number = number
+        self._state = "upcoming"
         self.setAlignment(Qt.AlignCenter)
         self.setFixedSize(24, 24)
         self.set_state("upcoming")
 
+    def apply_theme_colors(self):
+        self.set_state(self._state)
+
     def set_state(self, state):
         # state: 'upcoming' | 'current' | 'done'
+        self._state = state
+        light = theme.is_light_theme()
         if state == "done":
-            # Finished steps read as unambiguously "done" (green), distinct
-            # from "current" (glowing cyan).
+            done_bg = "rgba(22, 163, 74, 34)" if light else "rgba(74, 222, 128, 40)"
+            done_fg = "#166534" if light else "#c9f7da"
+            done_bdr = "rgba(22, 163, 74, 150)" if light else "rgba(74, 222, 128, 150)"
             self.setStyleSheet(
-                "background-color: rgba(74, 222, 128, 40); color: #c9f7da; "
-                "border: 1px solid rgba(74, 222, 128, 150); border-radius: 12px; "
+                f"background-color: {done_bg}; color: {done_fg}; "
+                f"border: 1px solid {done_bdr}; border-radius: 12px; "
                 "font-weight: 700; font-size: 11px;"
             )
             self.setText("\u2713")
         elif state == "current":
+            r, g, b = theme._hex_to_rgb(Color.ACCENT)
+            hr, hg, hb = theme._hex_to_rgb(Color.ACCENT_HOVER)
             self.setStyleSheet(
                 "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
-                "stop:0 rgba(103, 232, 249, 120), stop:1 rgba(103, 232, 249, 55)); "
-                "color: #eafffb; border: 1px solid rgba(190, 248, 255, 200); border-radius: 12px; "
+                f"stop:0 rgba({r}, {g}, {b}, {235 if light else 120}), stop:1 rgba({r}, {g}, {b}, {195 if light else 55})); "
+                f"color: {theme.PRIMARY_TEXT}; border: 1px solid rgba({min(255, hr + 40)}, {min(255, hg + 40)}, {min(255, hb + 40)}, 200); border-radius: 12px; "
                 "font-weight: 700; font-size: 11px;"
             )
             self.setText(str(self.number))
@@ -545,7 +608,7 @@ class StepBadge(QLabel):
                 glow.setBlurRadius(18)
                 glow.setOffset(0, 0)
                 self.setGraphicsEffect(glow)
-            glow.setColor(QColor(103, 232, 249, 150))
+            glow.setColor(theme.accent_qcolor(150))
         elif glow is not None:
             glow.setColor(QColor(0, 0, 0, 0))
 
@@ -659,8 +722,18 @@ class StepStrip(QFrame):
         outer.addWidget(self.account)
         self.set_current(0)
 
+    def apply_theme_colors(self):
+        self.set_current(getattr(self, "_current_index", 0))
+        if hasattr(self, "account"):
+            color = Color.WARNING if getattr(self, "_account_warn", False) else Color.TEXT_SECONDARY
+            self.account.setStyleSheet(
+                f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px;"
+                f" padding: 8px 10px; color: {color}; font-size: 12px;"
+            )
+
     def set_account(self, text, warn=False):
         """Who is signed in (or 'Dry run - nothing is uploaded'), under the steps."""
+        self._account_warn = bool(warn)
         self.account.setText(text)
         color = Color.WARNING if warn else Color.TEXT_SECONDARY
         self.account.setStyleSheet(
@@ -698,6 +771,8 @@ class StepStrip(QFrame):
         self.account.setVisible(bool(self.account.text()) and not compact)
 
     def set_current(self, index):
+        self._current_index = index
+        light = theme.is_light_theme()
         for i, (badge, label) in enumerate(self._badges):
             row = self._rows[i][0]
             if i < index:
@@ -710,16 +785,18 @@ class StepStrip(QFrame):
                 label.setStyleSheet(f"color: {Color.TEXT_BRIGHT}; font-size: 13px; font-weight: 700;"
                                     " background: transparent;")
                 row.setStyleSheet(
-                    "QFrame#stepRow { border-radius: 12px; border: 1px solid rgba(92, 225, 230, 90);"
+                    f"QFrame#stepRow {{ border-radius: 12px; border: 1px solid {theme.accent_rgba(120 if light else 90)};"
                     " background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
-                    " stop:0 rgba(92, 225, 230, 55), stop:1 rgba(92, 225, 230, 10)); }")
+                    f" stop:0 {theme.accent_rgba(45 if light else 55)}, stop:1 {theme.accent_rgba(10)}); }}"
+                )
             else:
                 badge.set_state("upcoming")
                 label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 13px; font-weight: 600;"
                                     " background: transparent;")
                 row.setStyleSheet("QFrame#stepRow { background: transparent; border: none; }")
         for i, conn in enumerate(self._connectors):
-            color = "rgba(74, 222, 128, 150)" if i < index else theme.GLASS_BORDER
+            done_conn = "rgba(22, 163, 74, 150)" if light else "rgba(74, 222, 128, 150)"
+            color = done_conn if i < index else theme.GLASS_BORDER
             conn.setStyleSheet(f"background-color: {color}; border-radius: 1px;")
 
 
@@ -1002,10 +1079,26 @@ class StatCard(QFrame):
         )
         layout.addWidget(self.caption_label)
 
+    def _kind_color(self):
+        return {
+            "success": Color.SUCCESS,
+            "danger": Color.DANGER,
+            "warning": Color.WARNING,
+            "accent": Color.ACCENT,
+        }.get(self._kind, Color.TEXT_PRIMARY)
+
+    def apply_theme_colors(self):
+        color = self._kind_color()
+        self.value_label.setStyleSheet(f"color: {color}; font-size: 22px; font-weight: 700;")
+        self.caption_label.setStyleSheet(
+            f"color: {Color.TEXT_MUTED}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px;"
+        )
+        self._apply_frame_style()
+
     def _apply_frame_style(self):
         if self._active:
             self.setStyleSheet(
-                "QFrame#statCard { background-color: rgba(92, 225, 230, 30); "
+                f"QFrame#statCard {{ background-color: {theme.accent_rgba(32)}; "
                 f"border: 1px solid {Color.ACCENT}; border-radius: 14px; }}"
             )
         else:
@@ -1052,10 +1145,7 @@ class ProfileCardWidget(QFrame):
         self.session = session 
         self.setProperty("card", "true")
         self.setObjectName("profileCard")
-        self.setStyleSheet(
-            f"QFrame#profileCard {{ background-color: rgba(92, 225, 230, 18); "
-            f"border: 2px solid {Color.ACCENT_SOFT_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
-        )
+        self.apply_theme_colors()
         self.setMaximumWidth(640)
         self._avatar_thread = None
         self._avatar_worker = None
@@ -1067,6 +1157,12 @@ class ProfileCardWidget(QFrame):
 
         top_row = QHBoxLayout()
         top_row.setSpacing(14)
+
+    def apply_theme_colors(self):
+        self.setStyleSheet(
+            f"QFrame#profileCard {{ background-color: {theme.accent_rgba(20)}; "
+            f"border: 2px solid {Color.ACCENT_SOFT_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
+        )
 
         self.avatar_label = QLabel()
         self.avatar_label.setFixedSize(self._AVATAR_SIZE, self._AVATAR_SIZE)
