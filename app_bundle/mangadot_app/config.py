@@ -171,46 +171,74 @@ def clear_window_geometry():
 # 📚 SMART UPLOAD HISTORY DATABASE
 # ==============================================================================
 
+_db_lock = threading.RLock()
+
+
 def load_db():
-    try:
-        with open(DB_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
+    with _db_lock:
+        try:
+            with open(DB_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return {"version": 2, "uploaded": {}, "series": {}}
+            data.setdefault("version", 2)
+            if not isinstance(data.get("uploaded"), dict):
+                data["uploaded"] = {}
+            if not isinstance(data.get("series"), dict):
+                data["series"] = {}
+            uploaded = data["uploaded"]
+            for k in list(uploaded.keys()):
+                uploaded[k] = _normalize_uploaded_bucket(uploaded[k])
+            return data
+        except FileNotFoundError:
             return {"version": 2, "uploaded": {}, "series": {}}
-        data.setdefault("version", 2)
-        if not isinstance(data.get("uploaded"), dict):
-            data["uploaded"] = {}
-        if not isinstance(data.get("series"), dict):
-            data["series"] = {}
-        uploaded = data["uploaded"]
-        for k in list(uploaded.keys()):
-            uploaded[k] = _normalize_uploaded_bucket(uploaded[k])
-        return data
-    except FileNotFoundError:
-        return {"version": 2, "uploaded": {}, "series": {}}
-    except (OSError, json.JSONDecodeError):
-        return {"version": 2, "uploaded": {}, "series": {}}
+        except (OSError, json.JSONDecodeError):
+            return {"version": 2, "uploaded": {}, "series": {}}
 
 
 def save_db(db):
-    try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(DB_PATH.parent), prefix=".mangadot_db_", suffix=".tmp")
+    with _db_lock:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=2)
-            os.replace(tmp, DB_PATH)
-        finally:
-            if os.path.exists(tmp):
-                try: os.remove(tmp)
-                except OSError: pass
-    except (OSError, TypeError, ValueError) as e:
-        # This used to be a bare `pass`, which meant upload history could
-        # silently stop persisting forever (e.g. after a disk-full or
-        # permissions change) with nothing in any log - same failure shape
-        # that made save_paused_upload's silent swallowing so hard to
-        # diagnose. A warning here is the cheapest possible insurance.
-        logging.warning("save_db: failed to write %s: %s", DB_PATH, e)
+            DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(DB_PATH.parent), prefix=".mangadot_db_", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(db, f, indent=2)
+                os.replace(tmp, DB_PATH)
+            finally:
+                if os.path.exists(tmp):
+                    try: os.remove(tmp)
+                    except OSError: pass
+        except (OSError, TypeError, ValueError) as e:
+            logging.warning("save_db: failed to write %s: %s", DB_PATH, e)
+
+
+def get_site_stats():
+    """Returns persisted MangaDot site-wide stats dict (uploads, series, chapters, volumes, approved, pending, rejected)."""
+    db = load_db()
+    stats = db.get("site_stats")
+    return dict(stats) if isinstance(stats, dict) else {}
+
+
+def save_site_stats(stats, username=None):
+    """Persists authoritative site-wide upload stats returned by MangaDot."""
+    if not isinstance(stats, dict):
+        return
+    with _db_lock:
+        db = load_db()
+        clean = {
+            "uploads": int(stats.get("uploads") or 0),
+            "series": int(stats.get("series") or 0),
+            "chapters": int(stats.get("chapters") or 0),
+            "volumes": int(stats.get("volumes") or 0),
+            "approved": int(stats.get("approved") or 0),
+            "pending": int(stats.get("pending") or 0),
+            "rejected": int(stats.get("rejected") or 0),
+            "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "username": str(username or "").strip(),
+        }
+        db["site_stats"] = clean
+        save_db(db)
 
 
 def _chapter_number_key(number):
@@ -436,6 +464,135 @@ def db_update_series_metadata(manga_id, metadata):
             continue
         entry[k] = val
     save_db(db)
+
+
+def db_sync_series_batch(series_records, site_stats=None, username=None):
+    """Atomically merges a full batch of synced MangaDot series records + site_stats into upload_history_db.json."""
+    with _db_lock:
+        db = load_db()
+        series_map = db.setdefault("series", {})
+        for rec in series_records or []:
+            mid = rec.get("manga_id")
+            if not mid:
+                continue
+            m_str = str(mid).strip()
+            title = rec.get("title") or f"Manga #{m_str}"
+            cover_url = rec.get("cover_url") or ""
+            origin = rec.get("origin")
+            groups = rec.get("groups") or []
+            chapters_pushed = rec.get("chapters_pushed") or []
+            last_uploaded_at = rec.get("last_uploaded_at") or ""
+            site_counts = rec.get("site_counts") or {}
+
+            entry = series_map.setdefault(m_str, {
+                "manga_id": int(m_str) if m_str.isdigit() else m_str,
+                "title": title,
+                "alt_titles": [],
+                "origin": origin or "N/A",
+                "mangadot_url": f"https://mangadot.net/manga/{m_str}",
+                "user_uploads_url": f"https://mangadot.net/user/{username}/uploads?series={m_str}" if username else f"https://mangadot.net/manga/{m_str}",
+                "groups": [],
+                "total_chapters": 0,
+                "uploaded_chapters": [],
+                "cover_url": cover_url,
+                "username": username or "",
+                "last_uploaded_at": last_uploaded_at or time.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+            if title and title != f"Manga #{m_str}":
+                entry["title"] = title
+            if origin and origin != "N/A":
+                entry["origin"] = origin
+            if cover_url:
+                entry["cover_url"] = cover_url
+            if username:
+                entry["username"] = username
+                entry["user_uploads_url"] = f"https://mangadot.net/user/{username}/uploads?series={m_str}"
+            if last_uploaded_at:
+                entry["last_uploaded_at"] = last_uploaded_at
+
+            existing_groups = list(entry.get("groups") or [])
+            for g in groups:
+                g_clean = str(g).strip()
+                if g_clean and g_clean not in existing_groups:
+                    existing_groups.append(g_clean)
+            entry["groups"] = existing_groups
+
+            existing_chs = set(str(x) for x in entry.get("uploaded_chapters", []))
+            for c in chapters_pushed:
+                c_str = _chapter_number_key(c)
+                if c_str and c_str not in existing_chs:
+                    entry.setdefault("uploaded_chapters", []).append(c_str)
+                    existing_chs.add(c_str)
+            try:
+                entry["uploaded_chapters"] = sorted(entry["uploaded_chapters"], key=lambda x: float(x))
+            except (ValueError, TypeError):
+                entry["uploaded_chapters"] = sorted(entry["uploaded_chapters"])
+            entry["total_chapters"] = len(entry["uploaded_chapters"])
+
+            if isinstance(site_counts, dict) and site_counts:
+                entry["site_uploads"] = int(site_counts.get("uploads") or 0)
+                entry["site_chapters"] = int(site_counts.get("chapters") or 0)
+                entry["site_volumes"] = int(site_counts.get("volumes") or 0)
+                entry["site_pending"] = int(site_counts.get("pending") or 0)
+                entry["site_rejected"] = int(site_counts.get("rejected") or 0)
+                if site_counts.get("ch_min") is not None:
+                    entry["ch_min"] = site_counts.get("ch_min")
+                if site_counts.get("ch_max") is not None:
+                    entry["ch_max"] = site_counts.get("ch_max")
+                if site_counts.get("languages"):
+                    entry["languages"] = list(site_counts["languages"])
+
+        if isinstance(site_stats, dict) and site_stats:
+            db["site_stats"] = {
+                "uploads": int(site_stats.get("uploads") or 0),
+                "series": int(site_stats.get("series") or 0),
+                "chapters": int(site_stats.get("chapters") or 0),
+                "volumes": int(site_stats.get("volumes") or 0),
+                "approved": int(site_stats.get("approved") or 0),
+                "pending": int(site_stats.get("pending") or 0),
+                "rejected": int(site_stats.get("rejected") or 0),
+                "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "username": str(username or "").strip(),
+            }
+        save_db(db)
+
+
+def db_update_series_metadata_bulk(updates_by_id):
+    """Applies metadata dict updates for multiple manga IDs in one atomic DB write."""
+    if not updates_by_id:
+        return
+    with _db_lock:
+        db = load_db()
+        series_map = db.setdefault("series", {})
+        for manga_id, metadata in updates_by_id.items():
+            if not manga_id or not metadata:
+                continue
+            m_str = str(manga_id).strip()
+            entry = series_map.get(m_str)
+            if not entry:
+                entry = {
+                    "manga_id": int(m_str) if m_str.isdigit() else m_str,
+                    "title": f"Manga #{m_str}",
+                    "alt_titles": [],
+                    "origin": "N/A",
+                    "mangadot_url": f"https://mangadot.net/manga/{m_str}",
+                    "user_uploads_url": f"https://mangadot.net/manga/{m_str}",
+                    "groups": [],
+                    "total_chapters": 0,
+                    "uploaded_chapters": [],
+                    "cover_url": "",
+                    "username": "",
+                    "last_uploaded_at": "Historical",
+                }
+                series_map[m_str] = entry
+            for k in ("title", "alt_titles", "origin", "cover_url", "mangadot_url", "user_uploads_url"):
+                val = metadata.get(k)
+                if not val:
+                    continue
+                if k == "title" and val == "Unknown Title" and entry.get("title") and not str(entry["title"]).startswith("Manga #"):
+                    continue
+                entry[k] = val
+        save_db(db)
 
 
 def get_all_tracked_series():

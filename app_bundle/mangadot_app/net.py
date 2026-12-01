@@ -4,11 +4,13 @@ import re
 import sys
 import html
 import json
+import math
 import time
 import platform
 import subprocess
 import threading
 import logging
+from collections import deque
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
@@ -486,6 +488,40 @@ class WriteRateLimiter:
 WRITE_LIMITER = WriteRateLimiter()
 
 
+class ReadRateLimiter:
+    """Thread-safe sliding-window rate limiter capping library/API read requests at <= max_rps (default 30 req/s)."""
+
+    def __init__(self, max_rps: int = 30, window_seconds: float = 1.0):
+        self._max_rps = max(1, int(max_rps))
+        self._window = float(window_seconds)
+        self._lock = threading.Lock()
+        self._stamps = deque()
+
+    def acquire(self, abort_event=None) -> bool:
+        """Waits interruptibly if window already holds max_rps requests; False if aborted."""
+        while True:
+            if abort_event is not None and abort_event.is_set():
+                return False
+            with self._lock:
+                now = time.monotonic()
+                cutoff = now - self._window
+                while self._stamps and self._stamps[0] <= cutoff:
+                    self._stamps.popleft()
+                if len(self._stamps) < self._max_rps:
+                    self._stamps.append(now)
+                    return True
+                wait = max(0.005, (self._stamps[0] + self._window) - now)
+            step = min(wait, 0.1)
+            if abort_event is not None:
+                if abort_event.wait(step):
+                    return False
+            else:
+                time.sleep(step)
+
+
+READ_LIMITER = ReadRateLimiter(max_rps=30)
+
+
 def is_cf_challenge_response(res) -> bool:
     """True when an HTTP response is a Cloudflare managed/JS challenge (not an API 401)."""
     if res is None:
@@ -614,6 +650,7 @@ def to_full_cover_url(photo):
 
 def fetch_manga_brief(manga_id, session):
     try:
+        READ_LIMITER.acquire()
         res = session.get(f"{BASE_URL}/api/manga/{manga_id}", timeout=15)
         if res.status_code == 200:
             data = res.json().get("manga", {})
@@ -644,6 +681,7 @@ def _unpack_name_list(val):
 
 def fetch_manga_full_details(manga_id, session):
     try:
+        READ_LIMITER.acquire()
         api_res = session.get(f"{BASE_URL}/api/manga/{manga_id}", timeout=15)
         if api_res.status_code != 200:
             return None
@@ -1315,6 +1353,7 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
     if language:
         params["language"] = language
     try:
+        READ_LIMITER.acquire()
         res = session.get(f"{BASE_URL}/api/uploads/mine", params=params, timeout=(10, 30))
         raise_for_auth_or_problem(res)
         res.raise_for_status()
@@ -1324,26 +1363,123 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
         return {}
 
 
-def fetch_my_uploads(session, manga_id=None, upload_type=None, language=None, limit=100, max_pages=5, sort="number_desc"):
-    """Fetches logged-in user's uploads from /api/uploads/mine.
-    Authoritative for recent uploads including those awaiting moderation.
+def _extract_total_pages(pagination, limit, batch_len):
+    if not isinstance(pagination, dict):
+        return None
+    tp = pagination.get("total_pages") or pagination.get("totalPages")
+    if tp is not None:
+        try:
+            return max(1, int(tp))
+        except (TypeError, ValueError):
+            pass
+    has_more = pagination.get("has_more") if "has_more" in pagination else pagination.get("hasMore")
+    if isinstance(has_more, bool):
+        return None if has_more else 1
+    total = pagination.get("total") or pagination.get("total_count") or pagination.get("totalCount")
+    if total is not None and limit:
+        try:
+            return max(1, math.ceil(int(total) / int(limit)))
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    return None if batch_len >= limit else 1
+
+
+def fetch_my_uploads(session, manga_id=None, upload_type=None, language=None, limit=100, max_pages=5, sort="number_desc", abort_event=None):
+    """Fetches logged-in user's uploads from /api/uploads/mine under READ_LIMITER (<=30 req/s).
     Pass max_pages=None to paginate through all available pages."""
     entries = []
     page = 1
     cap = 500 if max_pages is None else max_pages
     while page <= cap:
+        if abort_event is not None and abort_event.is_set():
+            break
         data = fetch_uploads_page(session, page=page, limit=limit,
                                   manga_id=manga_id, upload_type=upload_type,
                                   language=language, sort=sort)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not data:
             break
         batch = data.get("uploads") or []
         entries.extend(batch)
-        total_pages = (data.get("pagination") or {}).get("total_pages") or 1
-        if page >= total_pages or not batch:
+        if not batch:
+            break
+        pag = data.get("pagination") or {}
+        total_pages = _extract_total_pages(pag, limit, len(batch))
+        if total_pages is not None and page >= total_pages:
+            break
+        has_more = pag.get("has_more") if "has_more" in pag else pag.get("hasMore")
+        if has_more is False:
             break
         page += 1
     return entries
+
+
+def fetch_my_series(session, query=None, max_pages=None, abort_event=None):
+    """Fetches ALL uploaded series + site totals via cursor-paginated GET /api/uploads/mine/series
+    at <= 30 req/s (READ_LIMITER). Returns {"series": [...], "totals": {...}, "truncated": bool, "supported": bool}."""
+    all_rows = []
+    seen_ids = set()
+    totals = {}
+    truncated = False
+    after_upload = None
+    after_id = None
+    seen_cursors = set()
+    cap = 500 if max_pages is None else max_pages
+
+    for _ in range(cap):
+        if abort_event is not None and abort_event.is_set():
+            break
+        if not READ_LIMITER.acquire(abort_event):
+            break
+        params = {}
+        if query:
+            params["q"] = query
+        if after_upload and after_id:
+            params["after_upload"] = after_upload
+            params["after_id"] = after_id
+
+        res = session.get(f"{BASE_URL}/api/uploads/mine/series", params=params, timeout=(10, 30))
+        if res.status_code in (404, 405):
+            return {"series": [], "totals": {}, "truncated": False, "supported": False}
+        raise_for_auth_or_problem(res)
+        res.raise_for_status()
+        data = res.json()
+        if not isinstance(data, dict):
+            return {"series": [], "totals": {}, "truncated": False, "supported": False}
+
+        if isinstance(data.get("totals"), dict) and not totals:
+            totals = {
+                k: int(data["totals"].get(k) or 0)
+                for k in ("uploads", "series", "chapters", "volumes", "approved", "pending", "rejected")
+            }
+        truncated = bool(data.get("truncated"))
+
+        batch = data.get("series") or []
+        if not isinstance(batch, list) or not batch:
+            break
+        added = 0
+        for row in batch:
+            if not isinstance(row, dict):
+                continue
+            mid = str(row.get("manga_id") or "")
+            if mid and mid in seen_ids:
+                continue
+            if mid:
+                seen_ids.add(mid)
+            all_rows.append(row)
+            added += 1
+
+        last = batch[-1] if isinstance(batch[-1], dict) else {}
+        next_up = str(last.get("last_upload") or "")
+        next_id = str(last.get("manga_id") or "")
+        cursor_key = (next_up, next_id)
+        if not next_up or not next_id or cursor_key in seen_cursors or added == 0:
+            break
+        if data.get("has_more") is False:
+            break
+        seen_cursors.add(cursor_key)
+        after_upload, after_id = next_up, next_id
+
+    return {"series": all_rows, "totals": totals, "truncated": truncated, "supported": True}
 
 def fetch_remote_existing_numbers(session, manga_id, upload_type, language):
     """Query MangaDot for existing chapters or volumes under this title and language.
@@ -1357,6 +1493,7 @@ def fetch_remote_existing_numbers(session, manga_id, upload_type, language):
             if upload_type == "volume"
             else f"{BASE_URL}/api/manga/{manga_id}/chapters/list"
         )
+        READ_LIMITER.acquire()
         res = session.get(
             f"{base_url}?lang={language}",
             headers={"Referer": f"{BASE_URL}/manga/{manga_id}"},

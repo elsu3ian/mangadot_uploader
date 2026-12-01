@@ -97,7 +97,8 @@ class UploadHistoryDialogTest(unittest.TestCase):
             }
         ]
         done_args = []
-        with patch("mangadot_app.net.fetch_my_uploads", return_value=mock_uploads) as mock_fetch, \
+        with patch("mangadot_app.net.fetch_my_series", return_value={"supported": False, "series": [], "totals": {}}), \
+             patch("mangadot_app.net.fetch_my_uploads", return_value=mock_uploads) as mock_fetch, \
              patch("mangadot_app.net.fetch_manga_full_details", return_value={"title": "Sample Sync Series", "origin": "KR"}):
             worker = _ApiSyncWorker(series_list=[], session=MagicMock(), username="elsu")
             worker.finished.connect(lambda msg, err: done_args.append((msg, err)))
@@ -115,6 +116,29 @@ class UploadHistoryDialogTest(unittest.TestCase):
         self.assertIn("10", cloud_m.get("uploaded_chapters", []))
         self.assertIn("11", cloud_m.get("uploaded_chapters", []))
 
+    def test_sync_from_mine_series_populates_site_stats_and_panel_kpis(self):
+        from mangadot_app.gui.upload_history_dialog import UploadHistoryPanel
+        fake_series = {
+            "supported": True,
+            "totals": {"uploads": 320, "series": 2, "chapters": 310, "volumes": 10, "approved": 300, "pending": 15, "rejected": 5},
+            "series": [
+                {"manga_id": 1001, "title": "Alpha", "manga_photo": "/a.jpg", "uploads": 200, "chapters": 195, "volumes": 5, "pending": 10, "rejected": 2, "ch_min": 1, "ch_max": 195, "languages": ["en"], "last_upload": "2026-12-01T12:00:00Z"},
+                {"manga_id": 1002, "title": "Beta", "manga_photo": "", "uploads": 120, "chapters": 115, "volumes": 5, "pending": 5, "rejected": 3, "ch_min": 1, "ch_max": 115, "languages": ["en"], "last_upload": "2026-11-30T09:00:00Z"},
+            ],
+        }
+        with patch("mangadot_app.net.fetch_my_series", return_value=fake_series), \
+             patch("mangadot_app.net.fetch_manga_full_details", return_value={"title": "Alpha", "origin": "KR", "alt_titles": ["Alpha Alt"]}):
+            worker = _ApiSyncWorker(series_list=[], session=MagicMock(), username="elsu")
+            worker.run()
+
+        panel = UploadHistoryPanel(username="elsu")
+        self.assertEqual(panel.stat_series.value_label.text(), "2")
+        self.assertEqual(panel.stat_chapters.value_label.text(), "320")
+        self.assertEqual(panel.pill_approved.text(), "300 approved")
+        self.assertEqual(panel.pill_pending.text(), "15 pending")
+        self.assertEqual(panel.pill_rejected.text(), "5 rejected")
+        panel.close()
+
     def test_legacy_uploaded_stub_persists_when_enriched(self):
         db = config_mod.load_db()
         db["uploaded"]["43959|chapter|en|2797"] = [1, 2]
@@ -130,7 +154,7 @@ class UploadHistoryDialogTest(unittest.TestCase):
 
     def test_sync_auth_error_surfaces_clearly(self):
         done_args = []
-        with patch("mangadot_app.net.fetch_my_uploads", side_effect=net.SessionExpiredError("HTTP 401 (bad token)", status_code=401)):
+        with patch("mangadot_app.net.fetch_my_series", side_effect=net.SessionExpiredError("HTTP 401 (bad token)", status_code=401)):
             worker = _ApiSyncWorker(series_list=[], session=MagicMock(), username="elsu")
             worker.finished.connect(lambda msg, err: done_args.append((msg, err)))
             worker.run()
