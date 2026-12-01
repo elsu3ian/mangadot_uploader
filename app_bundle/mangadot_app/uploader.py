@@ -118,6 +118,8 @@ def _batch_complete_daemon():
 
                 comp_res = None
                 try:
+                    if not net.WRITE_LIMITER.acquire(task.abort_event):
+                        break
                     with requests.Session() as s:
                         s.cookies.update(task.cookies)
                         s.headers.update(task.headers)
@@ -131,6 +133,8 @@ def _batch_complete_daemon():
                             timeout=(10, 30),
                         )
                         if comp_res.status_code == 403 and csrf_origin_retry(comp_res, s):
+                            if not net.WRITE_LIMITER.acquire(task.abort_event):
+                                break
                             comp_res = s.post(
                                 f"{BASE_URL}/api/uploads/batch/{task.batch_id}/complete",
                                 json={},
@@ -479,7 +483,12 @@ def upload_volume_cover(session, manga_id, volume_number, archive_path):
     }
     files = {"file": (fname, img_bytes, mime)}
     try:
+        net.WRITE_LIMITER.acquire()
         res = session.post(url, files=files, headers=headers, timeout=(15, 45))
+        if res.status_code == 403 and csrf_origin_retry(res, session):
+            net.WRITE_LIMITER.acquire()
+            headers["Origin"] = session.headers.get("Origin", BASE_URL)
+            res = session.post(url, files=files, headers=headers, timeout=(15, 45))
         if res.status_code == 200:
             return True, None
         return False, f"HTTP {res.status_code}: {res.text[:120]}"
@@ -499,9 +508,13 @@ def _init_batch(req_session, init_payload, abort_event):
         if abort_event is not None and abort_event.is_set():
             return None, "Aborted"
         try:
+            if not net.WRITE_LIMITER.acquire(abort_event):
+                return None, "Aborted"
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             if not csrf_retried and csrf_origin_retry(res, req_session):
                 csrf_retried = True
+                if not net.WRITE_LIMITER.acquire(abort_event):
+                    return None, "Aborted"
                 res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             _raise_for_auth_response(res)
             if res.status_code in RETRYABLE_STATUSES:

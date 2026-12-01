@@ -4,6 +4,7 @@ import re
 import sys
 import html
 import json
+import time
 import platform
 import subprocess
 import threading
@@ -445,6 +446,44 @@ def raise_for_auth_or_problem(res):
             msg = f"HTTP 403 ({detail[:100]})" if detail else "HTTP 403 (authentication required)"
             raise SessionExpiredError(msg, status_code=403, is_cf_challenge=False)
         raise ApiProblemError(status_code=403, code=code, detail=detail)
+
+
+class WriteRateLimiter:
+    """Thread-safe token bucket matching MangaDot's write budget: 30-request burst,
+    then 1 request/sec refill. TUS upload requests are exempt per MangaDot docs;
+    API write routes (batch init/complete, manga-create, volume cover) share this bucket."""
+
+    def __init__(self, capacity: int = 30, refill_per_sec: float = 1.0):
+        self._capacity = float(capacity)
+        self._tokens = float(capacity)
+        self._refill = float(refill_per_sec)
+        self._lock = threading.Lock()
+        self._last_refill = time.monotonic()
+
+    def acquire(self, abort_event=None) -> bool:
+        """Consumes one write budget token, waiting interruptibly if depleted.
+        Returns False immediately if abort_event is set during wait."""
+        while True:
+            if abort_event is not None and abort_event.is_set():
+                return False
+            with self._lock:
+                now = time.monotonic()
+                elapsed = max(0.0, now - self._last_refill)
+                self._tokens = min(self._capacity, self._tokens + elapsed * self._refill)
+                self._last_refill = now
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return True
+                wait = (1.0 - self._tokens) / max(self._refill, 1e-6)
+            step = min(wait, 0.25)
+            if abort_event is not None:
+                if abort_event.wait(step):
+                    return False
+            else:
+                time.sleep(step)
+
+
+WRITE_LIMITER = WriteRateLimiter()
 
 
 def is_cf_challenge_response(res) -> bool:
@@ -972,11 +1011,19 @@ def _normalize_mangabaka_url(url_or_id):
 def fetch_mangabaka_metadata(mangabaka_url, session):
     norm_url = _normalize_mangabaka_url(mangabaka_url)
     try:
+        WRITE_LIMITER.acquire()
         res = session.post(
             f"{BASE_URL}/api/manga/fetch-mangabaka",
             json={"url": norm_url},
             timeout=(10, 30),
         )
+        if csrf_origin_retry(res, session):
+            WRITE_LIMITER.acquire()
+            res = session.post(
+                f"{BASE_URL}/api/manga/fetch-mangabaka",
+                json={"url": norm_url},
+                timeout=(10, 30),
+            )
         try:
             payload = res.json()
         except json.JSONDecodeError as e:
@@ -1093,19 +1140,24 @@ def build_create_payload(metadata):
 def create_manga_from_mangabaka(metadata, session):
     try:
         is_multi, body, files = build_create_payload(metadata)
-        if is_multi:
-            res = session.post(
-                f"{BASE_URL}/api/manga/create-from-mangabaka",
-                data=body,
-                files=files,
-                timeout=(10, 60),
-            )
-        else:
-            res = session.post(
+        def _send_create():
+            WRITE_LIMITER.acquire()
+            if is_multi:
+                return session.post(
+                    f"{BASE_URL}/api/manga/create-from-mangabaka",
+                    data=body,
+                    files=files,
+                    timeout=(10, 60),
+                )
+            return session.post(
                 f"{BASE_URL}/api/manga/create-from-mangabaka",
                 json=body,
                 timeout=(10, 30),
             )
+
+        res = _send_create()
+        if csrf_origin_retry(res, session):
+            res = _send_create()
         try:
             payload = res.json()
         except json.JSONDecodeError as e:

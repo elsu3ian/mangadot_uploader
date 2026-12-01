@@ -3344,7 +3344,12 @@ def upload_volume_cover(session, manga_id, volume_number, archive_path):
     }
     files = {"file": (fname, img_bytes, mime)}
     try:
+        WRITE_LIMITER.acquire()
         res = session.post(url, files=files, headers=headers, timeout=(15, 45))
+        if res.status_code == 403 and _csrf_origin_retry(res, session):
+            WRITE_LIMITER.acquire()
+            headers["Origin"] = session.headers.get("Origin", BASE_URL)
+            res = session.post(url, files=files, headers=headers, timeout=(15, 45))
         if res.status_code == 200:
             return True, None
         return False, f"HTTP {res.status_code}: {res.text[:120]}"
@@ -4319,11 +4324,19 @@ def _normalize_mangabaka_url(url: str) -> str:
 def fetch_mangabaka_metadata(mangabaka_url, session):
     norm_url = _normalize_mangabaka_url(mangabaka_url)
     try:
+        WRITE_LIMITER.acquire()
         res = session.post(
             f"{BASE_URL}/api/manga/fetch-mangabaka",
             json={"url": norm_url},
             timeout=(10, 30),
         )
+        if _csrf_origin_retry(res, session):
+            WRITE_LIMITER.acquire()
+            res = session.post(
+                f"{BASE_URL}/api/manga/fetch-mangabaka",
+                json={"url": norm_url},
+                timeout=(10, 30),
+            )
         try:
             payload = res.json()
         except json.JSONDecodeError as e:
@@ -4358,11 +4371,19 @@ def fetch_mangabaka_metadata(mangabaka_url, session):
 
 def create_manga_from_mangabaka(metadata, session):
     try:
+        WRITE_LIMITER.acquire()
         res = session.post(
             f"{BASE_URL}/api/manga/create-from-mangabaka",
             json=metadata,
             timeout=(10, 30),
         )
+        if _csrf_origin_retry(res, session):
+            WRITE_LIMITER.acquire()
+            res = session.post(
+                f"{BASE_URL}/api/manga/create-from-mangabaka",
+                json=metadata,
+                timeout=(10, 30),
+            )
         try:
             payload = res.json()
         except json.JSONDecodeError as e:
@@ -4520,6 +4541,42 @@ def _raise_for_auth_response(res):
             msg = f"HTTP 403 ({detail[:100]})" if detail else "HTTP 403 (authentication required)"
             raise SessionExpiredError(msg, status_code=403, is_cf_challenge=False)
         raise ApiProblemError(status_code=403, code=code, detail=detail)
+
+
+class WriteRateLimiter:
+    """Thread-safe token bucket matching MangaDot's write budget: 30-request burst,
+    then 1 request/sec refill. TUS upload requests are exempt per MangaDot docs;
+    API write routes (batch init/complete, manga-create, volume cover) share this bucket."""
+
+    def __init__(self, capacity=30, refill_per_sec=1.0):
+        self._capacity = float(capacity)
+        self._tokens = float(capacity)
+        self._refill = float(refill_per_sec)
+        self._lock = threading.Lock()
+        self._last_refill = time.monotonic()
+
+    def acquire(self, abort_event=None):
+        while True:
+            if abort_event is not None and abort_event.is_set():
+                return False
+            with self._lock:
+                now = time.monotonic()
+                elapsed = max(0.0, now - self._last_refill)
+                self._tokens = min(self._capacity, self._tokens + elapsed * self._refill)
+                self._last_refill = now
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return True
+                wait = (1.0 - self._tokens) / max(self._refill, 1e-6)
+            step = min(wait, 0.25)
+            if abort_event is not None:
+                if abort_event.wait(step):
+                    return False
+            else:
+                time.sleep(step)
+
+
+WRITE_LIMITER = WriteRateLimiter()
 
 
 class BatchInitError(Exception): pass
@@ -6143,6 +6200,8 @@ def _batch_complete_daemon():
                 if not _pace_batch_complete(task.abort_event):
                     break
 
+                if not WRITE_LIMITER.acquire(task.abort_event):
+                    break
                 comp_res = None
                 try:
                     with requests.Session() as s:
@@ -6161,6 +6220,8 @@ def _batch_complete_daemon():
                             timeout=(10, 30),
                         )
                         if comp_res.status_code == 403 and _csrf_origin_retry(comp_res, s):
+                            if not WRITE_LIMITER.acquire(task.abort_event):
+                                break
                             comp_res = s.post(
                                 f"{BASE_URL}/api/uploads/batch/{task.batch_id}/complete",
                                 json={},
@@ -6250,9 +6311,13 @@ def _init_batch(req_session, init_payload, abort_event):
         if abort_event is not None and abort_event.is_set():
             return None, "Aborted"
         try:
+            if not WRITE_LIMITER.acquire(abort_event):
+                return None, "Aborted"
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             if not csrf_retried and _csrf_origin_retry(res, req_session):
                 csrf_retried = True
+                if not WRITE_LIMITER.acquire(abort_event):
+                    return None, "Aborted"
                 res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             _raise_for_auth_response(res)
             if res.status_code in RETRYABLE_STATUSES:

@@ -144,5 +144,28 @@ class SearchMangaFiltersOffTest(unittest.TestCase):
         self.assertEqual(mock_session.get.call_args.kwargs["params"]["filters"], "off")
 
 
+class WriteRateLimiterTest(unittest.TestCase):
+    def test_burst_refill_and_abort(self):
+        import threading
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import mangadot as cli_mod
+
+        for cls in (net.WriteRateLimiter, cli_mod.WriteRateLimiter):
+            limiter = cls(capacity=3, refill_per_sec=20.0)
+            self.assertTrue(limiter.acquire())
+            self.assertTrue(limiter.acquire())
+            self.assertTrue(limiter.acquire())
+
+            abort = threading.Event()
+            abort.set()
+            self.assertFalse(limiter.acquire(abort_event=abort))
+            # After brief refill at 20 tokens/sec, one more token becomes available
+            import time
+            time.sleep(0.08)
+            self.assertTrue(limiter.acquire())
+
+
 if __name__ == "__main__":
     unittest.main()
