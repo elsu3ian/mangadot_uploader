@@ -257,11 +257,15 @@ class TestBatchCompleteProtocol(unittest.TestCase):
             return _CompleteEvt()
 
         def fake_fetch_uploads(s, **kwargs):
+            import datetime
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            old_iso = "2020-01-01T00:00:00+00:00"
             call_order.append("verify_mine")
             return {
                 "uploads": [
-                    {"chapter_number": "1", "language": "en", "group_id": 10, "status": "approved"},
-                    {"chapter_number": "2", "language": "en", "group_id": 10, "status": "rejected", "rejection_reason": "Bad pages"},
+                    {"chapter_number": "1", "language": "en", "group_id": 10, "status": "rejected", "rejection_reason": "Old history", "date_added": old_iso},
+                    {"chapter_number": "1", "language": "en", "group_id": 10, "status": "processing"},
+                    {"chapter_number": "2", "language": "en", "group_id": 10, "status": "failed", "rejection_reason": "Bad pages", "date_added": now_iso},
                 ]
             }
 
@@ -316,6 +320,49 @@ class TestBatchCompleteProtocol(unittest.TestCase):
         self.assertFalse(expired_cli)
         self.assertEqual(cli_calls, ["complete", "verify_mine"])
         self.assertEqual(mock_cli_poll.call_count, 1)
+
+    def test_defer_verification_skips_premature_warning_and_409_checks_paginated_public(self):
+        sess = _duplicate_cookie_session()
+        statuses = []
+
+        # 1. defer_verification=True must NOT attach "verification was skipped" warning
+        mock_worker = MagicMock()
+        mock_worker.post.return_value = _FakeResponse(409, {})
+        res = uploader.upload_file_tus(
+            session=sess,
+            file_info={"filename": "ch_001.cbz", "filepath": __file__, "size": 100, "number": 1},
+            manga_id=42, group_ids=[10], upload_type="chapter", batch_id="b",
+            language="en", scanlator_name=None, abort_event=threading.Event(),
+            upload_session=mock_worker,
+            progress_callback=lambda fn, st, fr, **kw: statuses.append(st),
+            skip_verification=True, defer_verification=True,
+        )
+        self.assertTrue(res["success"])
+        self.assertIsNone(res.get("warning"))
+        self.assertIn("Verifying... (0s)", statuses)
+
+        # 2. HTTP 409 duplicate existing under a different group on page 2 is flagged
+        class _CompleteEvt:
+            def is_set(self): return True
+            def wait(self, timeout=None): return True
+
+        page1 = _FakeResponse(200, {"chapters": [{"chapter_number": str(i), "group_id": 99} for i in range(100)]})
+        page2 = _FakeResponse(200, {"chapters": [{"chapter_number": "1", "group_id": 999}]})
+        with patch("mangadot_app.uploader._init_batch", return_value=("b_dup", None)), \
+                patch("mangadot_app.uploader.upload_file_tus", return_value={"key": "ch_001.cbz", "success": True, "already_exists": True}), \
+                patch("mangadot_app.uploader._enqueue_batch_complete", return_value=_CompleteEvt()), \
+                patch("mangadot_app.net.fetch_uploads_page", return_value={"uploads": [], "pagination": {"total_pages": 1}}), \
+                patch("mangadot_app.uploader.build_shared_upload_session") as mock_shared:
+            verify_sess = MagicMock()
+            verify_sess.get.side_effect = [page1, page2]
+            mock_shared.return_value = verify_sess
+            failed, expired, reasons = uploader.process_uploads(
+                _make_files(1), sess, 42, [10], "chapter", "en", "", 1,
+                verify_timeout=15, skip_verification=False,
+            )
+        self.assertFalse(expired)
+        self.assertEqual(failed, ["ch_001.cbz"])
+        self.assertIn("different group", reasons["ch_001.cbz"])
 
 
 class TestBatchInitRetries(unittest.TestCase):

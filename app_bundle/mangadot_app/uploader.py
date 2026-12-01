@@ -32,6 +32,7 @@ MAX_BATCH_SIZE       = 100
 MAX_RETRIES          = 3
 MAX_INIT_RETRIES     = 5
 RETRY_DELAY          = 5
+VERIFY_POLL_SECONDS  = 2.0
 _VERIFY_CONCURRENCY  = 5
 _VERIFY_SEM_WAIT     = 1
 RETRYABLE_STATUSES   = [429, 500, 502, 503, 504, 524]
@@ -385,6 +386,10 @@ def _compute_retry_delay(response, attempt):
 
 
 def _interruptible_sleep(delay, abort_event, slice_seconds=0.1):
+    if abort_event is None:
+        if delay > 0:
+            time.sleep(delay)
+        return True
     if delay <= 0:
         return not abort_event.is_set()
     remaining = delay
@@ -588,7 +593,8 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                      upload_session=None, progress_callback=None,
                      pause_event=None, resume_hint=None, file_control=None,
                      skip_verification=True, thread_count=None,
-                     stitch_spreads=False, on_offset=None):
+                     stitch_spreads=False, on_offset=None,
+                     defer_verification=False):
     """on_offset: optional on_offset(file_info, upload_location, offset),
     called each time the server confirms a new offset (right after the
     TUS upload is created, and after every chunk). The progress screen
@@ -880,6 +886,14 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
         found_item   = None
         verify_start = time.time()
 
+        if defer_verification:
+            progress_callback(filename, "Verifying... (0s)", 1.0, current=size, total=size, speed=0.0, eta=0.0)
+            return {
+                "key": filename,
+                "success": True,
+                "already_exists": already_exists,
+            }
+
         if skip_verification:
             # User opted out of the post-upload verification poll entirely
             # (see MAX_VERIFY_SECONDS / verify_timeout above) - the file
@@ -1137,14 +1151,68 @@ def _match_uploaded_item(item, upload_type, num, language, group_ids, scanlator_
     return True, False
 
 
+def _check_public_duplicate(verify_session, base_check_url, upload_type, rec, current_user_id):
+    """Checks paginated public chapters/volumes once for an HTTP 409 duplicate."""
+    number_seen = False
+    try:
+        for page in range(1, 51):
+            fc = verify_session.get(
+                f"{base_check_url}?page={page}&limit=100&_t={int(time.time())}",
+                timeout=10,
+            )
+            _raise_for_auth_response(fc)
+            if fc.status_code != 200:
+                break
+            raw_pub = fc.json()
+            if isinstance(raw_pub, dict):
+                items = raw_pub.get("volumes", raw_pub.get("chapters", []))
+            elif isinstance(raw_pub, list):
+                items = raw_pub
+            else:
+                items = []
+            if not isinstance(items, list) or not items:
+                break
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                m_num, m_attr = _match_uploaded_item(
+                    item, upload_type, rec["number"], None,
+                    rec.get("group_ids") or [], rec.get("scanlator_name"),
+                )
+                number_seen = number_seen or m_num
+                if m_attr:
+                    uploader_obj = item.get("uploader") if isinstance(item.get("uploader"), dict) else {}
+                    uid = (
+                        item.get("uploaded_by")
+                        or item.get("uploader_id")
+                        or item.get("user_id")
+                        or uploader_obj.get("id")
+                    )
+                    mine_too = (
+                        current_user_id is not None
+                        and uid is not None
+                        and str(uid) == str(current_user_id)
+                    )
+                    return "ok", ("✅ Already Uploaded" if mine_too else "✅ Already Exists")
+            if len(items) < 100:
+                break
+    except SessionExpiredError:
+        raise
+    except Exception as e:
+        logging.debug("batch verification public duplicate check error: %s", e)
+    if number_seen:
+        return "fail", "Already exists (different group/scanlator)"
+    return None
+
+
 def _run_batch_verification(
     req_session, pending_records, manga_id, upload_type, verify_timeout,
     current_user_id, is_group_upload, abort_event, progress_callback,
-    on_batch_event, mark_failed,
+    on_batch_event, mark_failed, since=None,
 ):
     """Batched post-/complete verification pass: shares ONE /api/uploads/mine
-    request per polling round across all pending files (plus one optional
-    public list fallback), instead of running N concurrent pre-complete pollers."""
+    request per polling round across all pending files, plus full-history and
+    paginated public duplicate checks once for HTTP 409 items."""
     pending = {}
     for rec in pending_records:
         key = rec["key"]
@@ -1173,6 +1241,9 @@ def _run_batch_verification(
         else f"{BASE_URL}/api/manga/{manga_id}/chapters/list"
     )
     batch_start = time.time()
+    since_ts = float(since) if since is not None else batch_start
+    history_items = None
+    public_checked = set()
     try:
         while pending:
             if abort_event is not None and abort_event.is_set():
@@ -1208,12 +1279,32 @@ def _run_batch_verification(
             except (requests.exceptions.RequestException, ValueError, TypeError) as e:
                 logging.debug("batch verification /mine error: %s", e)
 
+            has_dups = any(r.get("already_exists") for r in pending.values())
+            if has_dups and history_items is None:
+                try:
+                    history_items = net.fetch_my_uploads(
+                        verify_session,
+                        manga_id=manga_id,
+                        upload_type=upload_type,
+                        limit=100,
+                        max_pages=None,
+                        sort="date_desc",
+                    )
+                except SessionExpiredError:
+                    raise
+                except Exception as e:
+                    logging.debug("batch verification full history error: %s", e)
+                    history_items = []
+
             if isinstance(mine_items, list):
                 for key, rec in list(pending.items()):
                     size = rec.get("size", 1)
+                    rows = list(mine_items)
+                    if rec.get("already_exists") and history_items:
+                        rows.extend(history_items)
                     found_ok = None
-                    rejected_item = None
-                    for item in mine_items:
+                    bad_item = None
+                    for item in rows:
                         if not isinstance(item, dict):
                             continue
                         _, matched_attr = _match_uploaded_item(
@@ -1223,16 +1314,21 @@ def _run_batch_verification(
                         if not matched_attr:
                             continue
                         status = str(item.get("status") or "").lower()
-                        if status == "rejected":
+                        if status in ("rejected", "failed"):
                             et = _parse_server_date(item.get("date_added"))
-                            if et is None or et.timestamp() >= batch_start - 60:
-                                rejected_item = item
+                            if et is not None and et.timestamp() >= since_ts - 60:
+                                bad_item = item
                             continue
                         found_ok = item
                         break
-                    if rejected_item is not None:
-                        reason = str(rejected_item.get("rejection_reason") or "rejected server-side")[:60]
-                        mark_failed(key, f"Rejected: {reason}", "❌ Rejected")
+                    if bad_item is not None:
+                        bstatus = str(bad_item.get("status") or "").lower()
+                        if bstatus == "failed":
+                            reason = str(bad_item.get("rejection_reason") or "the archive could not be processed")[:60]
+                            mark_failed(key, f"Server processing failed: {reason}", "❌ Failed")
+                        else:
+                            reason = str(bad_item.get("rejection_reason") or "rejected server-side")[:60]
+                            mark_failed(key, f"Rejected: {reason}", "❌ Rejected")
                         del pending[key]
                     elif found_ok is not None:
                         status = str(found_ok.get("status") or "").lower()
@@ -1248,60 +1344,35 @@ def _run_batch_verification(
                                 label = "✅ Already Uploaded"
                             else:
                                 label = "✅ Already Exists"
-                        elif status == "pending":
+                        elif status in ("pending", "processing"):
                             label = "✅ Uploaded (Pending Review)"
                         else:
                             label = "✅ Uploaded"
                         progress_callback(key, label, 1.0, current=size, total=size, speed=0.0, eta=0.0)
                         del pending[key]
 
-            if pending:
-                public_list = None
-                try:
-                    fc = verify_session.get(f"{base_check_url}?_t={int(time.time())}", timeout=10)
-                    _raise_for_auth_response(fc)
-                    if fc.status_code == 200:
-                        raw_pub = fc.json()
-                        if isinstance(raw_pub, dict):
-                            public_list = raw_pub.get("volumes", raw_pub.get("chapters", []))
-                        elif isinstance(raw_pub, list):
-                            public_list = raw_pub
-                except SessionExpiredError:
-                    raise
-                except Exception as e:
-                    logging.debug("batch verification public fallback error: %s", e)
-
-                if isinstance(public_list, list):
-                    for key, rec in list(pending.items()):
-                        size = rec.get("size", 1)
-                        matched_num = False
-                        matched_attr = False
-                        for item in public_list:
-                            if not isinstance(item, dict):
-                                continue
-                            m_num, m_attr = _match_uploaded_item(
-                                item, upload_type, rec["number"], None,
-                                rec.get("group_ids") or [], rec.get("scanlator_name"),
-                            )
-                            if m_num:
-                                matched_num = True
-                            if m_attr:
-                                matched_attr = True
-                                break
-                        if matched_attr:
-                            label = "✅ Already Exists" if rec.get("already_exists") else "✅ Uploaded"
-                            progress_callback(key, label, 1.0, current=size, total=size, speed=0.0, eta=0.0)
-                            del pending[key]
-                        elif rec.get("already_exists") and matched_num:
-                            progress_callback(key, "✅ Already Exists", 1.0, current=size, total=size, speed=0.0, eta=0.0)
-                            del pending[key]
+            for key, rec in list(pending.items()):
+                if not rec.get("already_exists") or key in public_checked:
+                    continue
+                public_checked.add(key)
+                outcome = _check_public_duplicate(
+                    verify_session, base_check_url, upload_type, rec, current_user_id
+                )
+                if outcome is not None:
+                    kind, text = outcome
+                    size = rec.get("size", 1)
+                    if kind == "ok":
+                        progress_callback(key, text, 1.0, current=size, total=size, speed=0.0, eta=0.0)
+                    else:
+                        mark_failed(key, text, "❌ Already exists")
+                    del pending[key]
 
             if not pending:
                 return
             for key, rec in pending.items():
                 size = rec.get("size", 1)
                 progress_callback(key, f"Verifying... ({elapsed}s)", 1.0, current=size, total=size, speed=0.0, eta=0.0)
-            if not _interruptible_sleep(RETRY_DELAY, abort_event):
+            if not _interruptible_sleep(VERIFY_POLL_SECONDS, abort_event):
                 return
     finally:
         verify_session.close()
@@ -1416,6 +1487,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
     shared_upload_session = build_shared_upload_session(req_session)
     pending_complete_events = []
     verified_candidates = []
+    upload_start_ts = time.time()
 
     def mark_failed(name, reason, status):
         progress_callback(name, status, 1.0)
@@ -1586,6 +1658,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             pause_event, resume_hint, fc,
                             True, thread_count,
                             stitch_spreads, on_offset=on_file_offset,
+                            defer_verification=(not skip_verification and verify_timeout > 0),
                         )
                         futures[future] = f
 
@@ -1705,6 +1778,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     req_session, verified_candidates, manga_id, upload_type,
                     verify_timeout, current_user_id, is_group_upload,
                     abort_event, progress_callback, on_batch_event, mark_failed,
+                    since=upload_start_ts,
                 )
             except SessionExpiredError as e:
                 session_expired = True
