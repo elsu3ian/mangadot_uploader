@@ -132,6 +132,7 @@ import io
 import os
 import re
 import sys
+import html
 import json
 import queue
 import base64
@@ -622,6 +623,15 @@ TOKENS_SCHEMA_VERSION = 1
 _TOKEN_SECRET_RE = re.compile(r"\bmdot_[A-Za-z0-9_-]{6,}\b")
 
 
+def clean_token(token):
+    """Sanitizes a pasted upload token (strips quotes, whitespace, newlines, and Bearer prefix)."""
+    t = re.sub(r"[\r\n]+", "", str(token or "")).strip()
+    t = t.strip("'\"").strip()
+    if t.lower().startswith("bearer "):
+        t = t[7:].strip().strip("'\"").strip()
+    return t
+
+
 def mask_token(token):
     """Masks an upload token for safe UI/log display ('mdot_xxxx...yyyy')."""
     t = str(token or "").strip()
@@ -667,7 +677,7 @@ def _next_token_id(tokens_map):
 def _normalize_token_entry(tid, raw):
     if not isinstance(raw, dict):
         return None
-    secret = str(raw.get("token") or "").strip()
+    secret = clean_token(raw.get("token"))
     if not secret:
         return None
     name = str(raw.get("name") or raw.get("label") or "").strip()
@@ -800,7 +810,7 @@ def _apply_probe_result(entry, username, user_id, reason, status_code):
 
 
 def add_token(name, raw_token, verify=True, path=None, session=None, make_active=False):
-    secret = str(raw_token or "").strip()
+    secret = clean_token(raw_token)
     if not secret:
         raise ValueError("Upload token cannot be empty.")
     clean_name = str(name or "").strip()
@@ -875,7 +885,7 @@ def mark_session_token_status(session, status, status_message=None, path=None):
     auth_hdr = str(session.headers.get("Authorization") or "").strip()
     if not auth_hdr.lower().startswith("bearer "):
         return None
-    secret = auth_hdr[7:].strip()
+    secret = clean_token(auth_hdr)
     if not secret:
         return None
     with _TOKENS_LOCK:
@@ -4052,7 +4062,7 @@ def validate_token(token, session=None, proxies=None, verify=True, timeout=(10, 
     """Validates a MangaDot upload token (Bearer) via GET /api/profile with Firefox Gecko UA.
     Returns (username, user_id, reason, status_code).
     """
-    tok = str(token or "").strip()
+    tok = clean_token(token)
     if not tok:
         return None, None, "Empty upload token", 0
     owns = session is None
@@ -4094,9 +4104,66 @@ def validate_session(session):
         logging.debug("validate_session: unexpected (non-JSON) response: %s", e)
     return None, None
 
+def _clean_search_title(val):
+    if isinstance(val, dict):
+        val = val.get("en") or (next(iter(val.values())) if val else "")
+    txt = str(val or "").strip()
+    if not txt:
+        return ""
+    txt = html.unescape(txt)
+    txt = re.sub(r"<[^>]*>", "", txt)
+    return txt.strip()
+
+
+def _dedupe_manga_results(mangas):
+    seen = set()
+    return [m for m in mangas if not (m["id"] in seen or seen.add(m["id"]))]
+
+
 def search_manga(query, session):
+    """Searches MangaDot via /api/search with filters=off, falling back to /search.data."""
     try:
-        res = session.get(f"{BASE_URL}/search.data", params={"search": query}, timeout=(10, 30))
+        res = session.get(
+            f"{BASE_URL}/api/search",
+            params={
+                "search": query,
+                "sortBy": "relevance",
+                "sortOrder": "desc",
+                "limit": 28,
+                "filters": "off",
+            },
+            timeout=(10, 30),
+        )
+        if res.status_code == 200:
+            data = res.json()
+            items = data.get("manga_list") if isinstance(data, dict) else None
+            if isinstance(items, list):
+                mangas = []
+                for item in items:
+                    if not isinstance(item, dict) or "id" not in item or "title" not in item:
+                        continue
+                    mid = item["id"]
+                    if isinstance(mid, str) and mid.isdigit():
+                        mid = int(mid)
+                    if not isinstance(mid, int):
+                        continue
+                    mangas.append({
+                        "id": mid,
+                        "title": _clean_search_title(item.get("title")),
+                        "photo": item.get("photo", ""),
+                        "year": item.get("year"),
+                        "status": item.get("status"),
+                    })
+                return _dedupe_manga_results(mangas)
+    except (requests.exceptions.RequestException, json.JSONDecodeError, ValueError) as e:
+        logging.debug("search_manga(/api/search): falling back to /search.data: %s", e)
+
+    try:
+        res = session.get(
+            f"{BASE_URL}/search.data",
+            params={"search": query, "filters": "off"},
+            timeout=(10, 30),
+        )
         if res.status_code != 200: return []
         arr = res.json()
     except requests.exceptions.RequestException as e:
@@ -4135,8 +4202,7 @@ def search_manga(query, session):
                         "The search.data response schema may have changed.", raw_item_count)
         print_warning("Search returned results but could not be decoded. The site API may have changed.")
 
-    seen = set()
-    return [m for m in mangas if not (m["id"] in seen or seen.add(m["id"]))]
+    return _dedupe_manga_results(mangas)
 
 def search_groups(query, session):
     try:

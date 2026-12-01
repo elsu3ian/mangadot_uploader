@@ -42,6 +42,11 @@ def get_tokens_path(custom_path: Optional[str] = None) -> Path:
     return config_mod.CACHE_DIR / "upload_tokens.json"
 
 
+def clean_token(token: Optional[str]) -> str:
+    """Sanitizes a pasted upload token (strips quotes, whitespace, and Bearer prefix)."""
+    return util.clean_token(token)
+
+
 def mask_token(token: Optional[str]) -> str:
     """Masks an upload token for safe UI/log/sidebar display ('mdot_xxxx...yyyy')."""
     return util.mask_token(token)
@@ -73,7 +78,7 @@ def get_token_display_name(entry: Dict[str, Any]) -> str:
 def _normalize_token_entry(tid: str, raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
-    secret = str(raw.get("token") or "").strip()
+    secret = clean_token(raw.get("token"))
     if not secret:
         return None
     name = str(raw.get("name") or raw.get("label") or "").strip()
@@ -242,7 +247,7 @@ def add_token(
     debug_enabled: bool = False,
 ) -> Dict[str, Any]:
     """Adds (or updates by matching secret) a named upload token. Unlimited count."""
-    secret = str(raw_token or "").strip()
+    secret = clean_token(raw_token)
     if not secret:
         raise ValueError("Upload token cannot be empty.")
     clean_name = str(name or "").strip()
@@ -394,7 +399,7 @@ def mark_session_token_status(
     auth_hdr = str(session.headers.get("Authorization") or "").strip()
     if not auth_hdr.lower().startswith("bearer "):
         return None
-    secret = auth_hdr[7:].strip()
+    secret = clean_token(auth_hdr)
     if not secret:
         return None
     with _TOKENS_LOCK:

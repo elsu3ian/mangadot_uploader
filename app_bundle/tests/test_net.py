@@ -87,5 +87,62 @@ class UploadHistoryApiTest(unittest.TestCase):
         self.assertEqual(items[1]["chapter_number"], "2.0")
 
 
+class SearchMangaFiltersOffTest(unittest.TestCase):
+    def test_gui_search_manga_prefers_api_search_with_filters_off(self):
+        mock_session = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "manga_list": [
+                {"id": 42, "title": "<b>Solo &amp; Leveling</b>", "photo": "/p.jpg", "year": 2020, "status": "Ongoing"},
+                {"id": 42, "title": "Duplicate", "photo": ""},
+            ]
+        }
+        mock_session.get.return_value = mock_resp
+
+        results = net.search_manga("Solo", mock_session)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], 42)
+        self.assertEqual(results[0]["title"], "Solo & Leveling")
+        call_args = mock_session.get.call_args
+        self.assertIn("/api/search", call_args.args[0])
+        self.assertEqual(call_args.kwargs["params"]["filters"], "off")
+        self.assertEqual(call_args.kwargs["params"]["search"], "Solo")
+
+    def test_gui_search_manga_fallback_to_search_data_with_filters_off(self):
+        mock_session = MagicMock()
+        api_resp = MagicMock()
+        api_resp.status_code = 404
+        legacy_resp = MagicMock()
+        legacy_resp.status_code = 200
+        legacy_resp.json.return_value = ["id", "title", {"_0": 3, "_1": 4}, 101, "Nano Machine"]
+        mock_session.get.side_effect = [api_resp, legacy_resp]
+
+        results = net.search_manga("Nano", mock_session)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], 101)
+        self.assertEqual(results[0]["title"], "Nano Machine")
+        fallback_call = mock_session.get.call_args_list[1]
+        self.assertIn("/search.data", fallback_call.args[0])
+        self.assertEqual(fallback_call.kwargs["params"], {"search": "Nano", "filters": "off"})
+
+    def test_cli_search_manga_uses_filters_off(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import mangadot as cli_mod
+
+        mock_session = MagicMock()
+        api_resp = MagicMock()
+        api_resp.status_code = 200
+        api_resp.json.return_value = {"manga_list": [{"id": 7, "title": "Test &amp; Manga", "status": "Ongoing"}]}
+        mock_session.get.return_value = api_resp
+
+        results = cli_mod.search_manga("Test", mock_session)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["title"], "Test & Manga")
+        self.assertEqual(mock_session.get.call_args.kwargs["params"]["filters"], "off")
+
+
 if __name__ == "__main__":
     unittest.main()

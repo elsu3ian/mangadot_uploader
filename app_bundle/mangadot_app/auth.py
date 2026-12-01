@@ -888,7 +888,7 @@ def validate_token(token, session=None, proxies=None, verify=True, debug_enabled
 
     Returns (username, user_id, reason, status_code).
     """
-    tok = str(token or "").strip()
+    tok = util.clean_token(token)
     if not tok:
         return None, None, "Empty upload token", 0
     owns = session is None

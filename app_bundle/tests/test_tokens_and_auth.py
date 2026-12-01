@@ -178,6 +178,22 @@ class TokensAndAuthTest(unittest.TestCase):
         self.assertEqual(ctx403.exception.status_code, 403)
         self.assertTrue(ctx403.exception.is_cf_challenge)
 
+    def test_clean_token_strips_quotes_whitespace_and_bearer(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import mangadot as cli_mod
+
+        for fn in (util.clean_token, tokens.clean_token, cli_mod.clean_token):
+            self.assertEqual(fn("  mdot_abc123  "), "mdot_abc123")
+            self.assertEqual(fn('"Bearer mdot_abc123"'), "mdot_abc123")
+            self.assertEqual(fn("bearer 'mdot_abc123'\n"), "mdot_abc123")
+            self.assertEqual(fn(""), "")
+
+        entry = tokens.add_token("Quoted", '  "Bearer mdot_cleaned_999"  ', verify=False, path=self.tokens_path)
+        stored = tokens.get_token(entry["id"], path=self.tokens_path)
+        self.assertEqual(stored["token"], "mdot_cleaned_999")
+
     def test_uploader_distinguishes_401_vs_403_cf_on_session_expired(self):
         sess = requests.Session()
         events = []

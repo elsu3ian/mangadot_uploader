@@ -2,6 +2,7 @@
 import os
 import re
 import sys
+import html
 import json
 import platform
 import subprocess
@@ -797,10 +798,91 @@ def fetch_profile_stats(session, username=None):
         "streak": stats.get("streak") or profile.get("streak", 0),
     }
 
+def _clean_search_title(val) -> str:
+    txt = _unpack_str(val)
+    if not txt:
+        return ""
+    txt = html.unescape(txt)
+    txt = re.sub(r"<[^>]*>", "", txt)
+    return txt.strip()
+
+
+def _dedupe_manga_results(mangas):
+    seen = set()
+    return [m for m in mangas if not (m["id"] in seen or seen.add(m["id"]))]
+
+
+def _decode_search_data_payload(arr):
+    if not isinstance(arr, list):
+        return []
+    mangas = []
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        decoded = {}
+        for k, v in item.items():
+            if k.startswith("_") and k[1:].isdigit():
+                key_idx = int(k[1:])
+                if (
+                    key_idx < len(arr)
+                    and isinstance(arr[key_idx], str)
+                    and isinstance(v, int)
+                    and 0 <= v < len(arr)
+                ):
+                    decoded[arr[key_idx]] = arr[v]
+            else:
+                decoded[k] = v
+        if "id" in decoded and "title" in decoded and isinstance(decoded["id"], int):
+            mangas.append(decoded)
+    return _dedupe_manga_results(mangas)
+
+
 def search_manga(query, session):
+    """Searches MangaDot via /api/search with filters=off, falling back to /search.data."""
     try:
-        res = session.get(f"{BASE_URL}/search.data", params={"search": query}, timeout=(10, 30))
-        if res.status_code != 200: return []
+        res = session.get(
+            f"{BASE_URL}/api/search",
+            params={
+                "search": query,
+                "sortBy": "relevance",
+                "sortOrder": "desc",
+                "limit": 28,
+                "filters": "off",
+            },
+            timeout=(10, 30),
+        )
+        if res.status_code == 200:
+            data = res.json()
+            items = data.get("manga_list") if isinstance(data, dict) else None
+            if isinstance(items, list):
+                mangas = []
+                for item in items:
+                    if not isinstance(item, dict) or "id" not in item or "title" not in item:
+                        continue
+                    mid = item["id"]
+                    if isinstance(mid, str) and mid.isdigit():
+                        mid = int(mid)
+                    if not isinstance(mid, int):
+                        continue
+                    mangas.append({
+                        "id": mid,
+                        "title": _clean_search_title(item.get("title")),
+                        "photo": item.get("photo", ""),
+                        "year": item.get("year"),
+                        "status": item.get("status"),
+                    })
+                return _dedupe_manga_results(mangas)
+    except (requests.exceptions.RequestException, json.JSONDecodeError, ValueError) as e:
+        logging.debug("search_manga(/api/search): falling back to /search.data: %s", e)
+
+    try:
+        res = session.get(
+            f"{BASE_URL}/search.data",
+            params={"search": query, "filters": "off"},
+            timeout=(10, 30),
+        )
+        if res.status_code != 200:
+            return []
         arr = res.json()
     except requests.exceptions.RequestException as e:
         logging.error(f"Network error while searching for manga: {e}")
@@ -809,31 +891,7 @@ def search_manga(query, session):
         logging.error(f"Search returned an unreadable response: {e}")
         return []
 
-    mangas = []
-    if not isinstance(arr, list): return []
-
-    raw_item_count = sum(1 for item in arr if isinstance(item, dict))
-    for item in arr:
-        if not isinstance(item, dict): continue
-        decoded = {}
-        for k, v in item.items():
-            if k.startswith('_') and k[1:].isdigit():
-                key_idx = int(k[1:])
-                if (
-                    key_idx < len(arr)
-                    and isinstance(arr[key_idx], str)
-                    and isinstance(v, int)
-                    and 0 <= v < len(arr)
-                ):
-                    key_str = arr[key_idx]
-                    val     = arr[v]
-                    decoded[key_str] = val
-            else:
-                decoded[k] = v
-        if "id" in decoded and "title" in decoded and isinstance(decoded["id"], int): mangas.append(decoded)
-
-    seen = set()
-    return [m for m in mangas if not (m["id"] in seen or seen.add(m["id"]))]
+    return _decode_search_data_payload(arr)
 
 def _normalize_mangabaka_url(url_or_id):
     if not url_or_id:

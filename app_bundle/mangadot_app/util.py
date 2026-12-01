@@ -84,6 +84,15 @@ def fmt_duration(seconds) -> str:
     return f"{s}s"
 
 
+def clean_token(token) -> str:
+    """Sanitizes a pasted upload token (strips quotes, whitespace, newlines, and Bearer prefix)."""
+    t = re.sub(r"[\r\n]+", "", str(token or "")).strip()
+    t = t.strip("'\"").strip()
+    if t.lower().startswith("bearer "):
+        t = t[7:].strip().strip("'\"").strip()
+    return t
+
+
 def mask_token(token) -> str:
     """Masks an upload token for safe UI/API/log display (e.g. 'mdot_jIyj...cFxd')."""
     t = str(token or "").strip()
