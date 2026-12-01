@@ -385,7 +385,8 @@ def db_record_series(manga_id, title, alt_titles=None, origin=None,
 
 
 def db_update_series_metadata(manga_id, metadata):
-    """Updates metadata (title, alt_titles, origin, cover_url) for a recorded series."""
+    """Updates metadata (title, alt_titles, origin, cover_url) for a recorded series.
+    Creates a db['series'] entry if this manga only existed in legacy db['uploaded']."""
     if not manga_id or not metadata:
         return
     db = load_db()
@@ -393,10 +394,47 @@ def db_update_series_metadata(manga_id, metadata):
     m_str = str(manga_id).strip()
     entry = series_map.get(m_str)
     if not entry:
-        return
+        groups = []
+        uploaded_chapters = []
+        seen_chs = set()
+        for target_key, ch_list in db.get("uploaded", {}).items():
+            parts = target_key.split("|")
+            if not parts or parts[0].strip() != m_str:
+                continue
+            if len(parts) > 3 and parts[3] and parts[3] != "none" and parts[3] not in groups:
+                groups.append(parts[3])
+            for c in ch_list or []:
+                c_str = _chapter_number_key(c)
+                if c_str and c_str not in seen_chs:
+                    seen_chs.add(c_str)
+                    uploaded_chapters.append(c_str)
+        try:
+            uploaded_chapters = sorted(uploaded_chapters, key=lambda x: float(x))
+        except (ValueError, TypeError):
+            uploaded_chapters = sorted(uploaded_chapters)
+        entry = {
+            "manga_id": int(m_str) if m_str.isdigit() else m_str,
+            "title": f"Manga #{m_str}",
+            "alt_titles": [],
+            "origin": "N/A",
+            "mangadot_url": f"https://mangadot.net/manga/{m_str}",
+            "user_uploads_url": f"https://mangadot.net/manga/{m_str}",
+            "groups": groups,
+            "total_chapters": len(uploaded_chapters),
+            "uploaded_chapters": uploaded_chapters,
+            "cover_url": "",
+            "username": "",
+            "last_uploaded_at": "Historical" if uploaded_chapters else time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        series_map[m_str] = entry
+
     for k in ("title", "alt_titles", "origin", "cover_url", "mangadot_url", "user_uploads_url"):
-        if k in metadata and metadata[k]:
-            entry[k] = metadata[k]
+        val = metadata.get(k)
+        if not val:
+            continue
+        if k == "title" and val == "Unknown Title" and entry.get("title") and not str(entry["title"]).startswith("Manga #"):
+            continue
+        entry[k] = val
     save_db(db)
 
 

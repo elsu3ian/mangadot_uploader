@@ -3359,15 +3359,16 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
         logging.debug("fetch_uploads_page error: %s", e)
         return {}
 
-def fetch_my_uploads(session, manga_id=None, upload_type=None, language=None, limit=100, max_pages=5):
+def fetch_my_uploads(session, manga_id=None, upload_type=None, language=None, limit=100, max_pages=5, sort="number_desc"):
     """All of the member's uploads matching the filters, following pagination
     (a single page used to hide older entries on busy titles). Includes
     uploads still awaiting moderation. Mirrors the GUI's net.fetch_my_uploads."""
     entries = []
     page = 1
-    while page <= max_pages:
+    cap = 500 if max_pages is None else max_pages
+    while page <= cap:
         data = fetch_uploads_page(session, page=page, limit=limit, manga_id=manga_id,
-                                  upload_type=upload_type, language=language)
+                                  upload_type=upload_type, language=language, sort=sort)
         if not isinstance(data, dict):
             break
         batch = data.get("uploads") or []

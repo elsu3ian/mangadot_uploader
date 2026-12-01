@@ -2,8 +2,10 @@
 """
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 # Ensure offscreen Qt
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -13,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtWidgets import QApplication
 
 from mangadot_app import config as config_mod
-from mangadot_app.gui.upload_history_dialog import UploadHistoryDialog
+from mangadot_app import net
+from mangadot_app.gui.upload_history_dialog import UploadHistoryDialog, _ApiSyncWorker
 
 
 class UploadHistoryDialogTest(unittest.TestCase):
@@ -21,8 +24,22 @@ class UploadHistoryDialogTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp_dir = Path(self._tmp.name)
+        for attr, val in {
+            "CACHE_DIR": tmp_dir,
+            "CONFIG_PATH": tmp_dir / ".mangadot_uploader.json",
+            "DB_PATH": tmp_dir / "upload_history_db.json",
+            "PAUSED_UPLOAD_PATH": tmp_dir / "paused_upload.json",
+        }.items():
+            p = patch.object(config_mod, attr, val)
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_dialog_creation_and_search_filter(self):
-        # Seed test data
+        # Seed test data in isolated TemporaryDirectory DB
         config_mod.db_record_series(
             manga_id=98765,
             title="Tower of Testing",
@@ -60,40 +77,77 @@ class UploadHistoryDialogTest(unittest.TestCase):
         self.assertEqual(picker.username, "elsu")
         picker.close()
 
-    def test_api_sync_worker_cloud_uploads(self):
-        from unittest.mock import patch, MagicMock
-        from mangadot_app.gui.upload_history_dialog import _ApiSyncWorker
-
+    def test_api_sync_worker_cloud_uploads_and_nested_groups(self):
         mock_uploads = [
             {
                 "manga_id": 55555,
-                "manga_title": "Cloud Manga",
+                "manga_title": "Sample Sync Series",
                 "chapter_number": "10",
                 "type": "chapter",
                 "language": "en",
-                "group_name": "CloudScan",
+                "groups": [{"id": 10, "name": "Asura Scans"}],
             },
             {
                 "manga_id": 55555,
-                "manga_title": "Cloud Manga",
+                "manga_title": "Sample Sync Series",
                 "chapter_number": "11",
                 "type": "chapter",
                 "language": "en",
-                "group_name": "CloudScan",
+                "groups": [{"id": 10, "name": "Asura Scans"}],
             }
         ]
+        done_args = []
+        with patch("mangadot_app.net.fetch_my_uploads", return_value=mock_uploads) as mock_fetch, \
+             patch("mangadot_app.net.fetch_manga_full_details", return_value={"title": "Sample Sync Series", "origin": "KR"}):
+            worker = _ApiSyncWorker(series_list=[], session=MagicMock(), username="elsu")
+            worker.finished.connect(lambda msg, err: done_args.append((msg, err)))
+            worker.run()
 
-        with patch("mangadot_app.net.fetch_my_uploads", return_value=mock_uploads):
-            with patch("mangadot_app.net.fetch_manga_full_details", return_value={"title": "Cloud Manga", "origin": "KR"}):
-                worker = _ApiSyncWorker(series_list=[], session=MagicMock(), username="elsu")
-                worker.run()
-
+        self.assertIsNone(mock_fetch.call_args.kwargs.get("max_pages"))
+        self.assertEqual(mock_fetch.call_args.kwargs.get("sort"), "date_desc")
+        self.assertEqual(len(done_args), 1)
+        self.assertFalse(done_args[0][1])
         series = config_mod.get_all_tracked_series()
         cloud_m = next((s for s in series if s.get("manga_id") == 55555), None)
         self.assertIsNotNone(cloud_m)
-        self.assertEqual(cloud_m["title"], "Cloud Manga")
+        self.assertEqual(cloud_m["title"], "Sample Sync Series")
+        self.assertEqual(cloud_m["groups"], ["Asura Scans"])
         self.assertIn("10", cloud_m.get("uploaded_chapters", []))
         self.assertIn("11", cloud_m.get("uploaded_chapters", []))
+
+    def test_legacy_uploaded_stub_persists_when_enriched(self):
+        db = config_mod.load_db()
+        db["uploaded"]["43959|chapter|en|2797"] = [1, 2]
+        config_mod.save_db(db)
+
+        config_mod.db_update_series_metadata(43959, {"title": "Real Manga Title", "origin": "JP"})
+        series = config_mod.get_all_tracked_series()
+        row = next((s for s in series if s.get("manga_id") == 43959), None)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["title"], "Real Manga Title")
+        self.assertEqual(row["origin"], "JP")
+        self.assertEqual(row["uploaded_chapters"], ["1", "2"])
+
+    def test_sync_auth_error_surfaces_clearly(self):
+        done_args = []
+        with patch("mangadot_app.net.fetch_my_uploads", side_effect=net.SessionExpiredError("HTTP 401 (bad token)", status_code=401)):
+            worker = _ApiSyncWorker(series_list=[], session=MagicMock(), username="elsu")
+            worker.finished.connect(lambda msg, err: done_args.append((msg, err)))
+            worker.run()
+        self.assertEqual(len(done_args), 1)
+        self.assertTrue(done_args[0][1])
+        self.assertIn("401", done_args[0][0])
+
+    def test_fetch_my_uploads_uncapped_pagination_uses_date_desc(self):
+        mock_sess = MagicMock()
+        with patch("mangadot_app.net.fetch_uploads_page", side_effect=[
+            {"uploads": [{"id": 1}], "pagination": {"total_pages": 2}},
+            {"uploads": [{"id": 2}], "pagination": {"total_pages": 2}},
+        ]) as mock_page:
+            items = net.fetch_my_uploads(mock_sess, max_pages=None, sort="date_desc")
+        self.assertEqual(len(items), 2)
+        self.assertEqual(mock_page.call_count, 2)
+        self.assertEqual(mock_page.call_args.kwargs.get("sort"), "date_desc")
 
 
 if __name__ == "__main__":

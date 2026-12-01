@@ -27,7 +27,7 @@ class _ApiSyncWorker(QObject):
     """Background worker to fetch user's live uploads from MangaDot's cloud API (/api/uploads/mine)
     and enrich series metadata without freezing UI."""
     progress = Signal(int, int, str)  # current, total, title
-    finished = Signal()
+    finished = Signal(str, bool)      # status_message, had_error
 
     def __init__(self, series_list: List[Dict[str, Any]], session=None, username: str = ""):
         super().__init__()
@@ -45,35 +45,52 @@ class _ApiSyncWorker(QObject):
         if sess is None:
             sess = requests.Session()
 
-        # Step 1: Query MangaDot cloud uploads (/api/uploads/mine)
+        # Step 1: Query MangaDot cloud uploads (/api/uploads/mine) across all pages
         self.progress.emit(0, 0, "Querying MangaDot /api/uploads/mine...")
         cloud_uploads = []
+        sync_error = None
+        synced_series = 0
+        synced_uploads = 0
         try:
-            cloud_uploads = net.fetch_my_uploads(sess, limit=100, max_pages=15)
+            cloud_uploads = net.fetch_my_uploads(sess, limit=100, max_pages=None, sort="date_desc")
+        except (net.SessionExpiredError, net.ApiProblemError) as e:
+            sync_error = str(e)
+            logging.warning("_ApiSyncWorker: /api/uploads/mine auth/API error: %s", e)
         except Exception as e:
+            sync_error = f"{type(e).__name__}: {e}"
             logging.debug("_ApiSyncWorker: fetch_my_uploads error: %s", e)
 
         if cloud_uploads and not self._stopped:
+            synced_uploads = len(cloud_uploads)
             # Group uploads by manga_id
             by_manga: Dict[Any, Dict[str, Any]] = {}
             for u in cloud_uploads:
-                mid = u.get("manga_id")
+                if not isinstance(u, dict):
+                    continue
+                manga_obj = u.get("manga") if isinstance(u.get("manga"), dict) else {}
+                mid = u.get("manga_id") or manga_obj.get("id")
                 if not mid:
                     continue
                 m_entry = by_manga.setdefault(mid, {
                     "manga_id": mid,
-                    "title": u.get("manga_title") or f"Manga #{mid}",
+                    "title": u.get("manga_title") or manga_obj.get("title") or f"Manga #{mid}",
                     "groups": set(),
                     "chapters": set(),
-                    "origin": u.get("language") or "N/A",
+                    "origin": None,
                 })
-                grp = u.get("group_name") or u.get("scanlator_name")
+                grp = u.get("group_name") or u.get("scanlator_name") or u.get("scanlator")
                 if grp:
-                    m_entry["groups"].add(grp)
+                    m_entry["groups"].add(str(grp).strip())
+                for g in (u.get("groups") or []):
+                    if isinstance(g, dict) and g.get("name"):
+                        m_entry["groups"].add(str(g["name"]).strip())
+                    elif isinstance(g, str) and g.strip():
+                        m_entry["groups"].add(g.strip())
                 ch_num = u.get("volume_number") if u.get("type") == "volume" else u.get("chapter_number")
                 if ch_num is not None:
                     m_entry["chapters"].add(str(ch_num))
 
+            synced_series = len(by_manga)
             for mid, m_data in by_manga.items():
                 if self._stopped:
                     break
@@ -81,37 +98,48 @@ class _ApiSyncWorker(QObject):
                     manga_id=mid,
                     title=m_data["title"],
                     origin=m_data.get("origin"),
-                    groups=list(m_data["groups"]),
+                    groups=sorted(m_data["groups"]),
                     chapters_pushed=list(m_data["chapters"]),
                     username=self.username or None,
                 )
 
         # Step 2: Fetch full details for all recorded series to enrich metadata
-        current_tracked = config_mod.get_all_tracked_series()
-        total = len(current_tracked)
-        for idx, item in enumerate(current_tracked):
-            if self._stopped:
-                break
-            mid = item.get("manga_id")
-            if not mid:
-                continue
+        enriched = 0
+        if not sync_error and not self._stopped:
+            current_tracked = config_mod.get_all_tracked_series()
+            total = len(current_tracked)
+            for idx, item in enumerate(current_tracked):
+                if self._stopped:
+                    break
+                mid = item.get("manga_id")
+                if not mid:
+                    continue
 
-            self.progress.emit(idx + 1, total, item.get("title") or f"Manga #{mid}")
-            try:
-                details = net.fetch_manga_full_details(mid, sess)
-                if details:
-                    updates = {
-                        "title": details.get("title"),
-                        "alt_titles": details.get("alt_titles") or ([details.get("alt_title")] if details.get("alt_title") else []),
-                        "origin": details.get("origin"),
-                        "cover_url": details.get("cover_url"),
-                        "mangadot_url": details.get("manga_url"),
-                    }
-                    config_mod.db_update_series_metadata(mid, updates)
-            except Exception as e:
-                logging.debug("Sync worker error for %s: %s", mid, e)
+                self.progress.emit(idx + 1, total, item.get("title") or f"Manga #{mid}")
+                try:
+                    details = net.fetch_manga_full_details(mid, sess)
+                    if details:
+                        updates = {
+                            "title": details.get("title"),
+                            "alt_titles": details.get("alt_titles") or ([details.get("alt_title")] if details.get("alt_title") else []),
+                            "origin": details.get("origin"),
+                            "cover_url": details.get("cover_url"),
+                            "mangadot_url": details.get("manga_url"),
+                        }
+                        config_mod.db_update_series_metadata(mid, updates)
+                        enriched += 1
+                except Exception as e:
+                    logging.debug("Sync worker error for %s: %s", mid, e)
 
-        self.finished.emit()
+        if sync_error:
+            self.finished.emit(f"Sync failed: {sync_error}", True)
+        elif self._stopped:
+            self.finished.emit("MangaDot sync stopped.", False)
+        else:
+            self.finished.emit(
+                f"Synced {synced_series} series ({synced_uploads} uploads) · {enriched} enriched.",
+                False,
+            )
 
 
 class UploadHistoryPanel(QWidget):
@@ -453,10 +481,11 @@ class UploadHistoryPanel(QWidget):
         else:
             self._set_status(title)
 
-    def _on_sync_finished(self):
+    def _on_sync_finished(self, status_message: str = "", had_error: bool = False):
         self.btn_sync.setEnabled(True)
-        self._set_status("MangaDot sync finished.")
-        
+        msg = status_message or "MangaDot sync finished."
+        self._set_status(msg)
+
         if self._sync_thread is not None:
             self._sync_thread.quit()
             self._sync_thread.wait(2000)
@@ -465,6 +494,10 @@ class UploadHistoryPanel(QWidget):
 
         # Reload table with updated metadata
         self._load_data()
+        if status_message:
+            self._set_status(msg)
+        if had_error:
+            QMessageBox.warning(self, "MangaDot Sync Failed", msg)
 
     def stop_background_work(self):
         if self._sync_worker is not None:

@@ -1324,14 +1324,17 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
         return {}
 
 
-def fetch_my_uploads(session, manga_id=None, upload_type=None, language=None, limit=100, max_pages=5):
+def fetch_my_uploads(session, manga_id=None, upload_type=None, language=None, limit=100, max_pages=5, sort="number_desc"):
     """Fetches logged-in user's uploads from /api/uploads/mine.
-    Authoritative for recent uploads including those awaiting moderation."""
+    Authoritative for recent uploads including those awaiting moderation.
+    Pass max_pages=None to paginate through all available pages."""
     entries = []
     page = 1
-    while page <= max_pages:
+    cap = 500 if max_pages is None else max_pages
+    while page <= cap:
         data = fetch_uploads_page(session, page=page, limit=limit,
-                                  manga_id=manga_id, upload_type=upload_type, language=language)
+                                  manga_id=manga_id, upload_type=upload_type,
+                                  language=language, sort=sort)
         if not isinstance(data, dict):
             break
         batch = data.get("uploads") or []
