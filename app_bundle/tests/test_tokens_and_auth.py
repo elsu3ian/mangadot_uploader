@@ -260,6 +260,77 @@ class TokensAndAuthTest(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(calls, ["https://mangadot.net", "https://localhost"])
 
+    def test_settings_token_rows_ui_consistency(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from mangadot_app.gui import theme
+        from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+        from mangadot_app.gui.widgets import StatusPill
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        app.setStyleSheet(theme.stylesheet())
+
+        t1 = tokens.add_token(
+            "Primary", "mdot_active_1234567890",
+            verify=False, make_active=True, path=self.tokens_path,
+        )
+        t2 = tokens.add_token(
+            "Backup", "mdot_backup_0987654321",
+            verify=False, path=self.tokens_path,
+        )
+        store = tokens.load_tokens(path=self.tokens_path)
+        store["tokens"][t1["id"]].update({"status": "valid", "username": "elsu"})
+        tokens.save_tokens(store, path=self.tokens_path)
+
+        real_list = tokens.list_tokens(path=self.tokens_path)
+        active_entry = next(x for x in real_list if x["id"] == t1["id"])
+        with patch("mangadot_app.tokens.list_tokens", return_value=real_list), \
+             patch("mangadot_app.tokens.get_active_token", return_value=active_entry), \
+             patch("mangadot_app.tokens.get_active_token_id", return_value=t1["id"]), \
+             patch("mangadot_app.config.get_skip_profile_screen", return_value=False):
+            dlg = StartupSettingsDialog()
+            self.addCleanup(dlg.close)
+
+            self.assertEqual(dlg.token_list.count(), 2)
+            # Row 0 (active): no "[Active]" suffix clutter, no disabled "Active" button,
+            # has StatusPill("Active"), Verify(default/secondary), Rename(default/secondary), Delete(danger)
+            item0 = dlg.token_list.item(0)
+            self.assertGreaterEqual(item0.sizeHint().height(), 60)
+            row0 = dlg.token_list.itemWidget(item0)
+            self.assertEqual(row0.objectName(), "tokenRow")
+            self.assertNotEqual(row0.property("glass"), "true")
+
+            pills0 = [p.text() for p in row0.findChildren(StatusPill)]
+            self.assertEqual(pills0, ["Active", "valid"])
+
+            btns0 = [(b.text(), b.property("variant"), b.isEnabled()) for b in row0.findChildren(QPushButton)]
+            self.assertEqual(
+                btns0,
+                [("Verify", None, True), ("Rename", None, True), ("Delete", "danger", True)],
+            )
+
+            # Row 1 (inactive): shows "Use" primary button cleanly
+            item1 = dlg.token_list.item(1)
+            row1 = dlg.token_list.itemWidget(item1)
+            pills1 = [p.text() for p in row1.findChildren(StatusPill)]
+            self.assertEqual(pills1, ["unverified"])
+
+            btns1 = [(b.text(), b.property("variant"), b.isEnabled()) for b in row1.findChildren(QPushButton)]
+            self.assertEqual(
+                btns1,
+                [
+                    ("Use", "primary", True),
+                    ("Verify", None, True),
+                    ("Rename", None, True),
+                    ("Delete", "danger", True),
+                ],
+            )
+            # Every token row button must share the compact uniform 28px height
+            for btn in row0.findChildren(QPushButton) + row1.findChildren(QPushButton):
+                self.assertEqual(btn.minimumHeight(), 28)
+                self.assertEqual(btn.maximumHeight(), 28)
+
 
 if __name__ == "__main__":
     unittest.main()

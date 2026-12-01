@@ -426,6 +426,10 @@ QPushButton[variant="flat"]:hover {{
     color: {C.TEXT_PRIMARY};
     background-color: {GLASS_BG_HOVER};
 }}
+QPushButton[compact="true"] {{
+    padding: 3px 11px;
+    min-height: 20px;
+}}
 
 /* ====================== Line edits / spin boxes ====================== */
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
@@ -735,7 +739,7 @@ QListWidget#TransparentList::item {{
     background-color: {C.BG_SURFACE};
     border: 1px solid {C.BORDER};
     border-radius: {RADIUS_MD}px;
-    margin: 2px 0px 6px 0px;
+    margin: 0px 0px 6px 0px;
     padding: 0px;
 }}
 QListWidget#TransparentList::item:hover {{

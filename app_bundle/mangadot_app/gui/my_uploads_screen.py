@@ -403,15 +403,15 @@ class MyUploadsPage(QWidget):
 
             acts = QWidget()
             al = QHBoxLayout(acts)
-            al.setContentsMargins(4, 2, 4, 2)
-            al.setSpacing(2)
-            for label, glyph, tip, fn in (
-                    ("Open", "open", "Open the source link", lambda _=False, u=rem.get("source_url"): _open_url(u)),
-                    ("Edit", "edit", "Change this reminder", lambda _=False, r=row: self._edit_row(r)),
-                    ("", "delete", "Delete this reminder", lambda _=False, r=row: self._delete_row(r))):
-                b = action_button(label, "flat", glyph, tip)
-                b.setMinimumHeight(30)
-                b.setFixedHeight(30)
+            al.setContentsMargins(6, 4, 6, 4)
+            al.setSpacing(6)
+            for label, variant, glyph, tip, fn in (
+                    ("Open", "secondary", "open", "Open the source link", lambda _=False, u=rem.get("source_url"): _open_url(u)),
+                    ("Edit", "secondary", "edit", "Change this reminder", lambda _=False, r=row: self._edit_row(r)),
+                    ("", "danger", "delete", "Delete this reminder", lambda _=False, r=row: self._delete_row(r))):
+                b = action_button(label, variant, glyph, tip)
+                b.setProperty("compact", "true")
+                b.setFixedHeight(28)
                 al.addWidget(b)
                 b.clicked.connect(fn)
             self.table.setCellWidget(row, COL_ACTIONS, acts)

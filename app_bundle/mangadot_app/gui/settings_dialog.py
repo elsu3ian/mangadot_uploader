@@ -208,9 +208,9 @@ class StartupSettingsDialog(QDialog):
         self.token_list.setFrameShape(QFrame.NoFrame)
         self.token_list.setFocusPolicy(Qt.NoFocus)
         self.token_list.setSelectionMode(QListWidget.NoSelection)
-        self.token_list.setMinimumHeight(140)
-        self.token_list.setMaximumHeight(190)
-        self.token_list.setSpacing(4)
+        self.token_list.setMinimumHeight(150)
+        self.token_list.setMaximumHeight(220)
+        self.token_list.setSpacing(6)
         layout.addWidget(self.token_list, 1)
 
     def _build_network_tab(self):
@@ -387,18 +387,20 @@ class StartupSettingsDialog(QDialog):
         for t in toks:
             is_active = t["id"] == active_id
             item = QListWidgetItem()
-            item.setSizeHint(QSize(0, 50) if hasattr(item, "setSizeHint") else None)
+            if hasattr(item, "setSizeHint"):
+                item.setSizeHint(QSize(0, 62))
 
             row_frame = QFrame()
-            row_frame.setProperty("glass", "true")
+            row_frame.setObjectName("tokenRow")
+            row_frame.setProperty("active", "true" if is_active else "false")
+            row_frame.setStyleSheet("QFrame#tokenRow { background: transparent; border: none; }")
             row = QHBoxLayout(row_frame)
-            row.setContentsMargins(10, 6, 10, 6)
+            row.setContentsMargins(12, 8, 12, 8)
             row.setSpacing(8)
 
             info_col = QVBoxLayout()
-            info_col.setSpacing(1)
-            title_txt = f"{t['name']}" + ("  [Active]" if is_active else "")
-            title_lbl = QLabel(title_txt)
+            info_col.setSpacing(2)
+            title_lbl = QLabel(str(t["name"]))
             title_lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
             sub_parts = [t["masked"]]
             if t.get("username"):
@@ -409,24 +411,36 @@ class StartupSettingsDialog(QDialog):
             info_col.addWidget(sub_lbl)
             row.addLayout(info_col, 1)
 
+            if is_active:
+                active_pill = StatusPill("Active", "info")
+                row.addWidget(active_pill)
+
             status = t.get("status", "unverified")
             pill = StatusPill(status, _TOKEN_STATUS_KIND.get(status, "neutral"))
             row.addWidget(pill)
 
-            use_btn = action_button("Active" if is_active else "Use", "primary" if not is_active else "secondary")
-            use_btn.setEnabled(not is_active)
-            use_btn.clicked.connect(lambda _=False, tid=t["id"]: self._on_activate_token(tid))
-            row.addWidget(use_btn)
+            if not is_active:
+                use_btn = action_button("Use", "primary")
+                use_btn.setProperty("compact", "true")
+                use_btn.setFixedHeight(28)
+                use_btn.clicked.connect(lambda _=False, tid=t["id"]: self._on_activate_token(tid))
+                row.addWidget(use_btn)
 
             ver_btn = action_button("Verify", "secondary")
+            ver_btn.setProperty("compact", "true")
+            ver_btn.setFixedHeight(28)
             ver_btn.clicked.connect(lambda _=False, tid=t["id"]: self._on_verify_token(tid))
             row.addWidget(ver_btn)
 
-            ren_btn = action_button("Rename", "flat")
+            ren_btn = action_button("Rename", "secondary")
+            ren_btn.setProperty("compact", "true")
+            ren_btn.setFixedHeight(28)
             ren_btn.clicked.connect(lambda _=False, tid=t["id"], cur=t["name"]: self._on_rename_token(tid, cur))
             row.addWidget(ren_btn)
 
             del_btn = action_button("Delete", "danger")
+            del_btn.setProperty("compact", "true")
+            del_btn.setFixedHeight(28)
             del_btn.clicked.connect(lambda _=False, tid=t["id"], cur=t["name"]: self._on_delete_token(tid, cur))
             row.addWidget(del_btn)
 

@@ -596,15 +596,15 @@ class UploadHistoryPanel(QWidget):
             act_layout.setSpacing(6)
 
             compact = bool(self._row_action)          # icon-only next to the extra button
-            btn_page = action_button("" if compact else "Series", "flat", "book", "Open the series page on MangaDot")
-            btn_page.setMinimumHeight(30)
-            btn_page.setFixedHeight(30)
+            btn_page = action_button("" if compact else "Series", "secondary", "book", "Open the series page on MangaDot")
+            btn_page.setProperty("compact", "true")
+            btn_page.setFixedHeight(28)
             btn_page.clicked.connect(lambda _, m=mid: webbrowser.open(f"https://mangadot.net/manga/{m}"))
             act_layout.addWidget(btn_page)
 
-            btn_manage = action_button("" if compact else "Manage", "flat", "edit", "Your uploads of this series on MangaDot")
-            btn_manage.setMinimumHeight(30)
-            btn_manage.setFixedHeight(30)
+            btn_manage = action_button("" if compact else "Manage", "secondary", "edit", "Your uploads of this series on MangaDot")
+            btn_manage.setProperty("compact", "true")
+            btn_manage.setFixedHeight(28)
             if self.username:
                 btn_manage.clicked.connect(
                     lambda _, u=self.username, m=mid: webbrowser.open(f"https://mangadot.net/user/{u}/uploads?series={m}")
@@ -616,14 +616,14 @@ class UploadHistoryPanel(QWidget):
 
             if self._row_action:
                 label, glyph, tip, callback = self._row_action
-                btn_extra = action_button(label, "flat", glyph, tip)
-                btn_extra.setMinimumHeight(30)
-                btn_extra.setFixedHeight(30)
+                btn_extra = action_button(label, "secondary", glyph, tip)
+                btn_extra.setProperty("compact", "true")
+                btn_extra.setFixedHeight(28)
                 btn_extra.clicked.connect(lambda _, ser=dict(s): callback(ser))
                 act_layout.addWidget(btn_extra)
 
             self.table.setCellWidget(row, 6, act_widget)
-            self.table.setRowHeight(row, 54 if alt_titles else 46)
+            self.table.setRowHeight(row, 56 if alt_titles else 48)
 
         self._set_status(f"Showing {len(self._filtered_series)} of {len(self._all_series)} tracked series")
         if hasattr(self, "_table_stack"):
