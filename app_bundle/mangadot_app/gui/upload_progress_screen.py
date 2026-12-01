@@ -134,7 +134,7 @@ class _UploadWorker(workers.AbortableWorker):
                  language, scanlator_name, thread_count, per_file_group_map,
                  verify_timeout, current_user_id, is_group_upload, per_file_scanlator_map,
                  resume_paused_state=None, only_filenames=None, per_file_language_map=None,
-                 skip_verification=True, stitch_spreads=False, auto_volume_cover=False):
+                 skip_verification=False, stitch_spreads=False, auto_volume_cover=False):
         super().__init__()
         self.files = files
         self.session = session
@@ -324,7 +324,7 @@ class UploadProgressScreen(QWidget):
                  verify_timeout=uploader.MAX_VERIFY_SECONDS, current_user_id=None,
                  is_group_upload=None, per_file_scanlator_map=None,
                  resume_paused_state=None, already_done_files=None, manga_title=None, parent=None,
-                 per_file_language_map=None, skip_verification=True,
+                 per_file_language_map=None, skip_verification=False,
                  stitch_spreads=False, auto_volume_cover=False):
         super().__init__(parent)
         self.all_files = files
@@ -494,7 +494,7 @@ class UploadProgressScreen(QWidget):
             resume_paused_state=paused_state,
             already_done_files=paused_state.get("completed_files"),
             manga_title=bc.get("manga_title"),
-            skip_verification=bc.get("skip_verification", True),
+            skip_verification=bc.get("skip_verification", False),
             # These were dropped before: a resumed screen then retried or
             # re-logged-in with spread stitching / auto volume covers off and
             # every file in the batch-wide language.

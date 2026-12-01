@@ -1470,9 +1470,9 @@ class PickerScreen(QWidget):
             "“Verification timeout reached” failures on large batches, but a file that "
             "silently failed server-side won't be caught here — double check the manga page after."
         )
-        self.skip_verify_cb.setChecked(True)
+        self.skip_verify_cb.setChecked(False)
         self.skip_verify_cb.toggled.connect(self._on_skip_verify_toggled)
-        self.timeout_spinner.setEnabled(False)
+        self.timeout_spinner.setEnabled(True)
 
         def _field_label(text):
             lb = QLabel(text)

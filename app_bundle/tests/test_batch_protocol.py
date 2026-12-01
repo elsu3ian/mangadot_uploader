@@ -242,6 +242,81 @@ class TestBatchCompleteProtocol(unittest.TestCase):
         self.assertEqual(sent[0][2].get("json"), {})
         self.assertNotIn("Content-Length", sent[0][1])
 
+    def test_gui_and_cli_batched_verification_runs_after_complete_and_flags_rejected(self):
+        sess = _duplicate_cookie_session()
+        call_order = []
+
+        class _CompleteEvt:
+            def is_set(self):
+                return True
+            def wait(self, timeout=None):
+                return True
+
+        def fake_enqueue(*args, **kwargs):
+            call_order.append("complete")
+            return _CompleteEvt()
+
+        def fake_fetch_uploads(s, **kwargs):
+            call_order.append("verify_mine")
+            return {
+                "uploads": [
+                    {"chapter_number": "1", "language": "en", "group_id": 10, "status": "approved"},
+                    {"chapter_number": "2", "language": "en", "group_id": 10, "status": "rejected", "rejection_reason": "Bad pages"},
+                ]
+            }
+
+        files = _make_files(2)
+        with patch("mangadot_app.uploader._init_batch", return_value=("b_ver", None)), \
+                patch("mangadot_app.uploader.upload_file_tus", side_effect=[
+                    {"key": files[0]["filename"], "success": True},
+                    {"key": files[1]["filename"], "success": True},
+                ]) as mock_tus, \
+                patch("mangadot_app.uploader._enqueue_batch_complete", side_effect=fake_enqueue), \
+                patch("mangadot_app.net.fetch_uploads_page", side_effect=fake_fetch_uploads) as mock_poll:
+            failed, expired, reasons = uploader.process_uploads(
+                files, sess, 42, [10], "chapter", "en", "", 2,
+                verify_timeout=15, skip_verification=False,
+            )
+
+        self.assertFalse(expired)
+        self.assertEqual(call_order, ["complete", "verify_mine"])
+        self.assertEqual(mock_poll.call_count, 1)  # Single /mine request shared for both files
+        self.assertEqual(mock_poll.call_args.kwargs.get("sort"), "date_desc")
+        self.assertTrue(all(call.args[18] is True for call in mock_tus.call_args_list))
+        self.assertEqual(failed, [files[1]["filename"]])
+        self.assertIn("Bad pages", reasons[files[1]["filename"]])
+
+        # CLI parity check
+        cli_calls = []
+
+        def fake_cli_complete(*args, **kwargs):
+            cli_calls.append("complete")
+            return _CompleteEvt()
+
+        def fake_cli_poll(*args, **kwargs):
+            cli_calls.append("verify_mine")
+            return {
+                "uploads": [
+                    {"chapter_number": "1", "language": "en", "group_id": 10, "status": "pending"},
+                ]
+            }
+
+        with patch.object(cli_mod, "UIRenderer", return_value=MagicMock()), \
+                patch.object(cli_mod, "_init_batch", return_value=("cli_ver", None)), \
+                patch.object(cli_mod, "upload_file_tus_worker", return_value={"key": "ch_001.cbz", "success": True}), \
+                patch.object(cli_mod, "_build_shared_upload_session", return_value=MagicMock()), \
+                patch.object(cli_mod, "_send_batch_complete", side_effect=fake_cli_complete), \
+                patch.object(cli_mod, "fetch_uploads_page", side_effect=fake_cli_poll) as mock_cli_poll:
+            failed_cli, expired_cli, reasons_cli, _ = cli_mod.process_uploads(
+                _make_files(1), sess, 42, [10], "chapter", "en", "", 1,
+                verify_timeout=15, skip_verification=False,
+            )
+
+        self.assertEqual(failed_cli, [], reasons_cli)
+        self.assertFalse(expired_cli)
+        self.assertEqual(cli_calls, ["complete", "verify_mine"])
+        self.assertEqual(mock_cli_poll.call_count, 1)
+
 
 class TestBatchInitRetries(unittest.TestCase):
     def _verify_429_retries_and_floor(self, mod):

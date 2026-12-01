@@ -6508,10 +6508,212 @@ def _upload_volume_cover_with_retry(req_session, manga_id, f_info, attempts=3, d
         time.sleep(delay)
     return False, err
 
+def _parse_server_date(val):
+    if not val:
+        return None
+    s = str(val).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _match_uploaded_item(item, upload_type, num, language, group_ids, scanlator_name):
+    try:
+        raw_num = item.get("volume_number" if upload_type == "volume" else "chapter_number", -1)
+        if not math.isclose(float(raw_num), float(num), abs_tol=0.001):
+            return False, False
+    except (ValueError, TypeError):
+        return False, False
+
+    if language and item.get("language") and str(item["language"]).lower() != str(language).lower():
+        return True, False
+
+    item_group_ids = []
+    if item.get("group_id"):
+        item_group_ids.append(item["group_id"])
+    for g in item.get("groups") or []:
+        if isinstance(g, dict) and g.get("id"):
+            item_group_ids.append(g["id"])
+        elif isinstance(g, int):
+            item_group_ids.append(g)
+
+    if group_ids and any(gid in item_group_ids for gid in group_ids):
+        return True, True
+    if not group_ids and scanlator_name:
+        item_scan = (item.get("scanlator_name") or item.get("scanlator") or "").strip().lower()
+        if item_scan == str(scanlator_name).strip().lower():
+            return True, True
+    if not group_ids and not scanlator_name:
+        return True, True
+    return True, False
+
+
+def _run_batch_verification(
+    req_session, renderer, pending_records, manga_id, upload_type,
+    verify_timeout, current_user_id, is_group_upload, abort_event, mark_failed,
+):
+    """Batched post-/complete verification pass: shares ONE /api/uploads/mine
+    request per polling round across all pending files."""
+    pending = {}
+    for rec in pending_records:
+        key = rec["key"]
+        size = rec.get("size", 1)
+        already_exists = bool(rec.get("already_exists"))
+        if not rec.get("group_ids") and not rec.get("scanlator_name"):
+            if is_group_upload and not rec.get("has_file_specific_group"):
+                renderer.update_chapter_status(key, "⚠️ Uploaded (Unverified — no group)", 1.0, current=size, total=size)
+            else:
+                renderer.update_chapter_status(key, "✅ Already Exists" if already_exists else "✅ Uploaded", 1.0, current=size, total=size)
+            continue
+        pending[key] = rec
+
+    if not pending:
+        return
+
+    verify_session = _build_shared_upload_session(req_session)
+    base_check_url = (
+        f"{BASE_URL}/api/manga/{manga_id}/volumes"
+        if upload_type == "volume"
+        else f"{BASE_URL}/api/manga/{manga_id}/chapters/list"
+    )
+    batch_start = time.time()
+    try:
+        while pending:
+            if abort_event is not None and abort_event.is_set():
+                return
+            elapsed = int(time.time() - batch_start)
+            if elapsed >= verify_timeout:
+                for key, rec in list(pending.items()):
+                    size = rec.get("size", 1)
+                    label = "✅ Already Exists" if rec.get("already_exists") else "✅ Uploaded (Pending Index)"
+                    renderer.update_chapter_status(key, label, 1.0, current=size, total=size)
+                return
+
+            mine_items = None
+            try:
+                data = fetch_uploads_page(
+                    verify_session,
+                    page=1,
+                    limit=100,
+                    manga_id=manga_id,
+                    upload_type=upload_type,
+                    sort="date_desc",
+                )
+                mine_items = data.get("uploads") or [] if isinstance(data, dict) else []
+            except SessionExpiredError:
+                raise
+            except (requests.exceptions.RequestException, ValueError, TypeError) as e:
+                logging.debug("batch verification /mine error: %s", e)
+
+            if isinstance(mine_items, list):
+                for key, rec in list(pending.items()):
+                    size = rec.get("size", 1)
+                    found_ok = None
+                    rejected_item = None
+                    for item in mine_items:
+                        if not isinstance(item, dict):
+                            continue
+                        _, matched_attr = _match_uploaded_item(
+                            item, upload_type, rec["number"], rec.get("language"),
+                            rec.get("group_ids") or [], rec.get("scanlator_name"),
+                        )
+                        if not matched_attr:
+                            continue
+                        status = str(item.get("status") or "").lower()
+                        if status == "rejected":
+                            et = _parse_server_date(item.get("date_added"))
+                            if et is None or et.timestamp() >= batch_start - 60:
+                                rejected_item = item
+                            continue
+                        found_ok = item
+                        break
+                    if rejected_item is not None:
+                        reason = str(rejected_item.get("rejection_reason") or "rejected server-side")[:60]
+                        mark_failed(key, f"Rejected: {reason}", "❌ Rejected")
+                        del pending[key]
+                    elif found_ok is not None:
+                        status = str(found_ok.get("status") or "").lower()
+                        if rec.get("already_exists"):
+                            uploader_obj = found_ok.get("uploader") or {}
+                            uid = (
+                                found_ok.get("uploaded_by")
+                                or found_ok.get("uploader_id")
+                                or found_ok.get("user_id")
+                                or (uploader_obj.get("id") if isinstance(uploader_obj, dict) else None)
+                            )
+                            if current_user_id is not None and uid is not None and str(uid) == str(current_user_id):
+                                label = "✅ Already Uploaded"
+                            else:
+                                label = "✅ Already Exists"
+                        elif status == "pending":
+                            label = "✅ Uploaded (Pending Review)"
+                        else:
+                            label = "✅ Uploaded"
+                        renderer.update_chapter_status(key, label, 1.0, current=size, total=size)
+                        del pending[key]
+
+            if pending:
+                public_list = None
+                try:
+                    fc = verify_session.get(f"{base_check_url}?_t={int(time.time())}", timeout=10)
+                    _raise_for_auth_response(fc)
+                    if fc.status_code == 200:
+                        raw_pub = fc.json()
+                        if isinstance(raw_pub, dict):
+                            public_list = raw_pub.get("volumes", raw_pub.get("chapters", []))
+                        elif isinstance(raw_pub, list):
+                            public_list = raw_pub
+                except SessionExpiredError:
+                    raise
+                except Exception as e:
+                    logging.debug("batch verification public fallback error: %s", e)
+
+                if isinstance(public_list, list):
+                    for key, rec in list(pending.items()):
+                        size = rec.get("size", 1)
+                        matched_num = False
+                        matched_attr = False
+                        for item in public_list:
+                            if not isinstance(item, dict):
+                                continue
+                            m_num, m_attr = _match_uploaded_item(
+                                item, upload_type, rec["number"], None,
+                                rec.get("group_ids") or [], rec.get("scanlator_name"),
+                            )
+                            if m_num:
+                                matched_num = True
+                            if m_attr:
+                                matched_attr = True
+                                break
+                        if matched_attr:
+                            label = "✅ Already Exists" if rec.get("already_exists") else "✅ Uploaded"
+                            renderer.update_chapter_status(key, label, 1.0, current=size, total=size)
+                            del pending[key]
+                        elif rec.get("already_exists") and matched_num:
+                            renderer.update_chapter_status(key, "✅ Already Exists", 1.0, current=size, total=size)
+                            del pending[key]
+
+            if not pending:
+                return
+            for key, rec in pending.items():
+                size = rec.get("size", 1)
+                renderer.update_chapter_status(key, f"Verifying... ({elapsed}s)", 1.0, current=size, total=size)
+            if not _interruptible_sleep(RETRY_DELAY, abort_event):
+                return
+    finally:
+        verify_session.close()
+
+
 def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     upload_type, language, scanlator_name, thread_count,
                     per_file_group_map=None, verify_timeout=MAX_VERIFY_SECONDS, current_user_id=None,
-                    is_group_upload=None, skip_verification=True,
+                    is_group_upload=None, skip_verification=False,
                     stitch_spreads=False, auto_volume_cover=False,
                     per_file_scanlator_map=None, per_file_language_map=None,
                     resume_hints=None, pause_event=None, controls=None, tracker=None,
@@ -6556,6 +6758,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
 
     shared_upload_session = _build_shared_upload_session(req_session)
     pending_complete_events = []
+    verified_candidates = []
 
     def mark_failed(name, reason, status):
         renderer.update_chapter_status(name, status, 1.0)
@@ -6691,6 +6894,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                 for f in pending:
                     renderer.update_chapter_status(f["filename"], "Queued", None)
                 futures = {}
+                file_meta = {}
                 chunk_had_success = False
                 covers_to_set = []
 
@@ -6712,12 +6916,18 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                         pending.remove(nxt)
                         name = nxt["filename"]
                         f_groups, has_specific, f_scan, f_lang = resolve_target(nxt)
+                        file_meta[name] = {
+                            "group_ids": f_groups or [],
+                            "has_file_specific_group": bool(has_specific),
+                            "scanlator_name": f_scan,
+                            "language": f_lang,
+                        }
                         future = executor.submit(
                             upload_file_tus_worker, req_session, renderer, nxt, manga_id,
                             f_groups, upload_type, batch_id, f_lang, f_scan, abort_event,
                             verify_timeout, current_user_id,
                             is_group_upload, has_specific,
-                            shared_upload_session, skip_verification,
+                            shared_upload_session, True,
                             stitch_spreads, pause_event, current_hint(name),
                             file_controls[name], thread_count, on_offset,
                         )
@@ -6770,6 +6980,18 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             tracker.drop(name)
                         if result.get("warning"):
                             print_warning(f"'{name}': {result['warning']}")
+                        if not skip_verification and verify_timeout > 0:
+                            meta = file_meta.get(name, {})
+                            verified_candidates.append({
+                                "key": name,
+                                "number": f_info.get("number"),
+                                "group_ids": meta.get("group_ids") or [],
+                                "has_file_specific_group": bool(meta.get("has_file_specific_group")),
+                                "scanlator_name": meta.get("scanlator_name"),
+                                "language": meta.get("language") or language,
+                                "size": f_info.get("size", 1),
+                                "already_exists": bool(result.get("already_exists")),
+                            })
                         if upload_type == "volume" and auto_volume_cover and not result.get("already_exists"):
                             covers_to_set.append(f_info)
                     else:
@@ -6833,6 +7055,22 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                 if abort_event.is_set():
                     break
                 evt.wait(timeout=0.2)
+
+        if not skip_verification and verify_timeout > 0 and verified_candidates and not session_expired and not abort_event.is_set():
+            try:
+                _run_batch_verification(
+                    req_session, renderer, verified_candidates, manga_id, upload_type,
+                    verify_timeout, current_user_id, is_group_upload, abort_event, mark_failed,
+                )
+            except SessionExpiredError as e:
+                session_expired = True
+                abort_event.set()
+                if on_session_expired:
+                    on_session_expired(
+                        status_code=getattr(e, "status_code", None),
+                        is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                        reason=str(e),
+                    )
     except KeyboardInterrupt:
         abort_event.set()
         raise
@@ -7338,7 +7576,7 @@ def _write_failed_log(manga_id, failed_chapters, failure_reasons):
 def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
                      language, scanlator_name, thread_count, per_file_group_map,
                      current_browser, verify_timeout=MAX_VERIFY_SECONDS, current_user_id=None,
-                     is_group_upload=None, selected_group_name=None, skip_verification=True,
+                     is_group_upload=None, selected_group_name=None, skip_verification=False,
                      stitch_spreads=False, auto_volume_cover=False,
                      per_file_scanlator_map=None, per_file_language_map=None):
     """Runs process_uploads until everything is done, the user stops, or the
@@ -7553,8 +7791,8 @@ def build_arg_parser():
     parser.add_argument("--dry-run", action="store_true", help="Scan and parse chapter names without uploading.")
     parser.add_argument("--debug", action="store_true", help="Dump all HTTP traffic to api_requests.log.")
     parser.add_argument("--verify-timeout", type=_positive_int, default=MAX_VERIFY_SECONDS, metavar="SECONDS", help=f"How long to wait for validation confirmation (default: {MAX_VERIFY_SECONDS}s). Must be a positive integer.")
-    parser.add_argument("--skip-verification", action="store_true", default=True, help="Skip post-upload verification polling (default: True, recommended because server post-processing is asynchronous).")
-    parser.add_argument("--verify", dest="skip_verification", action="store_false", help="Enable post-upload verification polling.")
+    parser.add_argument("--skip-verification", "--no-verify", dest="skip_verification", action="store_true", default=False, help="Skip post-upload batched verification polling.")
+    parser.add_argument("--verify", dest="skip_verification", action="store_false", help="Enable batched post-upload verification polling (default).")
     parser.add_argument("--library", default=DEFAULT_LIBRARY_DIR or None, metavar="DIR", help="Parent folder of manga subfolders; pick one interactively instead of typing a path.")
     parser.add_argument("--proxy", default=None, help="Tunnel all HTTP/HTTPS requests through a specific proxy server.")
     parser.add_argument("--proxy-no-verify", action="store_true", default=None, help="Disable SSL certificate verification when using a proxy (use only if the proxy does TLS interception). Remembered across runs when explicitly passed.")
