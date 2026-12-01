@@ -212,6 +212,54 @@ class TokensAndAuthTest(unittest.TestCase):
         self.assertEqual(events[0][1]["status_code"], 403)
         self.assertTrue(events[0][1]["is_cf_challenge"])
 
+    def test_403_problem_json_does_not_mark_session_expired_and_csrf_retries_origin(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import mangadot as cli_mod
+
+        # Non-auth 403 application/problem+json raises ApiProblemError, NOT SessionExpiredError
+        prob_resp = _FakeResp(
+            403,
+            body={"code": "group_forbidden", "detail": "Not a group member"},
+            headers={"Content-Type": "application/problem+json"},
+            text='{"code": "group_forbidden"}',
+        )
+        with self.assertRaises(net.ApiProblemError) as ctx_gui:
+            net.raise_for_auth_or_problem(prob_resp)
+        self.assertEqual(ctx_gui.exception.code, "group_forbidden")
+
+        with self.assertRaises(cli_mod.ApiProblemError) as ctx_cli:
+            cli_mod._raise_for_auth_response(prob_resp)
+        self.assertEqual(ctx_cli.exception.code, "group_forbidden")
+
+        # auth_required on 403 still raises non-CF SessionExpiredError
+        auth_req_resp = _FakeResp(
+            403,
+            body={"code": "auth_required", "detail": "Missing token"},
+            headers={"Content-Type": "application/problem+json"},
+        )
+        with self.assertRaises(net.SessionExpiredError) as ctx_auth:
+            net.raise_for_auth_or_problem(auth_req_resp)
+        self.assertFalse(ctx_auth.exception.is_cf_challenge)
+
+        # csrf_origin_missing flips Origin (mangadot.net -> localhost) and retries _init_batch once
+        sess = requests.Session()
+        sess.headers["Origin"] = net.BASE_URL
+        calls = []
+
+        def fake_init_post(url, json=None, timeout=None):
+            calls.append(sess.headers.get("Origin"))
+            if len(calls) == 1:
+                return _FakeResp(403, body={"code": "csrf_origin_missing", "detail": "Bad origin"})
+            return _FakeResp(200, body={"batch_id": "batch_99"})
+
+        sess.post = fake_init_post
+        batch_id, err = uploader._init_batch(sess, {"type": "chapter"}, None)
+        self.assertEqual(batch_id, "batch_99")
+        self.assertIsNone(err)
+        self.assertEqual(calls, ["https://mangadot.net", "https://localhost"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -797,12 +797,12 @@ def _apply_probe_result(entry, username, user_id, reason, status_code):
         entry["user_id"] = user_id
         entry["status"] = "valid"
         entry["status_message"] = f"Authenticated as {username} (ID: {user_id})"
-    elif status_code == 403 or (reason and "Cloudflare" in reason):
+    elif (status_code == 403 and (not reason or "Cloudflare" in reason or "Cf-Mitigated" in reason)) or (reason and "Cloudflare" in reason):
         entry["status"] = "cf_challenge"
         entry["status_message"] = reason or "Cloudflare challenge (HTTP 403)"
-    elif status_code == 401 or (reason and "401" in reason):
+    elif status_code in (401, 403) or (reason and "401" in reason):
         entry["status"] = "invalid"
-        entry["status_message"] = reason or "Upload token invalid or revoked (HTTP 401)"
+        entry["status_message"] = reason or f"Upload token invalid or rejected (HTTP {status_code or 401})"
     else:
         entry["status"] = "error"
         entry["status_message"] = reason or "Verification failed"
@@ -4044,6 +4044,11 @@ def _parse_profile_response(res):
         return None, None, "Cloudflare served a managed/JS challenge (Cf-Mitigated: challenge)"
     if res.status_code == 401:
         return None, None, "HTTP 401 (token invalid or revoked)"
+    if res.status_code == 403:
+        code, detail = _problem_code_detail(res)
+        if code:
+            return None, None, f"HTTP 403 ({code})" + (f": {detail[:80]}" if detail else "")
+        return None, None, "HTTP 403"
     if res.status_code != 200:
         return None, None, f"HTTP {res.status_code}"
     try:
@@ -4461,20 +4466,60 @@ class SessionExpiredError(Exception):
         self.is_cf_challenge = bool(is_cf_challenge)
 
 
+class ApiProblemError(RuntimeError):
+    """Non-auth HTTP 403/4xx application/problem+json error (e.g. forbidden, validation, csrf)."""
+
+    def __init__(self, status_code=403, code=None, detail=""):
+        self.status_code = status_code
+        self.code = code or "forbidden"
+        self.detail = str(detail or "").strip()
+        msg = f"HTTP {status_code} {self.code}" + (f": {self.detail[:140]}" if self.detail else "")
+        super().__init__(msg)
+
+
+def _problem_code_detail(res):
+    """Extracts (code, detail) from an application/problem+json or JSON error response."""
+    if res is None:
+        return None, ""
+    try:
+        data = res.json()
+        if isinstance(data, dict):
+            code = data.get("code") or data.get("error")
+            detail = data.get("detail") or data.get("message") or data.get("title") or ""
+            return (str(code).strip() if code else None), str(detail or "").strip()
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return None, ""
+
+
+def _csrf_origin_retry(res, session):
+    """Flips session Origin (BASE_URL <-> https://localhost) on 403 csrf_origin_missing."""
+    if res is None or session is None or res.status_code != 403:
+        return False
+    code, _ = _problem_code_detail(res)
+    if code != "csrf_origin_missing":
+        return False
+    current = str(session.headers.get("Origin") or "").strip()
+    nxt = "https://localhost" if current != "https://localhost" else BASE_URL
+    session.headers["Origin"] = nxt
+    return True
+
+
 def _raise_for_auth_response(res):
+    if res is None:
+        return
     if res.status_code == 401:
-        raise SessionExpiredError(
-            "HTTP 401 (token/session invalid or revoked)",
-            status_code=401,
-            is_cf_challenge=False,
-        )
+        _, detail = _problem_code_detail(res)
+        msg = f"HTTP 401 ({detail[:100]})" if detail else "HTTP 401 (token/session invalid or revoked)"
+        raise SessionExpiredError(msg, status_code=401, is_cf_challenge=False)
     if res.status_code == 403:
-        is_cf = _is_cf_challenge_response(res)
-        raise SessionExpiredError(
-            "Cloudflare challenge (HTTP 403)" if is_cf else "HTTP 403 (forbidden)",
-            status_code=403,
-            is_cf_challenge=is_cf,
-        )
+        if _is_cf_challenge_response(res):
+            raise SessionExpiredError("Cloudflare challenge (HTTP 403)", status_code=403, is_cf_challenge=True)
+        code, detail = _problem_code_detail(res)
+        if code in (None, "", "auth_required"):
+            msg = f"HTTP 403 ({detail[:100]})" if detail else "HTTP 403 (authentication required)"
+            raise SessionExpiredError(msg, status_code=403, is_cf_challenge=False)
+        raise ApiProblemError(status_code=403, code=code, detail=detail)
 
 
 class BatchInitError(Exception): pass
@@ -5497,6 +5542,8 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                 try:
                     renderer.update_chapter_status(filename, "Creating upload...", None, current=0, total=size)
                     res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
+                    if _csrf_origin_retry(res, worker_session):
+                        res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
                     _raise_for_auth_response(res)
                     if res.status_code == 409:
                         already_exists = True
@@ -5512,6 +5559,8 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                     upload_location = urljoin(TUS_ENDPOINT, upload_location)
                     break
                 except SessionExpiredError: raise
+                except ApiProblemError as e:
+                    return {"key": filename, "success": False, "error": str(e)[:80]}
                 except (requests.exceptions.RequestException, ValueError) as e:
                     if attempt < MAX_RETRIES - 1:
                         renderer.update_chapter_status(filename, "Create Err... Retrying", None)
@@ -5563,6 +5612,9 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
 
                             stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
                             patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
+                            if _csrf_origin_retry(patch_res, worker_session):
+                                stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
+                                patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
 
                             _raise_for_auth_response(patch_res)
                             if patch_res.status_code == 204:
@@ -5604,6 +5656,8 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                                 else: return {"key": filename, "success": False, "error": f"HTTP {patch_res.status_code} (Max Retries)"}
                             else: return {"key": filename, "success": False, "error": f"HTTP {patch_res.status_code}"}
                         except SessionExpiredError: raise
+                        except ApiProblemError as e:
+                            return {"key": filename, "success": False, "error": str(e)[:80]}
                         except requests.exceptions.RequestException as e:
                             if patch_attempt < MAX_RETRIES - 1:
                                 renderer.update_chapter_status(filename, f"Net Err, Retrying... (attempt {patch_attempt + 1})", None, current=offset, total=size)
@@ -6106,10 +6160,19 @@ def _batch_complete_daemon():
                             json={},
                             timeout=(10, 30),
                         )
+                        if comp_res.status_code == 403 and _csrf_origin_retry(comp_res, s):
+                            comp_res = s.post(
+                                f"{BASE_URL}/api/uploads/batch/{task.batch_id}/complete",
+                                json={},
+                                timeout=(10, 30),
+                            )
                     if comp_res.status_code in (401, 403):
+                        code, detail = _problem_code_detail(comp_res)
                         logging.warning(
-                            "Batch %s complete returned HTTP %d (session expired / forbidden) — dropping.",
-                            task.batch_id, comp_res.status_code,
+                            "Batch %s complete returned HTTP %d%s — dropping.",
+                            task.batch_id,
+                            comp_res.status_code,
+                            f" ({code}: {detail[:80]})" if code else " (session expired / forbidden)",
                         )
                         break
                     if comp_res.status_code == 429 or comp_res.status_code in RETRYABLE_STATUSES:
@@ -6182,11 +6245,15 @@ def _init_batch(req_session, init_payload, abort_event):
     the whole chunk of up to 100 files on a single rate-limit response).
     Returns (batch_id, None), (None, error_text) or raises SessionExpiredError."""
     last_err = "unknown error"
+    csrf_retried = False
     for attempt in range(MAX_INIT_RETRIES):
         if abort_event is not None and abort_event.is_set():
             return None, "Aborted"
         try:
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
+            if not csrf_retried and _csrf_origin_retry(res, req_session):
+                csrf_retried = True
+                res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             _raise_for_auth_response(res)
             if res.status_code in RETRYABLE_STATUSES:
                 last_err = f"HTTP {res.status_code}"
@@ -6211,6 +6278,8 @@ def _init_batch(req_session, init_payload, abort_event):
             return batch_id, None
         except SessionExpiredError:
             raise
+        except ApiProblemError as e:
+            return None, str(e)
         except (requests.exceptions.RequestException, json.JSONDecodeError, BatchInitError, KeyError, AttributeError) as e:
             last_err = str(e)
             resp = getattr(e, "response", None)
@@ -7144,10 +7213,10 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
                 status_code = last_auth_err.get("status_code")
                 is_cf = bool(last_auth_err.get("is_cf_challenge"))
                 if req_session.headers.get("Authorization"):
-                    if status_code == 401:
-                        mark_session_token_status(req_session, "invalid", "Upload token rejected mid-upload (HTTP 401)")
-                    elif status_code == 403 or is_cf:
+                    if is_cf:
                         mark_session_token_status(req_session, "cf_challenge", "Cloudflare challenge mid-upload (HTTP 403)")
+                    elif status_code in (401, 403):
+                        mark_session_token_status(req_session, "invalid", f"Upload token rejected mid-upload (HTTP {status_code})")
 
                 console.print()
                 console.rule("[bold red]Authentication Recovery[/bold red]")

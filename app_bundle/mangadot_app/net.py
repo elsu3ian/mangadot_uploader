@@ -376,12 +376,75 @@ BASE_URL = "https://mangadot.net"
 
 
 class SessionExpiredError(Exception):
-    """Raised when MangaDot rejects authentication (HTTP 401) or Cloudflare serves a challenge (HTTP 403)."""
+    """Raised when MangaDot rejects authentication (HTTP 401/403 auth_required) or Cloudflare serves a challenge."""
 
     def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False):
         super().__init__(message)
         self.status_code = status_code
         self.is_cf_challenge = bool(is_cf_challenge)
+
+
+class ApiProblemError(RuntimeError):
+    """Non-auth HTTP 403/4xx application/problem+json error (e.g. forbidden, validation, csrf)."""
+
+    def __init__(self, status_code=403, code=None, detail=""):
+        self.status_code = status_code
+        self.code = code or "forbidden"
+        self.detail = str(detail or "").strip()
+        msg = f"HTTP {status_code} {self.code}" + (f": {self.detail[:140]}" if self.detail else "")
+        super().__init__(msg)
+
+
+def extract_problem_details(res):
+    """Extracts (code, detail) from an application/problem+json or JSON error response."""
+    if res is None:
+        return None, ""
+    try:
+        data = res.json()
+        if isinstance(data, dict):
+            code = data.get("code") or data.get("error")
+            detail = data.get("detail") or data.get("message") or data.get("title") or ""
+            return (str(code).strip() if code else None), str(detail or "").strip()
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return None, ""
+
+
+def csrf_origin_retry(res, session) -> bool:
+    """Flips session Origin (BASE_URL <-> https://localhost) on 403 csrf_origin_missing.
+    Returns True if Origin was flipped and caller should retry once."""
+    if res is None or session is None or res.status_code != 403:
+        return False
+    code, _ = extract_problem_details(res)
+    if code != "csrf_origin_missing":
+        return False
+    current = str(session.headers.get("Origin") or "").strip()
+    nxt = "https://localhost" if current != "https://localhost" else BASE_URL
+    session.headers["Origin"] = nxt
+    return True
+
+
+def raise_for_auth_or_problem(res):
+    """Classifies HTTP 401/403:
+    - 401 -> SessionExpiredError(401)
+    - 403 CF challenge -> SessionExpiredError(403, is_cf_challenge=True)
+    - 403 problem+json with empty/None/'auth_required' code -> SessionExpiredError(403, is_cf_challenge=False)
+    - 403 problem+json with another code (e.g. csrf_origin_missing, permission error) -> ApiProblemError
+    """
+    if res is None:
+        return
+    if res.status_code == 401:
+        _, detail = extract_problem_details(res)
+        msg = f"HTTP 401 ({detail[:100]})" if detail else "HTTP 401 (token/session invalid or revoked)"
+        raise SessionExpiredError(msg, status_code=401, is_cf_challenge=False)
+    if res.status_code == 403:
+        if is_cf_challenge_response(res):
+            raise SessionExpiredError("Cloudflare challenge (HTTP 403)", status_code=403, is_cf_challenge=True)
+        code, detail = extract_problem_details(res)
+        if code in (None, "", "auth_required"):
+            msg = f"HTTP 403 ({detail[:100]})" if detail else "HTTP 403 (authentication required)"
+            raise SessionExpiredError(msg, status_code=403, is_cf_challenge=False)
+        raise ApiProblemError(status_code=403, code=code, detail=detail)
 
 
 def is_cf_challenge_response(res) -> bool:
@@ -1201,15 +1264,7 @@ def fetch_uploads_page(session, page=1, limit=50, manga_id=None, upload_type=Non
         params["language"] = language
     try:
         res = session.get(f"{BASE_URL}/api/uploads/mine", params=params, timeout=(10, 30))
-        if res.status_code == 401:
-            raise SessionExpiredError("HTTP 401 (unauthorized)", status_code=401, is_cf_challenge=False)
-        if res.status_code == 403:
-            is_cf = is_cf_challenge_response(res)
-            raise SessionExpiredError(
-                "Cloudflare challenge (HTTP 403)" if is_cf else "HTTP 403 (forbidden)",
-                status_code=403,
-                is_cf_challenge=is_cf,
-            )
+        raise_for_auth_or_problem(res)
         res.raise_for_status()
         return res.json()
     except requests.exceptions.RequestException as e:

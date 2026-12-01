@@ -130,11 +130,20 @@ def _batch_complete_daemon():
                             json={},
                             timeout=(10, 30),
                         )
+                        if comp_res.status_code == 403 and csrf_origin_retry(comp_res, s):
+                            comp_res = s.post(
+                                f"{BASE_URL}/api/uploads/batch/{task.batch_id}/complete",
+                                json={},
+                                timeout=(10, 30),
+                            )
 
                     if comp_res.status_code in (401, 403):
+                        code, detail = net.extract_problem_details(comp_res)
                         logging.warning(
-                            "Batch %s complete returned HTTP %d (session expired / forbidden) — dropping.",
-                            task.batch_id, comp_res.status_code,
+                            "Batch %s complete returned HTTP %d%s — dropping.",
+                            task.batch_id,
+                            comp_res.status_code,
+                            f" ({code}: {detail[:80]})" if code else " (session expired / forbidden)",
                         )
                         break
                     comp_res.raise_for_status()
@@ -233,7 +242,7 @@ class _ChunkStream(io.BytesIO):
         return d
 
 
-from .net import SessionExpiredError
+from .net import ApiProblemError, SessionExpiredError, csrf_origin_retry, raise_for_auth_or_problem
 
 
 class BatchInitError(Exception):
@@ -384,19 +393,7 @@ def _interruptible_sleep(delay, abort_event, slice_seconds=0.1):
 
 
 def _raise_for_auth_response(res):
-    if res.status_code == 401:
-        raise SessionExpiredError(
-            "HTTP 401 (token/session invalid or revoked)",
-            status_code=401,
-            is_cf_challenge=False,
-        )
-    if res.status_code == 403:
-        is_cf = net.is_cf_challenge_response(res)
-        raise SessionExpiredError(
-            "Cloudflare challenge (HTTP 403)" if is_cf else "HTTP 403 (forbidden)",
-            status_code=403,
-            is_cf_challenge=is_cf,
-        )
+    raise_for_auth_or_problem(res)
 
 
 def _tus_offset(session, location):
@@ -497,11 +494,15 @@ def _init_batch(req_session, init_payload, abort_event):
     background /complete call fires at the same moment.
     Returns (batch_id, None) or (None, error_text); raises SessionExpiredError."""
     last_err = "unknown error"
+    csrf_retried = False
     for attempt in range(MAX_INIT_RETRIES):
         if abort_event is not None and abort_event.is_set():
             return None, "Aborted"
         try:
             res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
+            if not csrf_retried and csrf_origin_retry(res, req_session):
+                csrf_retried = True
+                res = req_session.post(BATCH_INIT_ENDPOINT, json=init_payload, timeout=(10, 30))
             _raise_for_auth_response(res)
             if res.status_code in RETRYABLE_STATUSES:
                 last_err = f"HTTP {res.status_code}"
@@ -526,6 +527,8 @@ def _init_batch(req_session, init_payload, abort_event):
             return batch_id, None
         except SessionExpiredError:
             raise
+        except ApiProblemError as e:
+            return None, str(e)
         except (requests.exceptions.RequestException, json.JSONDecodeError, BatchInitError, KeyError, AttributeError) as e:
             last_err = str(e)
             resp = getattr(e, "response", None)
@@ -700,6 +703,8 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                 try:
                     progress_callback(filename, "Creating upload...", 0.0)
                     res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
+                    if csrf_origin_retry(res, worker_session):
+                        res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
                     _raise_for_auth_response(res)
                     if res.status_code == 409:
                         already_exists = True
@@ -711,6 +716,8 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                     upload_location = urljoin(TUS_ENDPOINT, upload_location)
                     break
                 except SessionExpiredError: raise
+                except ApiProblemError as e:
+                    return {"key": filename, "success": False, "error": str(e)[:80]}
                 except (requests.exceptions.RequestException, ValueError) as e:
                     if attempt < MAX_RETRIES - 1:
                         progress_callback(filename, "Create Err... Retrying", 0.0)
@@ -786,6 +793,9 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                                 )
                             stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
                             patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
+                            if csrf_origin_retry(patch_res, worker_session):
+                                stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
+                                patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
 
                             _raise_for_auth_response(patch_res)
                             if patch_res.status_code == 204:
@@ -827,6 +837,8 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                                 else: return {"key": filename, "success": False, "error": f"HTTP {patch_res.status_code} (Max Retries)"}
                             else: return {"key": filename, "success": False, "error": f"HTTP {patch_res.status_code}"}
                         except SessionExpiredError: raise
+                        except ApiProblemError as e:
+                            return {"key": filename, "success": False, "error": str(e)[:80]}
                         except requests.exceptions.RequestException as e:
                             if patch_attempt < MAX_RETRIES - 1:
                                 progress_callback(filename, f"Net Err, Retrying... (attempt {patch_attempt + 1})", offset / size, current=offset, total=size)

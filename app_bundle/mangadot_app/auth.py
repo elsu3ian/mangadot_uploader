@@ -869,6 +869,11 @@ def _parse_profile_response(res):
         )
     if res.status_code == 401:
         return None, None, "HTTP 401 (token invalid or revoked)"
+    if res.status_code == 403:
+        code, detail = net.extract_problem_details(res)
+        if code:
+            return None, None, f"HTTP 403 ({code})" + (f": {detail[:80]}" if detail else "")
+        return None, None, "HTTP 403"
     if res.status_code != 200:
         return None, None, f"HTTP {res.status_code}"
     try:

@@ -223,12 +223,12 @@ def _apply_probe_result(entry: Dict[str, Any], username, user_id, reason: str, s
         entry["user_id"] = user_id
         entry["status"] = "valid"
         entry["status_message"] = f"Authenticated as {username} (ID: {user_id})"
-    elif status_code == 403 or (reason and "Cloudflare" in reason):
+    elif (status_code == 403 and (not reason or "Cloudflare" in reason or "Cf-Mitigated" in reason)) or (reason and "Cloudflare" in reason):
         entry["status"] = "cf_challenge"
         entry["status_message"] = reason or "Cloudflare challenge (HTTP 403)"
-    elif status_code == 401 or (reason and "401" in reason):
+    elif status_code in (401, 403) or (reason and "401" in reason):
         entry["status"] = "invalid"
-        entry["status_message"] = reason or "Upload token invalid or revoked (HTTP 401)"
+        entry["status_message"] = reason or f"Upload token invalid or rejected (HTTP {status_code or 401})"
     else:
         entry["status"] = "error"
         entry["status_message"] = reason or "Verification failed"
