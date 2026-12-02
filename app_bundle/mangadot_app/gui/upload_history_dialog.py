@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from .. import config as config_mod
 from .. import net
+from .. import tokens
 from . import theme, workers, thread_is_running
 from .theme import Color
 from .widgets import heading, hint_label, make_flat, make_flat_link, GlassBox, StatCard, StatusPill
@@ -49,7 +50,13 @@ class _ApiSyncWorker(QObject):
         import requests
         sess = self.session
         if sess is None:
-            sess = requests.Session()
+            sess, _token_info = tokens.build_active_token_session()
+        if sess is None:
+            self.finished.emit(
+                "Sync failed: Not signed in yet — add/select an Upload Token in Settings or sign in first.",
+                True,
+            )
+            return
 
         self.progress.emit(0, 0, "Syncing uploaded series library & site stats from MangaDot...")
         sync_error = None
@@ -767,15 +774,62 @@ class UploadHistoryPanel(QWidget):
             if not ic.isNull():
                 self.btn_sync.setIcon(ic)
 
+    def _set_authenticated_identity(self, sess, username: Optional[str]):
+        self.session = sess
+        uname = (username or "").strip()
+        if uname and not self.username:
+            self.username = uname
+            self.stat_user.set_value(uname)
+            self.btn_open_uploads.setEnabled(True)
+            self.stat_user.setToolTip("Open your uploads on MangaDot")
+
+    def _ensure_sync_session(self):
+        """Return an authenticated MangaDot session before starting _ApiSyncWorker.
+
+        Never falls back to a bare requests.Session() (which triggers HTTP 403
+        Cloudflare challenges on /api/uploads/mine/series).
+        """
+        if self.session is not None:
+            return self.session, ""
+
+        sess, token_info = tokens.build_active_token_session()
+        if sess is not None:
+            self._set_authenticated_identity(sess, (token_info or {}).get("username"))
+            return sess, ""
+
+        try:
+            from . import web_login_dialog
+            if web_login_dialog.is_webengine_available() and web_login_dialog.has_saved_web_session():
+                self._set_status("Refreshing saved In-App Browser session\u2026")
+                browser_sess = net.create_base_session()
+                winner, _reason = web_login_dialog.try_silent_web_refresh(
+                    browser_sess, timeout_ms=5000, parent=self
+                )
+                if winner:
+                    self._set_authenticated_identity(browser_sess, winner.get("username"))
+                    return browser_sess, ""
+        except Exception as e:
+            logging.debug("Silent web session refresh during Upload History sync failed: %s", e)
+
+        return None, (
+            "Not signed in yet \u2014 add/select an Upload Token in Settings or sign in first before syncing."
+        )
+
     def _on_sync_from_api(self):
         if self._sync_thread is not None and thread_is_running(self._sync_thread):
             QMessageBox.information(self, "Sync in Progress", "Metadata sync is already running in background.")
             return
 
+        sess, auth_err = self._ensure_sync_session()
+        if sess is None:
+            self._set_status(auth_err)
+            QMessageBox.information(self, "Sign In Required", auth_err)
+            return
+
         self._start_sync_spinner()
         self._set_status("Starting API sync with MangaDot...")
 
-        worker = _ApiSyncWorker(self._all_series, session=self.session, username=self.username)
+        worker = _ApiSyncWorker(self._all_series, session=sess, username=self.username)
         worker.progress.connect(self._on_sync_progress)
         self._sync_thread, self._sync_worker = workers.run_worker(
             worker, on_finished=self._on_sync_finished, owner=self
