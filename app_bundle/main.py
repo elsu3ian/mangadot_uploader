@@ -28,6 +28,11 @@ from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 from mangadot_app.gui.settings_dialog import StartupSettingsDialog
 from mangadot_app.gui.optimizer_progress_screen import OptimizerProgressScreen
 from mangadot_app.gui.summary_screen import SummaryScreen
+from mangadot_app.gui.multi_step_hosts import (
+    MultiAttributionScreen, MultiSubsetScreen, MultiReviewScreen,
+    MultiUploadHostScreen, MultiSummaryScreen,
+)
+from mangadot_app.batch_job import SeriesJob
 from mangadot_app import parser as parser_mod
 from mangadot_app import debugging
 from mangadot_app import config as config_mod
@@ -204,6 +209,11 @@ class MainWindow(QMainWindow):
         self.subset_picker_screen = None
         self.summary_screen = None
         self.title_review_screen = None
+        self.multi_attribution_screen = None
+        self.multi_subset_screen = None
+        self.multi_review_screen = None
+        self.multi_upload_screen = None
+        self.multi_summary_screen = None
         self.login_screen = None
         self.profile_card = None
         self._chapter_map = {}
@@ -211,6 +221,10 @@ class MainWindow(QMainWindow):
         self._profile_worker = None
         self._summary_thread = None
         self._summary_worker = None
+        self._multi_summary_threads = []
+        self._multi_summary_workers = []
+        self._multi_jobs = []
+        self._opt_queue = []
         self._target_key = None
         self._last_per_file_group_map = {}
         self._last_per_file_scanlator_map = {}
@@ -409,6 +423,8 @@ class MainWindow(QMainWindow):
         "login_screen", "upload_progress_screen", "group_config_screen",
         "picker_screen", "optimizer_screen", "subset_picker_screen",
         "summary_screen", "title_review_screen", "profile_card", "my_uploads_page",
+        "multi_attribution_screen", "multi_subset_screen", "multi_review_screen",
+        "multi_upload_screen", "multi_summary_screen",
     )
 
     def _teardown_screens(self, remove_from_stack=False):
@@ -443,6 +459,12 @@ class MainWindow(QMainWindow):
         if self._summary_thread is not None and thread_is_running(self._summary_thread):
             self._summary_thread.quit()
             self._summary_thread.wait(3000)
+        for t in list(getattr(self, "_multi_summary_threads", ()) or ()):
+            if thread_is_running(t):
+                t.quit()
+                t.wait(2000)
+        self._multi_summary_threads = []
+        self._multi_summary_workers = []
 
         if remove_from_stack:
             while self.stack.count() > 0:
@@ -490,6 +512,13 @@ class MainWindow(QMainWindow):
             self.subset_picker_screen = None
             self.summary_screen = None
             self.title_review_screen = None
+            self.multi_attribution_screen = None
+            self.multi_subset_screen = None
+            self.multi_review_screen = None
+            self.multi_upload_screen = None
+            self.multi_summary_screen = None
+            self._multi_jobs = []
+            self._opt_queue = []
             self.login_screen = None
             self.profile_card = None
             self.my_uploads_page = None
@@ -649,15 +678,31 @@ class MainWindow(QMainWindow):
         files = paused_state.get("files", [])
         paused_at = paused_state.get("paused_at")
         age_str = self._format_paused_age(paused_at) if paused_at else "an unknown time ago"
+        qstate = bc.get("queue_state") if isinstance(bc, dict) else None
+        is_multi_queue = bool(
+            isinstance(qstate, dict)
+            and isinstance(qstate.get("series_jobs"), list)
+            and len(qstate["series_jobs"]) > 1
+        )
 
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Question)
         msg.setWindowTitle("Resume paused upload?")
-        msg.setText(
-            f"You have a paused upload from {age_str} "
-            f"({len(files)} file(s) remaining, manga ID {bc.get('manga_id', '?')}).\n\n"
-            f"Resume it now, or discard it and start fresh?"
-        )
+        if is_multi_queue:
+            q_idx = int(qstate.get("current_index", 0) or 0)
+            q_total = len(qstate["series_jobs"])
+            msg.setText(
+                f"You have a paused multi-series queue from {age_str} "
+                f"(Series {min(q_idx + 1, q_total)} of {q_total}, "
+                f"{len(files)} file(s) remaining in current series).\n\n"
+                f"Resume the remaining queue now, or discard it and start fresh?"
+            )
+        else:
+            msg.setText(
+                f"You have a paused upload from {age_str} "
+                f"({len(files)} file(s) remaining, manga ID {bc.get('manga_id', '?')}).\n\n"
+                f"Resume it now, or discard it and start fresh?"
+            )
         resume_btn = msg.addButton("Resume upload", QMessageBox.YesRole)
         msg.addButton("Discard and start fresh", QMessageBox.NoRole)
         msg.setDefaultButton(resume_btn)
@@ -666,6 +711,32 @@ class MainWindow(QMainWindow):
         if msg.clickedButton() != resume_btn:
             config_mod.clear_paused_upload()
             return False
+
+        if is_multi_queue:
+            jobs = [SeriesJob.from_queue_entry(entry) for entry in qstate["series_jobs"]]
+            q_idx = max(0, min(int(qstate.get("current_index", 0) or 0), len(jobs) - 1))
+            self._multi_jobs = jobs
+            self._threads = int(qstate.get("threads") or bc.get("thread_count", 4))
+            self._verify_timeout = int(qstate.get("verify_timeout") or bc.get("verify_timeout", 60))
+            self._skip_verification = bool(qstate.get("skip_verification", bc.get("skip_verification", False)))
+            self._show_step_strip = True
+            self.step_strip.setVisible(True)
+            self._set_step(_STEP_UPLOAD)
+            self.multi_upload_screen = MultiUploadHostScreen(
+                jobs,
+                self.session,
+                self._threads,
+                self._verify_timeout,
+                self._skip_verification,
+                current_user_id=self.user_id,
+                start_index=q_idx,
+                resumed_first_state=paused_state,
+            )
+            self.multi_upload_screen.series_completed.connect(self._on_multi_series_completed)
+            self.multi_upload_screen.queue_finished.connect(self._on_multi_queue_finished)
+            self.multi_upload_screen.auth_recovered.connect(self._on_upload_auth_recovered)
+            self._show(self.multi_upload_screen)
+            return True
 
         bc = paused_state["batch_config"]
         self._manga_id = bc["manga_id"]
@@ -754,25 +825,29 @@ class MainWindow(QMainWindow):
         self._set_step(_STEP_MANGA)
         self.picker_screen = PickerScreen(session=self.session, username=self.username)
         self.picker_screen.picker_finished.connect(self._on_picker_finished)
+        if hasattr(self.picker_screen, "multi_picker_finished"):
+            self.picker_screen.multi_picker_finished.connect(self._on_multi_picker_finished)
         self._show(self.picker_screen)
 
     def _cleanup_previous_upload_cycle(self):
         """Removes and deletes screens left over from a completed upload
         cycle when starting a new one (via "Upload Again" or the initial
-        post-login advance). Safe to do here specifically: once a fresh
-        picker_screen is about to start the flow over, nothing can still
-        need to navigate "back" into the previous cycle's
-        group_config_screen / subset_picker_screen / title_review_screen
-        / upload_progress_screen / optimizer_screen, or into the outgoing
-        picker_screen itself. Those same screens are deliberately left
-        alone by mid-flow back_requested handlers, where a user going
-        "back" genuinely does need the previous screen instance to still
-        be alive (e.g. group_config_screen.back_requested reshows
-        self.picker_screen)."""
+        post-login advance)."""
+        for t in list(getattr(self, "_multi_summary_threads", ()) or ()):
+            if thread_is_running(t):
+                t.quit()
+                t.wait(2000)
+        self._multi_summary_threads = []
+        self._multi_summary_workers = []
+        self._multi_jobs = []
+        self._opt_queue = []
+
         cycle_attrs = (
             "picker_screen", "group_config_screen", "subset_picker_screen",
             "title_review_screen", "upload_progress_screen", "optimizer_screen",
             "summary_screen",
+            "multi_attribution_screen", "multi_subset_screen", "multi_review_screen",
+            "multi_upload_screen", "multi_summary_screen",
         )
         for attr in cycle_attrs:
             screen = getattr(self, attr, None)
@@ -840,31 +915,39 @@ class MainWindow(QMainWindow):
         self._scan_and_pick_subset()
 
     # ------------------------------------------------------------------ scan
-    def _scan_and_pick_subset(self):
-        custom_renames, custom_extractor = parser_mod.parse_custom_regex_input(self._custom_regex)
+    def _scan_and_resolve_files(self, folder, upload_type, default_lang, manga_id, group_config,
+                                chapter_naming, custom_regex, advanced_strip, series_prefix=""):
+        """Shared directory scan + drift/tag/language/already-uploaded resolution.
+
+        Returns `(files, per_file_language_map)` or `(None, None)` if cancelled or empty.
+        """
+        custom_renames, custom_extractor = parser_mod.parse_custom_regex_input(custom_regex)
 
         files, errors = parser_mod.scan_directory_files(
-            self._folder,
-            upload_type=self._upload_type,
-            chapter_naming=self._chapter_naming,
+            folder,
+            upload_type=upload_type,
+            chapter_naming=chapter_naming,
             custom_regex=custom_extractor,
             custom_renames=custom_renames,
-            strip_groups=self._group_config.get("strip_bracket_groups", False) or self._advanced_strip,
+            strip_groups=group_config.get("strip_bracket_groups", False) or advanced_strip,
         )
 
         if errors:
-            QMessageBox.warning(self, "Some files were skipped", "\n".join(errors[:10]))
+            QMessageBox.warning(self, f"{series_prefix}Some files were skipped", series_prefix + "\n".join(errors[:10]))
         if not files:
-            QMessageBox.critical(self, "No files found", f"No {self._upload_type} archives (.cbz/.zip) found in:\n{self._folder}")
-            return
+            QMessageBox.critical(
+                self, f"{series_prefix}No files found",
+                f"{series_prefix}No {upload_type} archives (.cbz/.zip) found in:\n{folder}"
+            )
+            return None, None
 
-        if self._upload_type == "chapter":
+        if upload_type == "chapter":
             drift = parser_mod.detect_episode_drift(files)
             if drift:
                 msg = QMessageBox(self)
-                msg.setWindowTitle("Numbering Conflict Detected")
+                msg.setWindowTitle(f"{series_prefix}Numbering Conflict Detected")
                 msg.setText(
-                    "Filename sequence and Episode labels disagree "
+                    f"{series_prefix}Filename sequence and Episode labels disagree "
                     "(this can happen after a season reset or inserted specials).\n\n"
                     f"{len(drift['conflicts'])} file(s) affected.\n"
                     f"Example: '{drift['example_filename']}'\n"
@@ -873,75 +956,62 @@ class MainWindow(QMainWindow):
                     "How should these be sorted on MangaDot?"
                 )
                 cont_btn = msg.addButton(f"Continuous (Use Ch {drift['example_file_index']:g})", QMessageBox.AcceptRole)
-                reset_btn = msg.addButton(f"Trust Labels (Use Ch {drift['example_episode_label']:g})", QMessageBox.AcceptRole)
+                msg.addButton(f"Trust Labels (Use Ch {drift['example_episode_label']:g})", QMessageBox.AcceptRole)
                 msg.exec()
 
                 mode = "continuous" if msg.clickedButton() == cont_btn else "reset"
                 parser_mod.apply_episode_drift_correction(files, mode)
                 files.sort(key=lambda x: x["number"])
 
-        approved_tags = self._group_config.get("approved_tags")
+        approved_tags = group_config.get("approved_tags")
         if approved_tags is not None:
             parser_mod.apply_tag_filter_to_files(files, approved_tags)
 
         parser_mod.finalize_file_entries(files)
 
-        # --- GROUP FOLDERS: skipped folders and folders credited to a scanlator ---
-        skipped_paths = {parser_mod.norm_filepath(p) for p in (self._group_config.get("skipped_paths") or [])}
+        skipped_paths = {parser_mod.norm_filepath(p) for p in (group_config.get("skipped_paths") or [])}
         if skipped_paths:
             files = [f for f in files if (f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])) not in skipped_paths]
             if not files:
-                QMessageBox.information(self, "Nothing left", "Every folder was skipped, so there is nothing to upload.")
-                self._show(self.group_config_screen)
-                return
-        folder_scanlators = self._group_config.get("per_file_scanlator_map") or {}
+                QMessageBox.information(self, f"{series_prefix}Nothing left", f"{series_prefix}Every folder was skipped, so there is nothing to upload.")
+                return None, None
+        folder_scanlators = group_config.get("per_file_scanlator_map") or {}
         for f in files:
             scan = folder_scanlators.get(f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"]))
             if scan:
                 f["scanlator"] = scan
                 f["groups"] = []
 
-        # --- LANGUAGE DETECTION ---
-        # Reset per-run: a previous folder's choice must not leak into this
-        # scan if the user went Back and picked a different folder.
-        self._per_file_language_map = {}
+        per_file_language_map = {}
 
-        # Group folders with no language tag in their name ('Asura Scans', not
-        # 'Asura Scans [EN]'): ask the uploader which language each one is.
-        # Those answers are explicit, so they skip the detection popup below.
         folder_chosen_langs = {}
         untagged_folders = parser_mod.untagged_group_folders(files)
         if untagged_folders:
-            dlg = FolderLanguageDialog(untagged_folders, self._lang, self)
+            dlg = FolderLanguageDialog(untagged_folders, default_lang, self)
+            if series_prefix:
+                dlg.setWindowTitle(f"{series_prefix}{dlg.windowTitle()}")
             if dlg.exec() != QDialog.Accepted:
-                self._show(self.group_config_screen)
-                return
+                return None, None
             folder_chosen_langs = parser_mod.apply_folder_languages(files, dlg.languages)
 
         detected_lang_map = parser_mod.detect_languages_from_files(
             [f for f in files
              if (f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])) not in folder_chosen_langs]
         )
-        if parser_mod.is_languages_mixed(detected_lang_map, dropdown_default=self._lang):
+        if parser_mod.is_languages_mixed(detected_lang_map, dropdown_default=default_lang):
             tagged = {k: v for k, v in detected_lang_map.items() if v}
             untagged_paths = {k for k, v in detected_lang_map.items() if v is None}
             distinct_detected = set(tagged.values())
 
             breakdown = parser_mod.summarize_language_counts(tagged)
             if len(distinct_detected) > 1:
-                lines = [f"These files appear to be in different languages:\n\n{breakdown}"]
-                title = "Multiple Languages Detected"
+                lines = [f"{series_prefix}These files appear to be in different languages:\n\n{breakdown}"]
+                title = f"{series_prefix}Multiple Languages Detected"
             else:
-                # Exactly one language was detected, but it doesn't match
-                # the dropdown default - e.g. a single '[fr]' file sitting
-                # among untagged ones while the dropdown is set to 'en'.
-                # Wording matches this specific case rather than implying
-                # several different languages were found, which would be
-                # misleading here.
                 lines = [
-                    f"Detected a language tag that differs from your dropdown selection ({self._lang}):\n\n{breakdown}"
+                    f"{series_prefix}Detected a language tag that differs from your dropdown selection ({default_lang}):\n\n{breakdown}"
                 ]
-                title = "Detected Language Differs From Default"
+                title = f"{series_prefix}Detected Language Differs From Default"
             if untagged_paths:
                 lines.append(
                     f"\n{len(untagged_paths)} file(s) had no language tag detected."
@@ -950,19 +1020,8 @@ class MainWindow(QMainWindow):
             msg = QMessageBox(self)
             msg.setWindowTitle(title)
             msg.setText("\n".join(lines))
-            # Short, fixed-width-safe labels - the earlier wording ("Use
-            # detected languages", "Use dropdown default (en) for all")
-            # depended on the dialog being wide enough to fit three
-            # buttons' full sizeHint widths side by side. On Windows,
-            # QMessageBox also reorders buttons by role rather than
-            # addButton() call order (DestructiveRole lands in a fixed
-            # native slot regardless of insertion order), so width alone
-            # has to cover whatever order Windows picks - a wide spacer
-            # was not reliably enough. Keeping every label under ~16
-            # characters means three buttons fit comfortably regardless
-            # of platform reordering, without needing a very wide dialog.
             use_detected_btn = msg.addButton("Use Detected", QMessageBox.YesRole)
-            use_default_btn = msg.addButton(f"Use {self._lang} (default)", QMessageBox.NoRole)
+            msg.addButton(f"Use {default_lang} (default)", QMessageBox.NoRole)
             skip_btn = None
             if untagged_paths:
                 skip_btn = msg.addButton("Skip Untagged", QMessageBox.DestructiveRole)
@@ -977,50 +1036,33 @@ class MainWindow(QMainWindow):
                     f for f in files
                     if (f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])) not in untagged_paths
                 ]
-                self._per_file_language_map = tagged
+                per_file_language_map = tagged
                 if not files:
                     QMessageBox.information(
-                        self, "Nothing left",
-                        "All files were skipped (no language tag detected)."
+                        self, f"{series_prefix}Nothing left",
+                        f"{series_prefix}All files were skipped (no language tag detected)."
                     )
-                    self._show(self.group_config_screen)
-                    return
+                    return None, None
             elif clicked == use_detected_btn:
-                # Untagged files simply have no entry in this map, so they
-                # fall back to self._lang downstream - same convention as
-                # per_file_group_map/per_file_scanlator_map.
-                self._per_file_language_map = tagged
-            # else use_default_btn: leave _per_file_language_map empty,
-            # every file uses self._lang exactly like before this feature.
-        self._per_file_language_map.update(
-            {p: lang for p, lang in folder_chosen_langs.items() if lang and lang != self._lang}
-        )
-        # --- END LANGUAGE DETECTION ---
+                per_file_language_map = tagged
 
-        # --- SMART DB SKIPPING LOGIC ---
-        # NOTE: still keyed on the single batch-wide self._lang for now.
-        # With _per_file_language_map populated above, a mixed-language
-        # batch's "already uploaded" check against this one target_key is
-        # only correct for files actually using self._lang - files routed
-        # to a different detected language via _per_file_language_map won't
-        # be correctly matched against THEIR language's upload history yet.
-        # This is the known follow-up (per-language-group dedup) - flagging
-        # here rather than silently shipping a check that's subtly wrong
-        # for mixed batches.
-        self._target_key = config_mod.make_target_key(
-            self._manga_id, self._upload_type, self._lang,
-            self._group_config.get("group_ids") or [],
-            self._group_config.get("scanlator_name")
+        per_file_language_map.update(
+            {p: lang for p, lang in folder_chosen_langs.items() if lang and lang != default_lang}
         )
 
-        already_uploaded = config_mod.db_uploaded_numbers(self._target_key)
+        target_key = config_mod.make_target_key(
+            manga_id, upload_type, default_lang,
+            group_config.get("group_ids") or [],
+            group_config.get("scanlator_name")
+        )
+        already_uploaded = config_mod.db_uploaded_numbers(target_key)
         if already_uploaded:
             skip_candidates = [f for f in files if config_mod._chapter_number_key(f["number"]) in already_uploaded]
             if skip_candidates:
                 msg = QMessageBox(self)
-                msg.setWindowTitle("Already Uploaded")
+                msg.setWindowTitle(f"{series_prefix}Already Uploaded")
                 msg.setText(
-                    f"{len(skip_candidates)} file(s) match numbers already recorded as uploaded to "
+                    f"{series_prefix}{len(skip_candidates)} file(s) match numbers already recorded as uploaded to "
                     "this exact target (manga/type/language/group) from a previous run.\n\n"
                     "Do you want to skip them?"
                 )
@@ -1032,63 +1074,19 @@ class MainWindow(QMainWindow):
                     skip_names = {f["filename"] for f in skip_candidates}
                     files = [f for f in files if f["filename"] not in skip_names]
                     if not files:
-                        QMessageBox.information(self, "Nothing left", "All files in this batch were already recorded as uploaded.")
-                        self._show(self.group_config_screen)
-                        return
-        # --- END DB LOGIC ---
+                        QMessageBox.information(self, f"{series_prefix}Nothing left", f"{series_prefix}All files in this batch were already recorded as uploaded.")
+                        return None, None
 
-        self._scanned_files = files
+        return files, per_file_language_map
 
-        if len(files) <= 3:
-            self._load_title_review(files)
-            return
-
-        self.subset_picker_screen = SubsetPickerScreen(files, upload_type=self._upload_type)
-        self.subset_picker_screen.selection_finished.connect(self._load_title_review)
-        self.subset_picker_screen.back_requested.connect(
-            lambda: self._show(self.group_config_screen)
-        )
-        self._show(self.subset_picker_screen)
-
-    def _load_title_review(self, files):
-        self._set_step(_STEP_REVIEW)
-        # Seed each file's "language" field before it ever reaches the
-        # table, the same way "groups"/"group_id" already arrive
-        # pre-populated from the scan - lets TitleReviewScreen just read
-        # f["language"] like it reads f["groups"], with no knowledge of
-        # _per_file_language_map or the dropdown default needed on its
-        # side. A file with a confirmed detection gets that; everything
-        # else gets self._lang, exactly the "no entry = batch default"
-        # convention _per_file_language_map already follows.
+    def _prepare_files_for_review(self, files, group_config, per_file_language_map, default_lang):
+        """Seed resolved per-file language and group attribution fields for TitleReviewScreen."""
+        pf_lang = per_file_language_map or {}
         for f in files:
             norm_path = f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])
-            f["language"] = self._per_file_language_map.get(norm_path) or self._lang
+            f["language"] = pf_lang.get(norm_path) or default_lang
 
-        # Reconcile f["groups"] with what Attribution actually resolved,
-        # rather than leaving it as whatever was detected at SCAN time.
-        # Those two can now disagree: "Apply one group to all files
-        # (ignore detected tags)" on the group-config screen explicitly
-        # discards per-file detection and emits an EMPTY
-        # per_file_group_map, but until this fix f["groups"] here still
-        # held the raw scan-time detection (e.g. "bl"/"pg"), so Review
-        # kept displaying the ignored tag instead of the single group
-        # that will actually be used - correct in the upload payload,
-        # wrong on screen.
-        #
-        # An empty per_file_group_map means "everyone uploads under the
-        # single group_name" - true whether that's because nothing was
-        # ever mixed, or because the override explicitly discarded a real
-        # mix - so f["groups"] gets cleared in both cases, deferring to
-        # self._group_label exactly like a file with no detected groups
-        # always has.
-        #
-        # A NON-empty per_file_group_map is the real-mixed case: it maps
-        # filepath -> resolved numeric group IDs (see
-        # resolve_per_file_group_ids), not names, so it must NOT be
-        # copied into f["groups"] for display - that field's existing
-        # scan-time values are already the correct human-readable names
-        # (e.g. "GroupA"/"GroupB") and are left untouched here.
-        gc = self._group_config or {}
+        gc = group_config or {}
         pf_group_map = gc.get("per_file_group_map") or {}
         pf_group_names = gc.get("per_file_group_names") or {}
         default_ids = gc.get("group_ids") or []
@@ -1126,6 +1124,40 @@ class MainWindow(QMainWindow):
                 f["groups"] = list(default_names)
             else:
                 f["groups"] = []
+        return files
+
+    def _scan_and_pick_subset(self):
+        files, pf_lang = self._scan_and_resolve_files(
+            self._folder, self._upload_type, self._lang, self._manga_id,
+            self._group_config, self._chapter_naming, self._custom_regex,
+            self._advanced_strip,
+        )
+        if not files:
+            self._show(self.group_config_screen)
+            return
+
+        self._per_file_language_map = pf_lang or {}
+        self._target_key = config_mod.make_target_key(
+            self._manga_id, self._upload_type, self._lang,
+            self._group_config.get("group_ids") or [],
+            self._group_config.get("scanlator_name")
+        )
+        self._scanned_files = files
+
+        if len(files) <= 3:
+            self._load_title_review(files)
+            return
+
+        self.subset_picker_screen = SubsetPickerScreen(files, upload_type=self._upload_type)
+        self.subset_picker_screen.selection_finished.connect(self._load_title_review)
+        self.subset_picker_screen.back_requested.connect(
+            lambda: self._show(self.group_config_screen)
+        )
+        self._show(self.subset_picker_screen)
+
+    def _load_title_review(self, files):
+        self._set_step(_STEP_REVIEW)
+        self._prepare_files_for_review(files, self._group_config, self._per_file_language_map, self._lang)
 
         self.title_review_screen = TitleReviewScreen(
             files, upload_type=self._upload_type, group_label=self._group_label, session=self.session,
@@ -1208,63 +1240,67 @@ class MainWindow(QMainWindow):
         else:
             self._show(self.group_config_screen)
 
+    def _record_finished_series(self, manga_id, manga_title, manga_details, upload_type, default_lang,
+                                group_config, all_files, failed_set, per_file_scanlator_map,
+                                per_file_language_map):
+        uploaded_files = [f for f in all_files if f["filename"] not in failed_set]
+        if not uploaded_files:
+            return
+        gc = group_config or {}
+        by_lang = {}
+        for f in uploaded_files:
+            norm_path = (
+                f.get("norm_filepath")
+                or (parser_mod.norm_filepath(f["filepath"]) if f.get("filepath") else None)
+            )
+            lang = (
+                f.get("language")
+                or (per_file_language_map.get(norm_path) if norm_path else None)
+                or default_lang
+            )
+            by_lang.setdefault(lang, []).append(f)
+        for lang, group_files in by_lang.items():
+            target_key = config_mod.make_target_key(
+                manga_id, upload_type, lang,
+                gc.get("group_ids") or [],
+                gc.get("scanlator_name"),
+            )
+            config_mod.db_record_uploaded(target_key, group_files)
+
+        meta = manga_details or {}
+        groups = []
+        group_label = gc.get("group_name")
+        if group_label and group_label != "-":
+            groups.append(group_label)
+        if per_file_scanlator_map:
+            for sc in per_file_scanlator_map.values():
+                if sc and sc not in groups:
+                    groups.append(sc)
+
+        config_mod.db_record_series(
+            manga_id=manga_id,
+            title=manga_title or meta.get("title"),
+            alt_titles=meta.get("alt_titles") or ([meta.get("alt_title")] if meta.get("alt_title") else []),
+            origin=meta.get("origin"),
+            groups=groups,
+            chapters_pushed=[f.get("number") for f in uploaded_files],
+            username=self.username,
+            cover_url=meta.get("cover_url"),
+            mangadot_url=f"https://mangadot.net/manga/{manga_id}",
+            user_uploads_url=f"https://mangadot.net/user/{self.username}/uploads?series={manga_id}" if self.username else None,
+        )
+
     def _on_upload_finished(self, failed_set, elapsed):
         self._set_step(_STEP_DONE)
         all_files = getattr(self.title_review_screen, "files", [])
-        
-        # --- DB LOGIC: Record successful uploads, grouped by each file's
-        # own resolved language rather than one shared self._target_key.
-        # f["language"] is seeded on every file back in _load_title_review
-        # (per-file detected language, or self._lang as fallback) and can
-        # be overwritten per-row in Review, so it's the actual language
-        # that file uploaded under - a single batch-wide target_key would
-        # silently mis-file any file whose language differs from self._lang.
-        uploaded_files = [f for f in all_files if f["filename"] not in failed_set]
-        if uploaded_files:
-            by_lang = {}
-            for f in uploaded_files:
-                norm_path = (
-                    f.get("norm_filepath")
-                    or (parser_mod.norm_filepath(f["filepath"]) if f.get("filepath") else None)
-                )
-                lang = (
-                    f.get("language")
-                    or (self._last_per_file_language_map.get(norm_path) if norm_path else None)
-                    or self._lang
-                )
-                by_lang.setdefault(lang, []).append(f)
-            for lang, group_files in by_lang.items():
-                target_key = config_mod.make_target_key(
-                    self._manga_id, self._upload_type, lang,
-                    self._group_config.get("group_ids") or [],
-                    self._group_config.get("scanlator_name"),
-                )
-                config_mod.db_record_uploaded(target_key, group_files)
 
-            # Record rich series tracking metadata for Upload History
-            meta = getattr(self, "_manga_details", None) or {}
-            groups = []
-            if self._group_label and self._group_label != "-":
-                groups.append(self._group_label)
-            if self._last_per_file_scanlator_map:
-                for sc in self._last_per_file_scanlator_map.values():
-                    if sc and sc not in groups:
-                        groups.append(sc)
+        self._record_finished_series(
+            self._manga_id, self._manga_title, getattr(self, "_manga_details", None),
+            self._upload_type, self._lang, self._group_config,
+            all_files, failed_set, self._last_per_file_scanlator_map,
+            self._last_per_file_language_map,
+        )
 
-            config_mod.db_record_series(
-                manga_id=self._manga_id,
-                title=self._manga_title or meta.get("title"),
-                alt_titles=meta.get("alt_titles") or ([meta.get("alt_title")] if meta.get("alt_title") else []),
-                origin=meta.get("origin"),
-                groups=groups,
-                chapters_pushed=[f.get("number") for f in uploaded_files],
-                username=self.username,
-                cover_url=meta.get("cover_url"),
-                mangadot_url=f"https://mangadot.net/manga/{self._manga_id}",
-                user_uploads_url=f"https://mangadot.net/user/{self.username}/uploads?series={self._manga_id}" if self.username else None
-            )
-        # --- END DB LOGIC ---
-        
         # 1. Initialize the UI strictly with data (no network session passed)
         self.summary_screen = SummaryScreen(
             self._manga_id, self._upload_type, self.username,
@@ -1285,13 +1321,197 @@ class MainWindow(QMainWindow):
         )
         self._summary_worker.moveToThread(self._summary_thread)
         self._summary_thread.started.connect(self._summary_worker.run)
-        
+
         # 3. Pipe the background data directly to the UI when it's done
         self._summary_worker.finished.connect(self.summary_screen.set_details)
         self._summary_worker.finished.connect(self._summary_thread.quit)
         self._summary_worker.finished.connect(self._summary_worker.deleteLater)
         self._summary_thread.finished.connect(self._summary_thread.deleteLater)
         self._summary_thread.start()
+
+    # ------------------------------------------------------------------ multi-series flow
+    def _on_multi_picker_finished(self, jobs, threads, chapter_naming, custom_regex,
+                                  strip_groups, verify_timeout, skip_verification):
+        self._multi_jobs = list(jobs)
+        self._threads = threads
+        self._chapter_naming = chapter_naming or "extract"
+        self._custom_regex = custom_regex or None
+        self._advanced_strip = strip_groups
+        self._verify_timeout = verify_timeout
+        self._skip_verification = skip_verification
+
+        self._set_step(_STEP_ATTRIBUTION)
+        self.multi_attribution_screen = MultiAttributionScreen(self.session, self._multi_jobs)
+        self.multi_attribution_screen.configs_finished.connect(self._on_multi_attribution_finished)
+        self.multi_attribution_screen.back_requested.connect(
+            lambda: (self._set_step(_STEP_MANGA), self._show(self.picker_screen))
+        )
+        self._show(self.multi_attribution_screen)
+
+    def _on_multi_attribution_finished(self, jobs):
+        self._multi_jobs = list(jobs)
+        if self.settings.opt_mode == "chained" and not self._is_dry_run:
+            skipped_group = [j for j in self._multi_jobs if parser_mod.find_group_subfolders(j.folder)]
+            eligible = [j for j in self._multi_jobs if not parser_mod.find_group_subfolders(j.folder)]
+            if skipped_group:
+                names = ", ".join(j.target_label for j in skipped_group[:6])
+                QMessageBox.information(
+                    self, "Optimization skipped for some series",
+                    f"The chained optimizer only processes archives directly inside a folder, "
+                    f"so series with group subfolders were skipped: {names}"
+                )
+            if eligible:
+                self._opt_queue = list(eligible)
+                self._run_next_multi_optimizer()
+                return
+        self._scan_and_pick_subset_multi()
+
+    def _run_next_multi_optimizer(self):
+        if not self._opt_queue:
+            self._scan_and_pick_subset_multi()
+            return
+        job = self._opt_queue[0]
+        self.optimizer_screen = OptimizerProgressScreen(job.folder, self.settings)
+        if getattr(self.optimizer_screen, "_declined", False):
+            self._opt_queue = []
+            self._show(self.multi_attribution_screen)
+            return
+        self.optimizer_screen.optimization_finished.connect(self._on_multi_opt_step_finished)
+        self._show(self.optimizer_screen)
+
+    def _on_multi_opt_step_finished(self, new_folder):
+        if self._opt_queue:
+            job = self._opt_queue.pop(0)
+            job.folder = new_folder
+        self._run_next_multi_optimizer()
+
+    def _scan_and_pick_subset_multi(self):
+        valid_jobs = []
+        total = len(self._multi_jobs)
+        for idx, job in enumerate(self._multi_jobs):
+            prefix = f"[{idx + 1}/{total}: {job.target_label}] "
+            naming = self._chapter_naming if job.upload_type == "chapter" else "extract"
+            files, pf_lang = self._scan_and_resolve_files(
+                job.folder,
+                job.upload_type,
+                job.language,
+                job.manga_id,
+                job.group_config or {},
+                naming,
+                self._custom_regex,
+                self._advanced_strip,
+                series_prefix=prefix,
+            )
+            if not files:
+                continue
+            job.scanned_files = files
+            job.per_file_language_map = pf_lang or {}
+            valid_jobs.append(job)
+
+        if not valid_jobs:
+            self._show(self.multi_attribution_screen)
+            return
+
+        self._multi_jobs = valid_jobs
+        if any(len(j.scanned_files) > 3 for j in self._multi_jobs):
+            self.multi_subset_screen = MultiSubsetScreen(self._multi_jobs)
+            self.multi_subset_screen.selection_finished.connect(self._load_multi_title_review)
+            self.multi_subset_screen.back_requested.connect(
+                lambda: self._show(self.multi_attribution_screen)
+            )
+            self._show(self.multi_subset_screen)
+        else:
+            self.multi_subset_screen = None
+            self._load_multi_title_review(self._multi_jobs)
+
+    def _load_multi_title_review(self, jobs):
+        self._set_step(_STEP_REVIEW)
+        self._multi_jobs = list(jobs)
+        for job in self._multi_jobs:
+            files = list(job.scanned_files or [])
+            self._prepare_files_for_review(
+                files, job.group_config or {}, job.per_file_language_map or {}, job.language
+            )
+            job.review_files = files
+
+        self.multi_review_screen = MultiReviewScreen(
+            self._multi_jobs, session=self.session, preview_only=self._is_dry_run
+        )
+        self.multi_review_screen.review_finished.connect(self._on_multi_review_finished)
+        self.multi_review_screen.back_requested.connect(
+            lambda: self._show(
+                self.multi_subset_screen if self.multi_subset_screen is not None
+                else self.multi_attribution_screen
+            )
+        )
+        self._show(self.multi_review_screen)
+
+    def _on_multi_review_finished(self, jobs):
+        if self._is_dry_run:
+            QMessageBox.information(
+                self, "Dry Run Complete",
+                f"Dry run finished for {len(jobs)} series. No files were uploaded."
+            )
+            self._restart_from_settings()
+            return
+
+        self._multi_jobs = list(jobs)
+        self._set_step(_STEP_UPLOAD)
+        self.multi_upload_screen = MultiUploadHostScreen(
+            self._multi_jobs,
+            self.session,
+            self._threads,
+            self._verify_timeout,
+            self._skip_verification,
+            current_user_id=self.user_id,
+        )
+        self.multi_upload_screen.series_completed.connect(self._on_multi_series_completed)
+        self.multi_upload_screen.queue_finished.connect(self._on_multi_queue_finished)
+        self.multi_upload_screen.auth_recovered.connect(self._on_upload_auth_recovered)
+        self._show(self.multi_upload_screen)
+
+    def _on_multi_series_completed(self, job):
+        self._record_finished_series(
+            job.manga_id,
+            job.manga_title,
+            job.manga_details,
+            job.upload_type,
+            job.language,
+            job.group_config or {},
+            job.review_files or [],
+            job.failed_set or set(),
+            job.last_per_file_scanlator_map or {},
+            job.last_per_file_language_map or {},
+        )
+
+    def _on_multi_queue_finished(self, jobs):
+        self._multi_jobs = list(jobs)
+        self._set_step(_STEP_DONE)
+        self.multi_summary_screen = MultiSummaryScreen(self._multi_jobs, self.username)
+        self.multi_summary_screen.done_requested.connect(self.close)
+        self.multi_summary_screen.upload_again_requested.connect(self._advance_to_manga_picker)
+        self._show(self.multi_summary_screen)
+
+        self._multi_summary_threads = []
+        self._multi_summary_workers = []
+        for idx, job in enumerate(self._multi_jobs):
+            thread = QThread()
+            worker = _SummaryDetailsWorker(self.session, job.manga_id, job.upload_type, self.user_id)
+            worker.moveToThread(thread)
+            thread.started.connect(worker.run)
+            worker.finished.connect(
+                lambda details, cover_bytes, chapter_map, _i=idx: (
+                    self.multi_summary_screen.set_series_details(_i, details, cover_bytes, chapter_map)
+                    if self.multi_summary_screen is not None and shiboken6.isValid(self.multi_summary_screen)
+                    else None
+                )
+            )
+            worker.finished.connect(thread.quit)
+            worker.finished.connect(worker.deleteLater)
+            thread.finished.connect(thread.deleteLater)
+            self._multi_summary_threads.append(thread)
+            self._multi_summary_workers.append(worker)
+            thread.start()
 
 
 def _hide_child_consoles():
