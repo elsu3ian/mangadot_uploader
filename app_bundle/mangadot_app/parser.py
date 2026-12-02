@@ -968,6 +968,115 @@ def apply_episode_drift_correction(parsed, mode):
 GROUP_FOLDER_IGNORE = {"optimized"}
 
 
+def folder_has_direct_archives(directory) -> bool:
+    """True when `directory` directly contains at least one .cbz/.zip archive."""
+    if not directory or not os.path.isdir(directory):
+        return False
+    try:
+        for e in os.scandir(directory):
+            if e.is_file() and e.name.lower().endswith(VALID_ARCHIVE_EXTENSIONS):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _inspect_candidate_subfolders(directory):
+    """Inspect immediate non-hidden, non-ignored subdirectories that contain
+    archives directly or inside 1-level-nested group/language subfolders."""
+    if not directory or not os.path.isdir(directory):
+        return []
+    found = []
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return []
+    for e in entries:
+        try:
+            if not e.is_dir() or e.name.startswith(".") or e.name.lower() in GROUP_FOLDER_IGNORE:
+                continue
+            direct_count = sum(
+                1 for c in os.scandir(e.path)
+                if c.is_file() and c.name.lower().endswith(VALID_ARCHIVE_EXTENSIONS)
+            )
+            nested_count = sum(cnt for _, _, cnt in find_group_subfolders(e.path))
+        except OSError:
+            continue
+        total = direct_count + nested_count
+        if total > 0:
+            found.append({
+                "name": e.name,
+                "path": e.path,
+                "direct_count": direct_count,
+                "nested_count": nested_count,
+                "total_count": total,
+                "is_lang": is_language_folder(e.name),
+            })
+    found.sort(key=lambda d: natural_sort_key(d["name"]))
+    return found
+
+
+def find_candidate_subfolders(directory):
+    """Returns [(folder_name, folder_path, archive_count)] for subfolders that
+    contain archives directly or inside immediate group/language subfolders."""
+    return [(d["name"], d["path"], d["total_count"]) for d in _inspect_candidate_subfolders(directory)]
+
+
+def classify_folder_drop(paths):
+    """Classify dropped/selected paths into single, multi, ambiguous, or invalid.
+
+    Returns a dict:
+      - {"mode": "invalid"} when no valid directories were supplied
+      - {"mode": "multi", "series_folders": [...]} when >1 directories were supplied
+      - {"mode": "single", "folder": d} when 1 directory has no archive subfolders
+      - {"mode": "ambiguous", "folder": d, "subfolders": [...], ...} when 1 directory
+        contains subfolders with archives (could be group/lang folders OR series folders)
+    """
+    dirs = []
+    seen = set()
+    for p in (paths or []):
+        if not p or not os.path.isdir(p):
+            continue
+        norm = norm_filepath(p)
+        if norm not in seen:
+            seen.add(norm)
+            dirs.append(os.path.normpath(p))
+
+    if not dirs:
+        return {"mode": "invalid"}
+
+    if len(dirs) > 1:
+        dirs.sort(key=lambda p: natural_sort_key(os.path.basename(p) or p))
+        return {
+            "mode": "multi",
+            "series_folders": dirs,
+            "reason": "multiple_folders",
+        }
+
+    root_dir = dirs[0]
+    subs = _inspect_candidate_subfolders(root_dir)
+    if not subs:
+        return {"mode": "single", "folder": root_dir}
+
+    direct = folder_has_direct_archives(root_dir)
+    has_nested = any(s["nested_count"] > 0 for s in subs)
+    all_lang = all(s["is_lang"] for s in subs)
+    # If any subfolder itself contains nested group/language subfolders (e.g.
+    # Parent/Series A/Asura Scans/ch1.cbz) and root has no loose archives,
+    # it almost certainly represents multiple series. Otherwise suggest group/lang
+    # to preserve single-series safety by default while still letting user pick.
+    suggested = "series" if (has_nested and not direct) else "group"
+    return {
+        "mode": "ambiguous",
+        "folder": root_dir,
+        "subfolders": [(s["name"], s["path"], s["total_count"]) for s in subs],
+        "has_direct_archives": direct,
+        "has_nested_subfolders": has_nested,
+        "all_language_folders": all_lang,
+        "suggested": suggested,
+    }
+
+
 def find_group_subfolders(directory):
     """Immediate subfolders of `directory` that directly contain .cbz/.zip
     archives, e.g. 'Solo Leveling/Asura Scans/ch001.cbz'. Each such folder's
