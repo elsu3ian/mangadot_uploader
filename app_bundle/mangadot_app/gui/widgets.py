@@ -158,6 +158,7 @@ GLYPHS = {
 _ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 _icon_family = None
 _glyph_icon_cache = {}
+_rotating_glyph_cache = {}
 
 
 def icon_family():
@@ -197,6 +198,53 @@ def glyph_icon(name, color=Color.TEXT_SECONDARY, size=16):
         ic = QIcon(pm)
     _glyph_icon_cache[key] = ic
     return ic
+
+
+def rotating_glyph_frames(name="sync", color=Color.ACCENT, size=16, frames=12):
+    """Pre-rendered centered rotated QIcon frames (no bounding-box wobble;
+    registered on both Normal and Disabled icon states so disabled buttons
+    keep an unmistakable live rotation)."""
+    fam = icon_family()
+    ch = GLYPHS.get(name)
+    key = (name, color, size, frames, bool(ch and fam))
+    cached = _rotating_glyph_cache.get(key)
+    if cached is not None:
+        return cached
+
+    from PySide6.QtGui import QPen
+    scale = 2
+    dim = size * scale
+    half = dim / 2.0
+    out = []
+    for step in range(max(1, frames)):
+        angle = (360.0 * step) / max(1, frames)
+        pm = QPixmap(dim, dim)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.translate(half, half)
+        painter.rotate(angle)
+        painter.translate(-half, -half)
+        if ch and fam:
+            painter.setFont(glyph_font(int(dim * 0.86)))
+            painter.setPen(QColor(color))
+            painter.drawText(QRect(0, 0, dim, dim), Qt.AlignCenter, ch)
+        else:
+            pen = QPen(QColor(color), max(2.0, dim * 0.11), Qt.SolidLine, Qt.RoundCap)
+            painter.setPen(pen)
+            pad = int(dim * 0.2)
+            arc_rect = QRect(pad, pad, dim - pad * 2, dim - pad * 2)
+            painter.drawArc(arc_rect, 30 * 16, 250 * 16)
+        painter.end()
+        pm.setDevicePixelRatio(scale)
+        ic = QIcon()
+        ic.addPixmap(pm, QIcon.Normal)
+        ic.addPixmap(pm, QIcon.Disabled)
+        out.append(ic)
+    _rotating_glyph_cache[key] = out
+    return out
 
 
 def _glyph_css(color, pixel_size):
@@ -2346,13 +2394,15 @@ class SeriesSwitcherBar(QFrame):
         aw.setSpacing(6)
 
         self._move_left_btn = action_button("\u25c0", "secondary", tooltip="Move selected series earlier in upload order")
-        self._move_left_btn.setFixedSize(32, 30)
+        self._move_left_btn.setObjectName("seriesMoveBtn")
+        self._move_left_btn.setFixedSize(34, 30)
         self._move_left_btn.clicked.connect(lambda: self._emit_move(-1))
         self._move_left_btn.setVisible(reorderable)
         aw.addWidget(self._move_left_btn)
 
         self._move_right_btn = action_button("\u25b6", "secondary", tooltip="Move selected series later in upload order")
-        self._move_right_btn.setFixedSize(32, 30)
+        self._move_right_btn.setObjectName("seriesMoveBtn")
+        self._move_right_btn.setFixedSize(34, 30)
         self._move_right_btn.clicked.connect(lambda: self._emit_move(1))
         self._move_right_btn.setVisible(reorderable)
         aw.addWidget(self._move_right_btn)
@@ -2526,7 +2576,8 @@ class SeriesSwitcherBar(QFrame):
     def apply_theme_colors(self):
         self.setStyleSheet(
             f"QFrame#seriesSwitcherBar {{ background-color: {theme.GLASS_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}"
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}\n"
+            "QPushButton#seriesMoveBtn { padding: 0px; min-height: 0px; font-size: 12px; }"
         )
         self._summary_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; background: transparent;")
         self._chip_style_cache = {}

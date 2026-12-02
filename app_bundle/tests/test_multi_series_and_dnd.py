@@ -348,6 +348,19 @@ class MultiSeriesWizardAndQueueTests(unittest.TestCase):
     def test_series_switcher_bar_uses_flow_layout_and_reuses_chips(self):
         bar = SeriesSwitcherBar(title="Queue", reorderable=True, removable=True, show_add_button=True)
         self.assertIsInstance(bar._strip_layout, FlowLayout)
+        self.assertEqual(bar._move_left_btn.text(), "\u25c0")
+        self.assertEqual(bar._move_right_btn.text(), "\u25b6")
+        self.assertEqual(bar._move_left_btn.objectName(), "seriesMoveBtn")
+        self.assertEqual(bar._move_right_btn.objectName(), "seriesMoveBtn")
+        self.assertIn("QPushButton#seriesMoveBtn { padding: 0px;", bar.styleSheet())
+        from PySide6.QtWidgets import QStyle, QStyleOptionButton
+        bar.resize(720, 120)
+        bar.ensurePolished()
+        opt = QStyleOptionButton()
+        bar._move_right_btn.initStyleOption(opt)
+        cr = bar._move_right_btn.style().subElementRect(QStyle.SE_PushButtonContents, opt, bar._move_right_btn)
+        self.assertGreaterEqual(cr.width(), 24)
+        self.assertGreaterEqual(cr.height(), 18)
         bar.set_series([
             {"title": "Alpha", "subtitle": "Ch · en", "state": "ready"},
             {"title": "Beta", "subtitle": "Ch · en", "state": "pending"},
