@@ -4,20 +4,26 @@ A multi-threaded batch uploader for [MangaDot.net](https://mangadot.net), availa
 
 Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App Chromium Browser fallback in the GUI and browser cookie/CDP/debug-profile extraction in the CLI), upload `.cbz` / `.cb7` / `.cbr` / `.zip` / `.7z` / `.rar` archives up to 900 MiB in 20MB TUS chunks with byte-exact resume, support multi-group subfolders and mixed-group batches, provide title/number review and lossless CBZ optimization, and integrate with MangaBaka for creating missing series.
 
-<!--
 ## Screenshots
 
-Drag and drop your PNG/WebP screenshots into a GitHub Issue draft or edit this section on GitHub,
-then replace the commented lines below with the generated image links (or local `docs/screenshots/...` paths):
-
 ### Desktop GUI
-![Multi-Series Picker & Queue](docs/screenshots/gui-picker.png)
-![Review Before Uploading](docs/screenshots/gui-review.png)
-![My Uploads & Reminders](docs/screenshots/gui-my-uploads.png)
+
+![Settings and Theme Selector](docs/screenshots/gui-settings-themes.jpg)
+*Before-you-start Settings: manage Upload Tokens, proxies, auto-refresh, 14 live color themes, Upload History, and Dry Run mode.*
+
+![Multi-Series Picker and Preview](docs/screenshots/gui-picker-queue.jpg)
+*Manga Picker: drop or browse multi-series folders, search MangaDot titles, and inspect covers, metadata, rating, and synopsis.*
+
+![Review Before Uploading](docs/screenshots/gui-title-review.jpg)
+*Title & Number Review: inspect detected chapters across queued series, batch-clean titles, configure spreads, and reorder the queue.*
+
+![Live Multi-Series Upload Progress](docs/screenshots/gui-upload-progress.jpg)
+*Upload Progress: concurrent 20MB TUS uploads across your queued series with status filters, sorting controls, and per-chapter progress bars.*
 
 ### Terminal CLI
-![CLI Upload Dashboard](docs/screenshots/cli-dashboard.png)
--->
+
+![CLI Interactive Setup and Cover Preview](docs/screenshots/cli-setup-dashboard.jpg)
+*Interactive CLI (`mangadot.py`): shares the same Upload Token store, renders inline cover art via `chafa`, and guides series/group setup.*
 
 ## Which Version Should I Use?
 
