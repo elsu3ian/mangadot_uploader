@@ -290,17 +290,22 @@ class GroupConfigScreen(QWidget):
         self.page_stack.addWidget(individual_wrap)
 
         # ---- footer ----
-        footer = FooterBar("Next: check chapter numbers and titles.")
+        self.footer = FooterBar("Next: check chapter numbers and titles.")
         self.back_button = back_button()
         self.back_button.clicked.connect(self.back_requested.emit)
-        footer.add_left(self.back_button)
+        self.footer.add_left(self.back_button)
         self.continue_button = continue_button()
         self.continue_button.clicked.connect(self._on_continue)
-        footer.addWidget(self.continue_button)
-        footer_wrap = QHBoxLayout()
+        self.footer.addWidget(self.continue_button)
+        self.footer_wrap = QWidget()
+        footer_wrap = QHBoxLayout(self.footer_wrap)
         footer_wrap.setContentsMargins(14, 0, 14, 10)
-        footer_wrap.addWidget(footer)
-        root_layout.addLayout(footer_wrap)
+        footer_wrap.addWidget(self.footer)
+        root_layout.addWidget(self.footer_wrap)
+
+    def set_footer_visible(self, visible: bool):
+        if hasattr(self, "footer_wrap"):
+            self.footer_wrap.setVisible(bool(visible))
 
     def _mark_group_selected(self, name):
         self.selected_group_label.setText(f"\u2705 Selected group: {name}")
@@ -976,21 +981,77 @@ class GroupConfigScreen(QWidget):
         )
         return unresolved_names, affected_files
 
-    def _on_continue(self):
+    def has_ready_attribution(self) -> bool:
+        """Quick non-modal readiness check for Multi-Series switcher badges."""
+        if self.individual_radio.isChecked():
+            return bool(self.scanlator_input.text().strip())
+        if self._force_single_group:
+            return any(g.get("id") is not None for g in self._fallback_groups)
+        has_untagged = bool(
+            self._untagged_files
+            and _UNTAGGED_TARGET in self._name_to_groups
+            and self._name_to_groups[_UNTAGGED_TARGET]
+        )
+        return bool(
+            self._resolved_group_ids
+            or any(self._per_file_group_map_result.values())
+            or has_untagged
+            or self._folder_scanlator
+            or self._skipped_folders
+        )
+
+    def apply_uniform_attribution_from(self, source: "GroupConfigScreen") -> bool:
+        """Copy uniform Individual Scanlator or Fallback/Uniform Group choice from `source`."""
+        if source.individual_radio.isChecked():
+            name = source.scanlator_input.text().strip()
+            if not name:
+                return False
+            self.individual_radio.setChecked(True)
+            self.scanlator_input.setText(name)
+            return True
+
+        groups = list(source._fallback_groups or [])
+        if not groups and source._resolved_group_ids:
+            names = [s.strip() for s in (source._resolved_group_name or "").split(",") if s.strip()]
+            for i, gid in enumerate(source._resolved_group_ids):
+                gname = names[i] if i < len(names) else f"ID {gid}"
+                groups.append({"id": gid, "name": gname})
+        if not groups:
+            return False
+
+        self.group_radio.setChecked(True)
+        self._fallback_groups = [dict(g) for g in groups]
+        self._resolved_group_ids = [g["id"] for g in groups if g.get("id") is not None]
+        self._resolved_group_name = ", ".join(g["name"] for g in groups if g.get("name")) or None
+        self._strip_bracket_groups = bool(source._strip_bracket_groups)
+        if self._detected_names:
+            self._force_single_group = True
+            self.force_single_group_checkbox.blockSignals(True)
+            self.force_single_group_checkbox.setChecked(True)
+            self.force_single_group_checkbox.blockSignals(False)
+        else:
+            self._force_single_group = False
+            if self._untagged_files:
+                self._name_to_groups[_UNTAGGED_TARGET] = [dict(g) for g in groups]
+        if self._resolved_group_name:
+            self._mark_group_selected(self._resolved_group_name)
+        self.clear_selected_btn.setVisible(True)
+        return True
+
+    def collect_and_validate_config(self, series_prefix: str = ""):
         if self.individual_radio.isChecked():
             scanlator_name = self.scanlator_input.text().strip()
             if not scanlator_name:
-                QMessageBox.warning(self, "Missing name", "Please enter your scanlator name.")
-                return
-            self.config_finished.emit({
+                QMessageBox.warning(self, f"{series_prefix}Missing name", f"{series_prefix}Please enter your scanlator name.")
+                return None
+            return {
                 "is_group_upload": False,
                 "group_ids": [],
                 "scanlator_name": scanlator_name,
                 "per_file_group_map": {},
                 "strip_bracket_groups": False,
-                "group_name": scanlator_name, 
-            })
-            return
+                "group_name": scanlator_name,
+            }
 
         if self._force_single_group:
             # User explicitly chose to ignore per-file detected tags -
@@ -1001,11 +1062,11 @@ class GroupConfigScreen(QWidget):
             fallback_name = ", ".join(g["name"] for g in self._fallback_groups if g.get("name")) or None
             if not fallback_ids:
                 QMessageBox.warning(
-                    self, "No group selected",
-                    "Please search for and select a group (or enter its ID) before continuing."
+                    self, f"{series_prefix}No group selected",
+                    f"{series_prefix}Please search for and select a group (or enter its ID) before continuing."
                 )
-                return
-            self.config_finished.emit({
+                return None
+            return {
                 "is_group_upload": True,
                 "group_ids": fallback_ids,
                 "scanlator_name": None,
@@ -1013,8 +1074,7 @@ class GroupConfigScreen(QWidget):
                 "per_file_group_names": {},
                 "strip_bracket_groups": self._strip_bracket_groups,
                 "group_name": fallback_name,
-            })
-            return
+            }
 
         has_untagged_assigned = bool(
             self._untagged_files
@@ -1032,10 +1092,10 @@ class GroupConfigScreen(QWidget):
         if (not self._resolved_group_ids and not any(self._per_file_group_map_result.values())
                 and not has_untagged_assigned and not folder_scanlator_map and not skipped_paths):
             QMessageBox.warning(
-                self, "No group selected",
-                "Please search for and select a group (or enter its ID) before continuing."
+                self, f"{series_prefix}No group selected",
+                f"{series_prefix}Please search for and select a group (or enter its ID) before continuing."
             )
-            return
+            return None
 
         unresolved_names, affected_files = self._unresolved_group_detections()
         if unresolved_names:
@@ -1046,7 +1106,7 @@ class GroupConfigScreen(QWidget):
 
             msg = QMessageBox(self)
             msg.setIcon(QMessageBox.Warning)
-            msg.setWindowTitle("Unresolved group tag(s)")
+            msg.setWindowTitle(f"{series_prefix}Unresolved group tag(s)")
             msg.setText(
                 f"{names_str} {'was' if len(unresolved_names) == 1 else 'were'} found in filenames but "
                 f"could not be matched to a group on the site.\n\n"
@@ -1059,7 +1119,7 @@ class GroupConfigScreen(QWidget):
             msg.setDefaultButton(go_back_btn)
             msg.exec()
             if msg.clickedButton() == go_back_btn:
-                return
+                return None
 
         # Warning for untagged files that have no group assigned
         if self._untagged_files and not has_untagged_assigned and not self._resolved_group_ids:
@@ -1069,7 +1129,7 @@ class GroupConfigScreen(QWidget):
 
             msg = QMessageBox(self)
             msg.setIcon(QMessageBox.Warning)
-            msg.setWindowTitle("Untagged chapters without group")
+            msg.setWindowTitle(f"{series_prefix}Untagged chapters without group")
             msg.setText(
                 f"{len(self._untagged_files)} chapter(s) have no group tags in their filenames and no group assigned:\n"
                 f"{file_list}\n\n"
@@ -1085,7 +1145,7 @@ class GroupConfigScreen(QWidget):
                 self._update_search_target_label()
                 self._render_search_results_for_active_target()
                 self.search_input.setFocus()
-                return
+                return None
             elif msg.clickedButton() == cont_btn:
                 self._resolved_group_ids = []
                 self._resolved_group_name = None
@@ -1113,7 +1173,7 @@ class GroupConfigScreen(QWidget):
                 if self._resolved_group_name:
                     per_file_names[uf] = [g.strip() for g in self._resolved_group_name.split(",") if g.strip()]
 
-        self.config_finished.emit({
+        return {
             "is_group_upload": True,
             "group_ids": self._resolved_group_ids,
             "scanlator_name": None,
@@ -1122,8 +1182,13 @@ class GroupConfigScreen(QWidget):
             "per_file_scanlator_map": folder_scanlator_map,
             "skipped_paths": skipped_paths,
             "strip_bracket_groups": self._strip_bracket_groups,
-            "group_name": self._resolved_group_name, 
-        })
+            "group_name": self._resolved_group_name,
+        }
+
+    def _on_continue(self):
+        cfg = self.collect_and_validate_config()
+        if cfg is not None:
+            self.config_finished.emit(cfg)
 
     def stop_background_work(self):
         for thread in self._threads:

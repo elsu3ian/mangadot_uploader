@@ -335,19 +335,24 @@ class SummaryScreen(QWidget):
         outer.addWidget(list_card, 1)
 
         # ---- footer ----
-        footer = FooterBar("Upload another folder, or close the uploader.")
+        self.footer = FooterBar("Upload another folder, or close the uploader.")
         self.upload_again_button = action_button("Upload again", "secondary", "refresh")
         self.upload_again_button.clicked.connect(self.upload_again_requested.emit)
-        footer.add_left(self.upload_again_button)
+        self.footer.add_left(self.upload_again_button)
         self.close_button = action_button("Close", "primary", "check")
         self.close_button.setMinimumWidth(120)
         self.close_button.setAutoDefault(False)
         self.close_button.clicked.connect(self.done_requested.emit)
-        footer.addWidget(self.close_button)
-        footer_wrap = QHBoxLayout()
+        self.footer.addWidget(self.close_button)
+        self.footer_wrap = QWidget()
+        footer_wrap = QHBoxLayout(self.footer_wrap)
         footer_wrap.setContentsMargins(14, 0, 14, 10)
-        footer_wrap.addWidget(footer)
-        root.addLayout(footer_wrap)
+        footer_wrap.addWidget(self.footer)
+        root.addWidget(self.footer_wrap)
+
+    def set_footer_visible(self, visible: bool):
+        if hasattr(self, "footer_wrap"):
+            self.footer_wrap.setVisible(bool(visible))
 
     def set_details(self, details, cover_bytes, chapter_map):
         self.chapter_map = chapter_map

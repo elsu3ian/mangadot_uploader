@@ -193,20 +193,25 @@ class SubsetPickerScreen(QWidget):
         outer.addStretch(1)
 
         # ---- footer ----
-        footer = FooterBar("Next: credit a scan group.")
+        self.footer = FooterBar("Next: credit a scan group.")
         self.back_button = back_button()
         self.back_button.clicked.connect(self.back_requested.emit)
-        footer.add_left(self.back_button)
+        self.footer.add_left(self.back_button)
         self.error_label = QLabel("")
         self.error_label.setProperty("role", "danger")
-        footer.addWidget(self.error_label)
+        self.footer.addWidget(self.error_label)
         self.continue_button = continue_button()
         self.continue_button.clicked.connect(self._on_continue)
-        footer.addWidget(self.continue_button)
-        footer_wrap = QHBoxLayout()
+        self.footer.addWidget(self.continue_button)
+        self.footer_wrap = QWidget()
+        footer_wrap = QHBoxLayout(self.footer_wrap)
         footer_wrap.setContentsMargins(14, 0, 14, 10)
-        footer_wrap.addWidget(footer)
-        root.addLayout(footer_wrap)
+        footer_wrap.addWidget(self.footer)
+        root.addWidget(self.footer_wrap)
+
+    def set_footer_visible(self, visible: bool):
+        if hasattr(self, "footer_wrap"):
+            self.footer_wrap.setVisible(bool(visible))
 
     def _on_mode_changed(self, idx):
         self.subset_pages.setCurrentIndex(idx)
@@ -383,7 +388,7 @@ class SubsetPickerScreen(QWidget):
         self.naming_list.takeItem(row)
         self._add_naming_row(shape_key, group_items, row=row)
 
-    def _on_continue(self):
+    def collect_selected_files(self):
         mode = self.mode_group.checkedId()
         self.error_label.setText("")
 
@@ -393,18 +398,23 @@ class SubsetPickerScreen(QWidget):
             text = self.range_input.text().strip()
             if not text:
                 self.error_label.setText("Enter a range, or switch to \u201cUpload all\u201d.")
-                return
+                return None
             valid_numbers = [f["number"] for f in self.parsed_files]
-            matched, unmatched = parser_mod.parse_number_ranges(text, valid_numbers=valid_numbers)
+            matched, _unmatched = parser_mod.parse_number_ranges(text, valid_numbers=valid_numbers)
             if not matched:
                 self.error_label.setText("That range didn't match any files.")
-                return
+                return None
             selected = [f for f in self.parsed_files if f["number"] in matched]
         else:
             selected = list(self.parsed_files)
 
         selected.sort(key=lambda x: x["number"])
-        self.selection_finished.emit(selected)
+        return selected
+
+    def _on_continue(self):
+        selected = self.collect_selected_files()
+        if selected is not None:
+            self.selection_finished.emit(selected)
 
     def stop_background_work(self):
         pass

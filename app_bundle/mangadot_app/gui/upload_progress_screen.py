@@ -315,6 +315,9 @@ class _UploadWorker(workers.AbortableWorker):
 
 class UploadProgressScreen(QWidget):
     upload_finished = Signal(set, float)
+    queue_paused = Signal(set, float)
+    queue_resumed = Signal()
+    queue_cancelled = Signal(set, float)
     back_requested = Signal()
     auth_recovered = Signal(object, str, object, str)
 
@@ -324,7 +327,8 @@ class UploadProgressScreen(QWidget):
                  is_group_upload=None, per_file_scanlator_map=None,
                  resume_paused_state=None, already_done_files=None, manga_title=None, parent=None,
                  per_file_language_map=None, skip_verification=False,
-                 stitch_spreads=False, auto_volume_cover=False):
+                 stitch_spreads=False, auto_volume_cover=False,
+                 queue_auto_advance=False, queue_context=None):
         super().__init__(parent)
         self.all_files = files
         self.session = session
@@ -343,6 +347,8 @@ class UploadProgressScreen(QWidget):
         self.per_file_language_map = per_file_language_map or {}
         self.stitch_spreads = stitch_spreads
         self.auto_volume_cover = auto_volume_cover
+        self.queue_auto_advance = bool(queue_auto_advance)
+        self.queue_context = queue_context
         # See _UploadWorker.skip_verification / uploader.upload_file_tus -
         # when True, uploaded files bypass the post-upload verification
         # poll entirely and are marked done as soon as the transfer
@@ -455,7 +461,7 @@ class UploadProgressScreen(QWidget):
         self._relayout_timer.timeout.connect(self._do_relayout_table)
 
     @classmethod
-    def for_resume(cls, paused_state, session, parent=None):
+    def for_resume(cls, paused_state, session, parent=None, queue_auto_advance=False, queue_context=None):
         """Builds a screen that resumes a previously-paused upload,
         reconstructing every constructor argument from the persisted
         state itself (see config.load_paused_upload()) rather than
@@ -500,6 +506,8 @@ class UploadProgressScreen(QWidget):
             per_file_language_map=bc.get("per_file_language_map"),
             stitch_spreads=bc.get("stitch_spreads", False),
             auto_volume_cover=bc.get("auto_volume_cover", False),
+            queue_auto_advance=queue_auto_advance,
+            queue_context=queue_context,
             parent=parent,
         )
 
@@ -1643,7 +1651,7 @@ class UploadProgressScreen(QWidget):
 
         elapsed = time.time() - self._upload_start
         if not failed:
-            if self._was_resuming or self._autosaved:
+            if (self._was_resuming or self._autosaved) and self.queue_context is None:
                 config_mod.clear_paused_upload()
             self.status_label.setText("\u2705 All files were processed successfully!")
             self.status_label.setProperty("role", "success")
@@ -1658,12 +1666,25 @@ class UploadProgressScreen(QWidget):
             self.done_button.setEnabled(True)
             self._final_failed_set = set()
             self._final_elapsed = elapsed
+            if self.queue_auto_advance:
+                QTimer.singleShot(0, self._on_done_clicked)
             return
 
         # Turn main bar red on any failures
         self.overall_progress.setProperty("state", "danger")
         self.overall_progress.style().unpolish(self.overall_progress)
         self.overall_progress.style().polish(self.overall_progress)
+
+        if self.queue_auto_advance:
+            uploader.write_failed_log(self.manga_id, failed, reasons)
+            if (self._was_resuming or self._autosaved) and self.queue_context is None:
+                config_mod.clear_paused_upload()
+            self.status_label.setText(f"{len(failed)} file(s) failed — continuing queue.")
+            self.done_button.setEnabled(True)
+            self._final_failed_set = set(failed)
+            self._final_elapsed = elapsed
+            QTimer.singleShot(0, self._on_done_clicked)
+            return
 
         self._offer_retry(failed, reasons, elapsed)
 
@@ -1700,6 +1721,7 @@ class UploadProgressScreen(QWidget):
         self.back_button.setEnabled(True)
         self._final_failed_set = set(failed)
         self._final_elapsed = elapsed
+        self.queue_paused.emit(set(failed), elapsed)
 
     def _handle_cancelled(self, failed):
         elapsed = time.time() - self._upload_start if self._upload_start else 0.0
@@ -1724,6 +1746,7 @@ class UploadProgressScreen(QWidget):
         self.done_button.setEnabled(True)
         self._final_failed_set = set(failed)
         self._final_elapsed = elapsed
+        self.queue_cancelled.emit(set(failed), elapsed)
 
     def _maybe_auto_refresh_web_session(self):
         """For In-App Browser sessions, prompt once (if unset) and silently refresh via QtWebEngine."""
@@ -1927,6 +1950,7 @@ class UploadProgressScreen(QWidget):
         self._is_paused_state = False
         self.resume_paused_state = paused_state
         self._was_resuming = True
+        self.queue_resumed.emit()
 
         # Already-completed files, from two sources merged together:
         #  1. paused_state.get("completed_files") - files persisted as
@@ -2131,8 +2155,9 @@ class UploadProgressScreen(QWidget):
         logging.debug("_on_inline_resume_finished(%r) RETURNING (button re-enabled=%s)", filename, button is not None)
 
     def _build_batch_config(self):
-        return {
+        cfg = {
             "manga_id": self.manga_id,
+            "manga_title": self.manga_title,
             "group_ids": self.group_ids,
             "upload_type": self.upload_type,
             "language": self.language,
@@ -2148,6 +2173,11 @@ class UploadProgressScreen(QWidget):
             "stitch_spreads": getattr(self, "stitch_spreads", False),
             "auto_volume_cover": getattr(self, "auto_volume_cover", False),
         }
+        if self.queue_context is not None:
+            qstate = self.queue_context() if callable(self.queue_context) else self.queue_context
+            if qstate is not None:
+                cfg["queue_state"] = qstate
+        return cfg
 
     def _not_yet_reported_files(self):
         """Files from this batch that are neither confirmed successful

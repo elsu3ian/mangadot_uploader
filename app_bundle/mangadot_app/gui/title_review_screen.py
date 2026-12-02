@@ -856,14 +856,14 @@ class TitleReviewScreen(QWidget):
             options_row.addWidget(self.skip_existing_button)
             outer.addLayout(options_row)
 
-        footer = FooterBar("Click Done to go back."
+        self.footer = FooterBar("Click Done to go back."
                            if self.preview_only else
                            "Select rows and press Delete to leave them out · right-click for more.")
         if not self.preview_only:
             self.back_button = back_button()
             self.back_button.setAutoDefault(False)
             self.back_button.clicked.connect(self.back_requested.emit)
-            footer.add_left(self.back_button)
+            self.footer.add_left(self.back_button)
 
         if self.preview_only:
             self.proceed_button = action_button("Done", "primary", "check")
@@ -872,10 +872,14 @@ class TitleReviewScreen(QWidget):
         else:
             self.proceed_button = continue_button("Proceed with upload", "upload")
             self.proceed_button.clicked.connect(self._on_proceed)
-        footer.addWidget(self.proceed_button)
-        outer.addWidget(footer)
+        self.footer.addWidget(self.proceed_button)
+        outer.addWidget(self.footer)
 
         self._populating = False
+
+    def set_footer_visible(self, visible: bool):
+        if hasattr(self, "footer"):
+            self.footer.setVisible(bool(visible))
 
     def _restore_column_order(self):
         """Restores column ORDER only (e.g. if the person dragged 'Group'
@@ -1379,7 +1383,7 @@ class TitleReviewScreen(QWidget):
         self._refresh_warnings()
         QMessageBox.information(self, "Done", f"Updated {len(targets)} title(s).")
 
-    def _on_proceed(self):
+    def collect_and_validate_files(self, series_prefix: str = ""):
         header = self.table.horizontalHeader()
         order = [header.logicalIndex(visual) for visual in range(self.table.columnCount())]
 
@@ -1392,16 +1396,21 @@ class TitleReviewScreen(QWidget):
         if dups:
             term = "number" if self.upload_type == "chapter" else "volume number"
             msg = QMessageBox(self)
-            msg.setWindowTitle("Duplicate numbers")
-            msg.setText(f"There are still duplicate {term}s. Upload anyway?\n\nDuplicated: {', '.join(parser_mod.fmt_num(n) for n in sorted(dups))}")
+            msg.setWindowTitle(f"{series_prefix}Duplicate numbers")
+            msg.setText(f"{series_prefix}There are still duplicate {term}s. Upload anyway?\n\nDuplicated: {', '.join(parser_mod.fmt_num(n) for n in sorted(dups))}")
             yes_btn = msg.addButton(QMessageBox.Yes)
             msg.addButton(QMessageBox.No)
             msg.setDefaultButton(QMessageBox.No)
             msg.exec()
             if msg.clickedButton() != yes_btn:
-                return
+                return None
 
-        self.review_finished.emit(self.files)
+        return self.files
+
+    def _on_proceed(self):
+        validated = self.collect_and_validate_files()
+        if validated is not None:
+            self.review_finished.emit(validated)
 
     def stop_background_work(self):
         pass  # no background threads on this screen
