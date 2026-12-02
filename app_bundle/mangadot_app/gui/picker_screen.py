@@ -1227,6 +1227,7 @@ class PickerScreen(QWidget):
         self.search_btn.clicked.connect(self._search_manga)
         # kept as a plain holder so older code that looks it up still finds it
         self.search_glass = QWidget()
+        self.search_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         search_glass_layout = QHBoxLayout(self.search_glass)
         search_glass_layout.setContentsMargins(0, 0, 0, 0)
         search_glass_layout.addWidget(self.search_btn)
@@ -1235,6 +1236,7 @@ class PickerScreen(QWidget):
         search_card.addLayout(search_row)
 
         split_row = ResponsiveRow(breakpoint=640, spacing=12)
+        split_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         results_wrap = QWidget()
         left_col = QVBoxLayout(results_wrap)
@@ -1354,7 +1356,7 @@ class PickerScreen(QWidget):
 
         split_row.addWidget(preview_box, 1)
 
-        search_card.addWidget(split_row)
+        search_card.layout().addWidget(split_row, 1)
         outer.addWidget(search_card, 1)
 
         # ---- Upload settings ----
