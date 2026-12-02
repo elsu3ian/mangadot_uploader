@@ -213,6 +213,32 @@ class UploadHistoryDialogTest(unittest.TestCase):
         finally:
             theme.apply_theme(self.app, orig_theme, persist=False)
 
+    def test_sync_button_rotates_icon_while_running_and_resets_on_finish(self):
+        from PySide6.QtCore import QSize
+        dialog = UploadHistoryDialog(username="elsu")
+        self.addCleanup(dialog.close)
+        panel = dialog.panel
+
+        with patch("mangadot_app.gui.upload_history_dialog.workers.run_worker", return_value=(None, MagicMock())):
+            panel._on_sync_from_api()
+
+        self.assertFalse(panel.btn_sync.isEnabled())
+        self.assertEqual(panel.btn_sync.text(), "Syncing\u2026")
+        self.assertTrue(panel._sync_spin_timer.isActive())
+        self.assertEqual(len(panel._sync_spin_frames), 12)
+        self.assertEqual(panel._sync_spin_index, 0)
+        pm0 = panel.btn_sync.icon().pixmap(QSize(16, 16))
+
+        panel._advance_sync_spinner()
+        self.assertEqual(panel._sync_spin_index, 1)
+        pm1 = panel.btn_sync.icon().pixmap(QSize(16, 16))
+        self.assertEqual(pm0.size(), pm1.size())
+
+        panel._on_sync_finished("Synced", False)
+        self.assertFalse(panel._sync_spin_timer.isActive())
+        self.assertTrue(panel.btn_sync.isEnabled())
+        self.assertEqual(panel.btn_sync.text(), "Sync from MangaDot")
+
 
 if __name__ == "__main__":
     unittest.main()

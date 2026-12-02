@@ -21,7 +21,7 @@ from .. import net
 from . import theme, workers, thread_is_running
 from .theme import Color
 from .widgets import heading, hint_label, make_flat, make_flat_link, GlassBox, StatCard, StatusPill
-from .widgets import action_button, EmptyState, FooterBar, glyph_icon, icon_family
+from .widgets import action_button, EmptyState, FooterBar, glyph_icon, icon_family, rotating_glyph_frames
 
 
 class _ApiSyncWorker(QObject):
@@ -293,6 +293,11 @@ class UploadHistoryPanel(QWidget):
 
         self._sync_thread: Optional[QThread] = None
         self._sync_worker: Optional[_ApiSyncWorker] = None
+        self._sync_spin_frames = []
+        self._sync_spin_index = 0
+        self._sync_spin_timer = QTimer(self)
+        self._sync_spin_timer.setInterval(50)
+        self._sync_spin_timer.timeout.connect(self._advance_sync_spinner)
 
         self._build_ui()
         self._load_data()
@@ -738,12 +743,36 @@ class UploadHistoryPanel(QWidget):
     def reload(self):
         self._load_data()
 
+    def _start_sync_spinner(self):
+        self._sync_spin_frames = rotating_glyph_frames("sync", Color.ACCENT, 16, frames=12)
+        self._sync_spin_index = 0
+        self.btn_sync.setEnabled(False)
+        self.btn_sync.setText("Syncing\u2026")
+        if self._sync_spin_frames:
+            self.btn_sync.setIcon(self._sync_spin_frames[0])
+        self._sync_spin_timer.start()
+
+    def _advance_sync_spinner(self):
+        if not shiboken6.isValid(self) or not self._sync_spin_frames:
+            return
+        self._sync_spin_index = (self._sync_spin_index + 1) % len(self._sync_spin_frames)
+        self.btn_sync.setIcon(self._sync_spin_frames[self._sync_spin_index])
+
+    def _stop_sync_spinner(self):
+        if hasattr(self, "_sync_spin_timer") and shiboken6.isValid(self._sync_spin_timer):
+            self._sync_spin_timer.stop()
+        if hasattr(self, "btn_sync") and shiboken6.isValid(self.btn_sync):
+            self.btn_sync.setText("Sync from MangaDot")
+            ic = glyph_icon("sync", theme.PRIMARY_TEXT, 16)
+            if not ic.isNull():
+                self.btn_sync.setIcon(ic)
+
     def _on_sync_from_api(self):
         if self._sync_thread is not None and thread_is_running(self._sync_thread):
             QMessageBox.information(self, "Sync in Progress", "Metadata sync is already running in background.")
             return
 
-        self.btn_sync.setEnabled(False)
+        self._start_sync_spinner()
         self._set_status("Starting API sync with MangaDot...")
 
         worker = _ApiSyncWorker(self._all_series, session=self.session, username=self.username)
@@ -763,6 +792,7 @@ class UploadHistoryPanel(QWidget):
     def _on_sync_finished(self, status_message: str = "", had_error: bool = False):
         if not shiboken6.isValid(self):
             return
+        self._stop_sync_spinner()
         self.btn_sync.setEnabled(True)
         msg = status_message or "MangaDot sync finished."
         self._set_status(msg)
@@ -780,6 +810,7 @@ class UploadHistoryPanel(QWidget):
     def stop_background_work(self):
         if hasattr(self, "_filter_timer"):
             self._filter_timer.stop()
+        self._stop_sync_spinner()
         worker = self._sync_worker
         if worker is not None and shiboken6.isValid(worker):
             worker.stop()
