@@ -18,7 +18,6 @@ pyinstaller --noconfirm --clean --noupx --onefile --windowed ^
   --add-data "mangadot_app\assets;mangadot_app\assets" ^
   --add-data "pingo.exe;." ^
   --collect-all mozjpeg_lossless_optimization ^
-  --collect-all rookiepy ^
   main.py || goto :fail
 
 echo.

@@ -14,8 +14,12 @@ import logging
 
 import requests
 import websocket
-import rookiepy
 import urllib.request
+
+try:
+    import rookiepy
+except ImportError:
+    rookiepy = None
 
 from . import net
 from . import util
@@ -127,6 +131,9 @@ def _gecko_debug_profile_dir_for(browser_key):
 # --- Gecko-based (Zen/Firefox) cookie reading via rookiepy ---------------
 
 def _read_cookie_db_safely(db_path, domains=None):
+    if rookiepy is None:
+        logging.debug("rookiepy is not installed; skipping cookie DB read for %s", db_path)
+        return []
     # 1. Try direct read first (works if browser is fully closed)
     try:
         result = rookiepy.firefox_based(db_path, domains=domains)
@@ -955,14 +962,20 @@ CDP_BROWSERS = ["chrome (cdp)", "edge (cdp)", "brave (cdp)", "vivaldi (cdp)", "o
 GECKO_DEBUG_BROWSERS = ["zen (debug)", "firefox (debug)"]
 ALL_BROWSER_CHOICES = SUPPORTED_BROWSERS + CDP_BROWSERS + GECKO_DEBUG_BROWSERS
 
+def _rookiepy_browser(browser_key, domains=None):
+    if rookiepy is None:
+        raise RuntimeError(f"rookiepy is not installed (cannot read {browser_key} cookies)")
+    return getattr(rookiepy, browser_key)(domains=domains)
+
+
 _COOKIE_GETTERS = {
     "zen": lambda domains=None: get_gecko_cookies("zen", domains=domains),
     "firefox": lambda domains=None: get_gecko_cookies("firefox", domains=domains),
-    "chrome": rookiepy.chrome,
-    "brave": rookiepy.brave,
-    "edge": rookiepy.edge,
-    "opera": rookiepy.opera,
-    "vivaldi": rookiepy.vivaldi,
+    "chrome": lambda domains=None: _rookiepy_browser("chrome", domains=domains),
+    "brave": lambda domains=None: _rookiepy_browser("brave", domains=domains),
+    "edge": lambda domains=None: _rookiepy_browser("edge", domains=domains),
+    "opera": lambda domains=None: _rookiepy_browser("opera", domains=domains),
+    "vivaldi": lambda domains=None: _rookiepy_browser("vivaldi", domains=domains),
     "chrome (cdp)":  lambda domains=None, on_launch=None: get_cdp_cookies("chrome", domains=domains, on_launch=on_launch),
     "edge (cdp)":    lambda domains=None, on_launch=None: get_cdp_cookies("edge", domains=domains, on_launch=on_launch),
     "brave (cdp)":   lambda domains=None, on_launch=None: get_cdp_cookies("brave", domains=domains, on_launch=on_launch),
