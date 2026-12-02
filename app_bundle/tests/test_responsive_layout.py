@@ -7,10 +7,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QGroupBox
 
 import main
 from mangadot_app.gui import theme
+from mangadot_app.gui.picker_screen import PickerScreen
 from mangadot_app.gui.title_review_screen import TitleReviewScreen
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 
@@ -90,6 +91,25 @@ class ResponsiveLayoutTest(unittest.TestCase):
             self.assertGreaterEqual(up.filter_toggle.height(), up.filter_toggle.minimumHeight())
             self.assertGreaterEqual(up.sort_toggle.height(), up.sort_toggle.minimumHeight())
         finally:
+            mw.close()
+
+    def test_picker_search_row_stays_compact_on_tall_window(self):
+        mw = main.MainWindow(_mock_settings())
+        picker = PickerScreen(session=None)
+        mw._show(picker)
+        mw.resize(1200, 880)
+        mw.show()
+        self.app.processEvents()
+        try:
+            search_card = picker.findChild(QGroupBox, "searchCard")
+            self.assertIsNotNone(search_card)
+            row_item = search_card.layout().itemAt(0)
+            split_item = search_card.layout().itemAt(1)
+            self.assertEqual(row_item.geometry().height(), picker.search_input.height())
+            self.assertLessEqual(row_item.geometry().height(), 44)
+            self.assertGreater(split_item.geometry().height(), 250)
+        finally:
+            picker.stop_background_work()
             mw.close()
 
 
