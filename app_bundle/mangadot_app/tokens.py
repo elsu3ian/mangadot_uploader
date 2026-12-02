@@ -474,3 +474,27 @@ def apply_token_to_session(
         "Referer": f"{net.BASE_URL}/",
     })
     return sanitize_token_entry(entry)
+
+
+def build_active_token_session(
+    proxy_url: Optional[str] = None,
+    proxy_no_verify: bool = False,
+    debug_enabled: bool = False,
+    token_id: Optional[str] = None,
+    path: Optional[str] = None,
+):
+    """Creates a base MangaDot Session with the active Upload Token applied.
+
+    Returns ``(session, sanitized_token_entry)`` when a token secret exists,
+    or ``(None, None)`` when no Upload Token is configured.
+    """
+    entry = get_token(token_id=token_id, path=path)
+    if not entry or not entry.get("token"):
+        return None, None
+    sess = net.create_base_session(
+        proxy_url=proxy_url,
+        proxy_no_verify=proxy_no_verify,
+        debug_enabled=debug_enabled,
+    )
+    info = apply_token_to_session(sess, token_id=entry["id"], path=path)
+    return sess, info
