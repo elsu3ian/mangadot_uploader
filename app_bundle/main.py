@@ -9,7 +9,7 @@ import faulthandler
 from pathlib import Path
 import shiboken6
 
-from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal, QEvent
+from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal, QEvent, qInstallMessageHandler, QtMsgType
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QMessageBox, QWidget, QHBoxLayout,
     QVBoxLayout, QFileDialog, QSpacerItem, QSizePolicy, QDialog
@@ -140,6 +140,42 @@ def _install_crash_handler():
         _default_thread_excepthook(args)
 
     threading.excepthook = _thread_hook
+
+    _default_unraisablehook = getattr(sys, "unraisablehook", None)
+
+    def _unraisable_hook(unraisable):
+        _write_crash(
+            unraisable.exc_type,
+            unraisable.exc_value,
+            unraisable.exc_traceback,
+            thread_name=f"Unraisable({getattr(unraisable, 'err_msg', '') or 'slot/destructor'})",
+        )
+        if _default_unraisablehook is not None:
+            _default_unraisablehook(unraisable)
+
+    if hasattr(sys, "unraisablehook"):
+        sys.unraisablehook = _unraisable_hook
+
+    def _qt_msg_handler(msg_type, context, message):
+        if msg_type in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+            try:
+                loc = ""
+                if context and getattr(context, "file", None):
+                    loc = f" [{context.file}:{getattr(context, 'line', 0)}]"
+                with open(CRASH_LOG_PATH, "a", encoding="utf-8") as f:
+                    f.write("=" * 70 + "\n")
+                    f.write(f"{datetime.datetime.now().isoformat()} - Qt {msg_type.name}{loc}\n")
+                    f.write("=" * 70 + "\n")
+                    f.write(f"{message}\n\n")
+            except Exception:
+                pass
+        if _prev_qt_handler is not None:
+            try:
+                _prev_qt_handler(msg_type, context, message)
+            except Exception:
+                pass
+
+    _prev_qt_handler = qInstallMessageHandler(_qt_msg_handler)
 
 
 
@@ -1259,13 +1295,14 @@ class MainWindow(QMainWindow):
                 or default_lang
             )
             by_lang.setdefault(lang, []).append(f)
+        target_buckets = {}
         for lang, group_files in by_lang.items():
             target_key = config_mod.make_target_key(
                 manga_id, upload_type, lang,
                 gc.get("group_ids") or [],
                 gc.get("scanlator_name"),
             )
-            config_mod.db_record_uploaded(target_key, group_files)
+            target_buckets[target_key] = group_files
 
         meta = manga_details or {}
         groups = []
@@ -1277,17 +1314,20 @@ class MainWindow(QMainWindow):
                 if sc and sc not in groups:
                     groups.append(sc)
 
-        config_mod.db_record_series(
-            manga_id=manga_id,
-            title=manga_title or meta.get("title"),
-            alt_titles=meta.get("alt_titles") or ([meta.get("alt_title")] if meta.get("alt_title") else []),
-            origin=meta.get("origin"),
-            groups=groups,
-            chapters_pushed=[f.get("number") for f in uploaded_files],
-            username=self.username,
-            cover_url=meta.get("cover_url"),
-            mangadot_url=f"https://mangadot.net/manga/{manga_id}",
-            user_uploads_url=f"https://mangadot.net/user/{self.username}/uploads?series={manga_id}" if self.username else None,
+        config_mod.db_record_batch_completion(
+            target_buckets,
+            {
+                "manga_id": manga_id,
+                "title": manga_title or meta.get("title"),
+                "alt_titles": meta.get("alt_titles") or ([meta.get("alt_title")] if meta.get("alt_title") else []),
+                "origin": meta.get("origin"),
+                "groups": groups,
+                "chapters_pushed": [f.get("number") for f in uploaded_files],
+                "username": self.username,
+                "cover_url": meta.get("cover_url"),
+                "mangadot_url": f"https://mangadot.net/manga/{manga_id}",
+                "user_uploads_url": f"https://mangadot.net/user/{self.username}/uploads?series={manga_id}" if self.username else None,
+            },
         )
 
     def _on_upload_finished(self, failed_set, elapsed):

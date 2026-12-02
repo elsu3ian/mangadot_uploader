@@ -165,7 +165,9 @@ def run_worker(worker, on_finished=None, owner=None):
         with _ACTIVE_LOCK:
             _ACTIVE_RUNS.discard(pair)
 
-    thread.finished.connect(_release_pair)
+    release_relay = _MainThreadRelay(_release_pair)
+    thread._release_pair_relay = release_relay
+    thread.finished.connect(release_relay._relay)
     thread.finished.connect(thread.deleteLater)
     thread.start()
     return thread, worker

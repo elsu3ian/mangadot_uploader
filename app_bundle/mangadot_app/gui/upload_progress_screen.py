@@ -1667,6 +1667,7 @@ class UploadProgressScreen(QWidget):
             self._final_failed_set = set()
             self._final_elapsed = elapsed
             if self.queue_auto_advance:
+                self._stop_timers()
                 QTimer.singleShot(0, self._on_done_clicked)
             return
 
@@ -1683,6 +1684,7 @@ class UploadProgressScreen(QWidget):
             self.done_button.setEnabled(True)
             self._final_failed_set = set(failed)
             self._final_elapsed = elapsed
+            self._stop_timers()
             QTimer.singleShot(0, self._on_done_clicked)
             return
 
@@ -2428,7 +2430,17 @@ class UploadProgressScreen(QWidget):
         self.status_label.setText("Cancelling\u2026 waiting for in-flight file(s) to stop.")
         self.stop_background_work()
 
+    def _stop_timers(self):
+        for attr in ("_autosave_timer", "_verify_timer", "_progress_drain_timer", "_relayout_timer"):
+            tmr = getattr(self, attr, None)
+            if tmr is not None and shiboken6.isValid(tmr):
+                try:
+                    tmr.stop()
+                except Exception:
+                    pass
+
     def _on_done_clicked(self):
+        self._stop_timers()
         header = self.table.horizontalHeader()
         order = [header.logicalIndex(visual) for visual in range(self.table.columnCount())]
 
@@ -2443,6 +2455,7 @@ class UploadProgressScreen(QWidget):
         )
 
     def stop_background_work(self):
+        self._stop_timers()
         # self._worker isn't reset to None after it finishes and is
         # deleteLater()'d (only ever reassigned by _start_upload), so if
         # stop_background_work() runs after an upload already completed,
