@@ -215,7 +215,7 @@ class UploadHistoryDialogTest(unittest.TestCase):
 
     def test_sync_button_rotates_icon_while_running_and_resets_on_finish(self):
         from PySide6.QtCore import QSize
-        dialog = UploadHistoryDialog(username="elsu")
+        dialog = UploadHistoryDialog(session=MagicMock(), username="elsu")
         self.addCleanup(dialog.close)
         panel = dialog.panel
 
@@ -238,6 +238,59 @@ class UploadHistoryDialogTest(unittest.TestCase):
         self.assertFalse(panel._sync_spin_timer.isActive())
         self.assertTrue(panel.btn_sync.isEnabled())
         self.assertEqual(panel.btn_sync.text(), "Sync from MangaDot")
+
+    def test_sync_without_session_uses_active_token_instead_of_bare_requests_session(self):
+        from mangadot_app import tokens
+        tokens.add_token("Main", "mdot_token_sync_1234", verify=False)
+        toks = tokens.list_tokens()
+        data = tokens.load_tokens()
+        data["tokens"][toks[0]["id"]]["username"] = "elsu"
+        data["tokens"][toks[0]["id"]]["status"] = "valid"
+        tokens.save_tokens(data)
+
+        captured_worker = {}
+
+        def _fake_run_worker(worker, **_kwargs):
+            captured_worker["session"] = worker.session
+            return (None, worker)
+
+        dialog = UploadHistoryDialog(session=None, username="")
+        self.addCleanup(dialog.close)
+        panel = dialog.panel
+        with patch("mangadot_app.gui.upload_history_dialog.workers.run_worker", side_effect=_fake_run_worker):
+            panel._on_sync_from_api()
+
+        sess = captured_worker.get("session")
+        self.assertIsNotNone(sess)
+        self.assertEqual(sess.headers.get("Authorization"), "Bearer mdot_token_sync_1234")
+        self.assertIn("Mozilla/", sess.headers.get("User-Agent", ""))
+        self.assertEqual(panel.username, "elsu")
+        self.assertEqual(panel.stat_user.value_label.text(), "elsu")
+        panel._on_sync_finished("Done", False)
+
+    def test_sync_without_session_or_auth_refuses_bare_request(self):
+        dialog = UploadHistoryDialog(session=None, username="")
+        self.addCleanup(dialog.close)
+        panel = dialog.panel
+        with patch("mangadot_app.gui.web_login_dialog.has_saved_web_session", return_value=False), \
+             patch("mangadot_app.gui.upload_history_dialog.QMessageBox.information") as mock_info, \
+             patch("mangadot_app.gui.upload_history_dialog.workers.run_worker") as mock_run:
+            panel._on_sync_from_api()
+
+        mock_run.assert_not_called()
+        mock_info.assert_called_once()
+        self.assertIn("Not signed in", panel.status_label.text())
+
+        # Direct _ApiSyncWorker fallback also fails cleanly rather than issuing an unauthenticated HTTP call
+        done_args = []
+        with patch("mangadot_app.net.fetch_my_series") as mock_fetch:
+            worker = _ApiSyncWorker(series_list=[], session=None, username="")
+            worker.finished.connect(lambda msg, err: done_args.append((msg, err)))
+            worker.run()
+        mock_fetch.assert_not_called()
+        self.assertEqual(len(done_args), 1)
+        self.assertTrue(done_args[0][1])
+        self.assertIn("Not signed in", done_args[0][0])
 
 
 if __name__ == "__main__":
