@@ -571,9 +571,16 @@ class StartupSettingsDialog(QDialog):
         self._threads.append(self._token_op_thread)
         self._workers.append(self._token_op_worker)
 
+    def _invalidate_cached_token_session(self):
+        # Drop any cached Bearer session if token registry changes so Upload History rebuilds cleanly.
+        if self.session is not None and str(self.session.headers.get("Authorization") or "").strip():
+            self.session = None
+            self.username = ""
+
     def _on_token_op_done(self, res):
         entry, err = res
         self._set_token_ops_enabled(True)
+        self._invalidate_cached_token_session()
         self._reload_tokens_ui()
         if err:
             self.token_status_label.setText(f"\u274c {err}")
@@ -584,6 +591,7 @@ class StartupSettingsDialog(QDialog):
 
     def _on_activate_token(self, token_id):
         tokens.set_active_token_id(token_id)
+        self._invalidate_cached_token_session()
         self._reload_tokens_ui()
         self.token_status_label.setText("Active Upload Token updated.")
 
@@ -604,6 +612,7 @@ class StartupSettingsDialog(QDialog):
         msg.exec()
         if msg.clickedButton() == yes_btn:
             tokens.remove_token(token_id)
+            self._invalidate_cached_token_session()
             self._reload_tokens_ui()
 
     # ---- Network / App helpers ----
@@ -703,7 +712,20 @@ class StartupSettingsDialog(QDialog):
 
     def _on_open_upload_history(self):
         from .upload_history_dialog import UploadHistoryDialog
-        dialog = UploadHistoryDialog(parent=self, session=self.session, username=self.username)
+        session = self.session
+        username = self.username
+        if session is None:
+            proxy_url = self.proxy_input.text().strip() or None
+            no_verify = self.no_verify_checkbox.isChecked()
+            debug_enabled = self.debug_checkbox.isChecked()
+            session, token_info = tokens.build_active_token_session(
+                proxy_url=proxy_url,
+                proxy_no_verify=no_verify,
+                debug_enabled=debug_enabled,
+            )
+            if token_info and not username:
+                username = token_info.get("username") or ""
+        dialog = UploadHistoryDialog(parent=self, session=session, username=username)
         dialog.exec()
 
     def _save_app_preferences(self):
