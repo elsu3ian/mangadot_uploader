@@ -795,8 +795,7 @@ class UploadProgressScreen(QWidget):
         kind = state["kind"]
         is_done = kind == "success"
 
-        mono = QFont()
-        mono.setStyleHint(QFont.Monospace)
+        mono = theme.mono_font()
 
         filename_item = QTableWidgetItem(filename)
         filename_item.setForeground(QColor(Color.TEXT_SECONDARY))

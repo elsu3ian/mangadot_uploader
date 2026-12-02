@@ -1377,6 +1377,11 @@ def main():
     _install_fault_handler()
     _install_crash_handler()
 
+    # Silence harmless Qt font-db fallback probing warnings for rare scripts
+    # when primary UI fonts delegate to Windows fallback faces.
+    from PySide6.QtCore import QLoggingCategory
+    QLoggingCategory.setFilterRules("qt.text.font.db=false\nqt.qpa.fonts=false")
+
     app = QApplication(sys.argv)
     app.setApplicationName("MangaDot Uploader")
     from mangadot_app.gui import install_gui_thread_gc

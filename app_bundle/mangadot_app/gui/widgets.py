@@ -167,7 +167,8 @@ def icon_family():
 
 
 def glyph_font(pixel_size):
-    f = QFont(icon_family())
+    fam = icon_family()
+    f = QFont(fam) if fam else theme.base_font()
     f.setPixelSize(pixel_size)
     return f
 

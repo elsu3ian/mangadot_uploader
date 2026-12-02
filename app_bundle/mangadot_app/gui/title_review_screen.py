@@ -959,8 +959,7 @@ class TitleReviewScreen(QWidget):
             has_groups = True
             self.table.setColumnHidden(COL_GROUP, not has_groups)
 
-            mono = QFont()
-            mono.setStyleHint(QFont.Monospace)
+            mono = theme.mono_font()
 
             for row, f in enumerate(self.files):
                 display_name = f"[On MangaDot] {f['filename']}" if f.get("already_on_site") else f["filename"]
@@ -979,7 +978,7 @@ class TitleReviewScreen(QWidget):
                 self.table.setItem(row, COL_NUMBER, number_item)
 
                 title_item = QTableWidgetItem(f["title"] or "-")
-                title_font = QFont()
+                title_font = theme.base_font()
                 title_font.setWeight(QFont.DemiBold)
                 title_item.setFont(title_font)
                 self.table.setItem(row, COL_TITLE, title_item)

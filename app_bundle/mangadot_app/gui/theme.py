@@ -606,10 +606,47 @@ def dark_input_style() -> str:
     """
 
 
+_FONT_FALLBACKS_INSTALLED = False
+
+_WINDOWS_UI_FALLBACKS = [
+    "Segoe UI",
+    "Nirmala UI",
+    "Ebrima",
+    "Gadugi",
+    "MV Boli",
+    "Sylfaen",
+    "Leelawadee UI",
+    "Yu Gothic UI",
+    "Malgun Gothic",
+    "Microsoft YaHei UI",
+    "Segoe UI Emoji",
+    "Segoe UI Symbol",
+]
+
+
+def install_font_fallbacks() -> None:
+    """Register Unicode fallback faces for Windows UI fonts so Indic, Ethiopic,
+    Thaana, Canadian Syllabics, and CJK alt-titles never fall back to legacy
+    .fon bitmap fonts like 8514oem under DirectWrite."""
+    global _FONT_FALLBACKS_INSTALLED
+    if _FONT_FALLBACKS_INSTALLED:
+        return
+    _FONT_FALLBACKS_INSTALLED = True
+    try:
+        available = set(QFontDatabase.families())
+        subs = [f for f in _WINDOWS_UI_FALLBACKS if f in available]
+        if subs:
+            for primary in ("Segoe UI Variable", "Segoe UI"):
+                QFont.insertSubstitutions(primary, [f for f in subs if f != primary])
+    except Exception:
+        pass
+
+
 def base_font() -> QFont:
     """App-wide default font. Falls back gracefully through a short list
     of common, clean UI faces so this looks intentional on Windows,
     macOS, and Linux alike without bundling a font file."""
+    install_font_fallbacks()
     families = QFontDatabase.families()
     preferred = ["Segoe UI Variable", "Segoe UI", "Inter", "SF Pro Text",
                  "Ubuntu", "Noto Sans", "Cantarell"]
