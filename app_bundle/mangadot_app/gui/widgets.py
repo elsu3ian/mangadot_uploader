@@ -13,7 +13,7 @@ import shiboken6
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QUrl, QObject, QByteArray, QSize, QBuffer, QPointF
+from PySide6.QtCore import Qt, Signal, QUrl, QObject, QByteArray, QSize, QBuffer, QPointF, QPoint
 from PySide6.QtGui import (QColor, QPainter, QPixmap, QIcon, QMovie, QPainterPath, QLinearGradient,
                            QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
@@ -23,7 +23,7 @@ from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
     QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout, QGroupBox,
-    QScrollArea, QMessageBox
+    QScrollArea, QMessageBox, QLayout, QStyle
 )
 
 from . import theme, thread_is_running, workers
@@ -2188,11 +2188,105 @@ class GroupPillWidget(QFrame):
 _GroupPillWidget = GroupPillWidget
 
 
-class SeriesSwitcherBar(QFrame):
-    """Compact horizontal switcher strip for multi-series workflows.
+class FlowLayout(QLayout):
+    """Wrapping horizontal layout that reflows items across rows based on available width."""
 
-    Sits cleanly below the Source folder card on Manga and at the top of
-    Attribution, Subset, Review, Upload, and Done when 2+ series are queued.
+    def __init__(self, parent=None, margin=0, hSpacing=6, vSpacing=6):
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(margin, margin, margin, margin)
+        self.hSpace = hSpacing
+        self.vSpace = vSpacing
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def horizontalSpacing(self):
+        return self.hSpace if self.hSpace >= 0 else self.smartSpacing(QStyle.PM_LayoutHorizontalSpacing)
+
+    def verticalSpacing(self):
+        return self.vSpace if self.vSpace >= 0 else self.smartSpacing(QStyle.PM_LayoutVerticalSpacing)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations()
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self.doLayout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.doLayout(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def doLayout(self, rect, testOnly):
+        m = self.contentsMargins()
+        effective = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        for item in self._items:
+            wid = item.widget()
+            space_x = self.horizontalSpacing()
+            if space_x == -1 and wid is not None:
+                space_x = wid.style().layoutSpacing(QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Horizontal)
+            space_y = self.verticalSpacing()
+            if space_y == -1 and wid is not None:
+                space_y = wid.style().layoutSpacing(QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Vertical)
+            space_x = max(0, space_x)
+            space_y = max(0, space_y)
+
+            hint = item.sizeHint()
+            next_x = x + hint.width() + space_x
+            if next_x - space_x > effective.right() + 1 and line_height > 0:
+                x = effective.x()
+                y = y + line_height + space_y
+                next_x = x + hint.width() + space_x
+                line_height = 0
+
+            if not testOnly:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+
+            x = next_x
+            line_height = max(line_height, hint.height())
+
+        return y + line_height - rect.y() + m.bottom()
+
+    def smartSpacing(self, pm):
+        parent = self.parent()
+        if not parent:
+            return -1
+        if parent.isWidgetType():
+            return parent.style().pixelMetric(pm, None, parent)
+        return parent.spacing()
+
+
+class SeriesSwitcherBar(QFrame):
+    """Compact responsive switcher bar for multi-series workflows.
+
+    Chips wrap cleanly via FlowLayout across rows on narrow windows and update
+    in-place to avoid widget teardown churn during status changes.
     """
 
     series_selected = Signal(int)
@@ -2216,6 +2310,7 @@ class SeriesSwitcherBar(QFrame):
                  show_add_button=False, parent=None):
         super().__init__(parent)
         self.setObjectName("seriesSwitcherBar")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._title_text = title
         self._reorderable = reorderable
         self._removable = removable
@@ -2223,71 +2318,64 @@ class SeriesSwitcherBar(QFrame):
         self._items = []
         self._active_index = 0
         self._chip_buttons = []
+        self._chip_style_cache = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 8, 12, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(16, 10, 14, 10)
+        root.setSpacing(8)
 
-        top = QHBoxLayout()
-        top.setSpacing(8)
+        top = ResponsiveRow(breakpoint=520, spacing=8)
+
+        left_meta = QWidget()
+        left_meta.setStyleSheet("background: transparent;")
+        lm = QHBoxLayout(left_meta)
+        lm.setContentsMargins(0, 0, 0, 0)
+        lm.setSpacing(8)
         self._title_label = section_label(title)
-        top.addWidget(self._title_label)
-
+        lm.addWidget(self._title_label)
         self._summary_label = QLabel("")
         self._summary_label.setProperty("role", "muted")
-        self._summary_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px;")
-        top.addWidget(self._summary_label, 1)
+        self._summary_label.setWordWrap(True)
+        lm.addWidget(self._summary_label, 1)
+        top.addWidget(left_meta, 1)
 
-        self._move_left_btn = QPushButton("\u25c0")
-        self._move_left_btn.setToolTip("Move selected series earlier in upload order")
-        self._move_left_btn.setFixedSize(26, 24)
-        self._move_left_btn.setCursor(Qt.PointingHandCursor)
+        actions_wrap = QWidget()
+        actions_wrap.setStyleSheet("background: transparent;")
+        aw = QHBoxLayout(actions_wrap)
+        aw.setContentsMargins(0, 0, 0, 0)
+        aw.setSpacing(6)
+
+        self._move_left_btn = action_button("\u25c0", "secondary", tooltip="Move selected series earlier in upload order")
+        self._move_left_btn.setFixedSize(32, 30)
         self._move_left_btn.clicked.connect(lambda: self._emit_move(-1))
         self._move_left_btn.setVisible(reorderable)
-        top.addWidget(self._move_left_btn)
+        aw.addWidget(self._move_left_btn)
 
-        self._move_right_btn = QPushButton("\u25b6")
-        self._move_right_btn.setToolTip("Move selected series later in upload order")
-        self._move_right_btn.setFixedSize(26, 24)
-        self._move_right_btn.setCursor(Qt.PointingHandCursor)
+        self._move_right_btn = action_button("\u25b6", "secondary", tooltip="Move selected series later in upload order")
+        self._move_right_btn.setFixedSize(32, 30)
         self._move_right_btn.clicked.connect(lambda: self._emit_move(1))
         self._move_right_btn.setVisible(reorderable)
-        top.addWidget(self._move_right_btn)
+        aw.addWidget(self._move_right_btn)
 
-        self._remove_btn = QPushButton("Remove")
-        self._remove_btn.setToolTip("Remove the active series from this queue")
-        self._remove_btn.setFixedHeight(24)
-        self._remove_btn.setCursor(Qt.PointingHandCursor)
+        self._remove_btn = action_button("Remove", "flat", "close", "Remove the active series from this queue")
+        self._remove_btn.setMinimumHeight(30)
         self._remove_btn.clicked.connect(self._emit_remove)
         self._remove_btn.setVisible(removable)
-        top.addWidget(self._remove_btn)
+        aw.addWidget(self._remove_btn)
 
-        self._add_btn = QPushButton("+ Add folder")
-        self._add_btn.setToolTip("Add another series folder to this queue")
-        self._add_btn.setFixedHeight(24)
-        self._add_btn.setCursor(Qt.PointingHandCursor)
+        self._add_btn = action_button("Add folder", "secondary", "folder", "Add another series folder to this queue")
+        self._add_btn.setMinimumHeight(30)
         self._add_btn.clicked.connect(self.add_folder_requested.emit)
         self._add_btn.setVisible(show_add_button)
-        top.addWidget(self._add_btn)
+        aw.addWidget(self._add_btn)
 
-        root.addLayout(top)
-
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.NoFrame)
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._scroll.setFixedHeight(46)
-        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        top.addWidget(actions_wrap, 0)
+        root.addWidget(top)
 
         self._strip_host = QWidget()
         self._strip_host.setStyleSheet("background: transparent;")
-        self._strip_layout = QHBoxLayout(self._strip_host)
-        self._strip_layout.setContentsMargins(0, 2, 0, 2)
-        self._strip_layout.setSpacing(6)
-        self._strip_layout.addStretch(1)
-        self._scroll.setWidget(self._strip_host)
-        root.addWidget(self._scroll)
+        self._strip_layout = FlowLayout(self._strip_host, margin=0, hSpacing=6, vSpacing=6)
+        root.addWidget(self._strip_host)
 
         self.apply_theme_colors()
 
@@ -2324,10 +2412,7 @@ class SeriesSwitcherBar(QFrame):
                     "tooltip": getattr(entry, "folder", ""),
                 })
         self._items = norm
-        if norm:
-            self._active_index = max(0, min(active_index, len(norm) - 1))
-        else:
-            self._active_index = 0
+        self._active_index = max(0, min(active_index, len(norm) - 1)) if norm else 0
 
         if summary_text is not None:
             self._summary_label.setText(summary_text)
@@ -2337,7 +2422,7 @@ class SeriesSwitcherBar(QFrame):
                 f"{len(norm)} series \u00b7 {ready_cnt}/{len(norm)} ready" if norm else ""
             )
 
-        self._rebuild_chips()
+        self._sync_chips()
         self._sync_action_buttons()
 
     def set_active_index(self, active_index: int):
@@ -2356,43 +2441,67 @@ class SeriesSwitcherBar(QFrame):
         self._remove_btn.setVisible(self._removable and n > 1)
         self._remove_btn.setEnabled(n > 1)
 
-    def _rebuild_chips(self):
-        while self._strip_layout.count() > 0:
-            item = self._strip_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-        self._chip_buttons = []
+    def _format_chip_label(self, idx: int, info: dict) -> tuple[str, str]:
+        badge, _role = self._STATE_BADGE.get(info["state"], ("\u2022", "muted"))
+        title = str(info.get("title") or "Series")
+        if len(title) > 28:
+            title = title[:26].rstrip() + "\u2026"
+        text = f"{badge}  {idx + 1}. {title}"
+        sub = info.get("subtitle") or ""
+        tip_parts = [str(info.get("title") or "Series")]
+        if sub:
+            tip_parts.append(sub)
+        if info.get("tooltip"):
+            tip_parts.append(str(info["tooltip"]))
+        return text, "\n".join(tip_parts)
 
-        for idx, info in enumerate(self._items):
-            badge, _role = self._STATE_BADGE.get(info["state"], ("\u2022", "muted"))
-            title = info["title"]
-            if len(title) > 26:
-                title = title[:24].rstrip() + "\u2026"
-            sub = f" ({info['subtitle']})" if info["subtitle"] else ""
-            btn = QPushButton(f"{badge}  {idx + 1}. {title}{sub}")
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setCheckable(True)
-            btn.setFixedHeight(32)
-            if info.get("tooltip"):
-                btn.setToolTip(f"{info['title']}\n{info['tooltip']}")
-            btn.clicked.connect(lambda _checked=False, i=idx: self.series_selected.emit(i))
-            self._strip_layout.addWidget(btn)
-            self._chip_buttons.append(btn)
+    def _sync_chips(self):
+        """Update existing buttons in-place when count matches to prevent widget churn."""
+        if len(self._chip_buttons) != len(self._items):
+            while self._strip_layout.count() > 0:
+                item = self._strip_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+            self._chip_buttons = []
+            self._chip_style_cache = {}
+            for idx, info in enumerate(self._items):
+                text, tip = self._format_chip_label(idx, info)
+                btn = QPushButton(text)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setCheckable(True)
+                btn.setFixedHeight(32)
+                btn.setToolTip(tip)
+                btn.clicked.connect(lambda _checked=False, i=idx: self.series_selected.emit(i))
+                self._strip_layout.addWidget(btn)
+                self._chip_buttons.append(btn)
+        else:
+            for idx, (btn, info) in enumerate(zip(self._chip_buttons, self._items)):
+                text, tip = self._format_chip_label(idx, info)
+                if btn.text() != text:
+                    btn.setText(text)
+                if btn.toolTip() != tip:
+                    btn.setToolTip(tip)
 
-        self._strip_layout.addStretch(1)
         self._restyle_chips()
+        self._strip_host.updateGeometry()
 
     def _restyle_chips(self):
         r, g, b = theme._hex_to_rgb(Color.ACCENT)
         for idx, btn in enumerate(self._chip_buttons):
             active = (idx == self._active_index)
             state = self._items[idx]["state"] if idx < len(self._items) else "pending"
-            btn.blockSignals(True)
-            btn.setChecked(active)
-            btn.blockSignals(False)
+            if btn.isChecked() != active:
+                btn.blockSignals(True)
+                btn.setChecked(active)
+                btn.blockSignals(False)
 
             _, badge_role = self._STATE_BADGE.get(state, ("\u2022", "muted"))
+            cache_key = (active, badge_role, Color.ACCENT, theme.INPUT_BG)
+            if self._chip_style_cache.get(idx) == cache_key:
+                continue
+            self._chip_style_cache[idx] = cache_key
+
             if active:
                 btn.setStyleSheet(
                     f"QPushButton {{ background-color: rgba({r}, {g}, {b}, 42); "
@@ -2413,8 +2522,6 @@ class SeriesSwitcherBar(QFrame):
                     f"border-radius: 10px; padding: 4px 12px; font-weight: 500; font-size: 12px; }}"
                     f"QPushButton:hover {{ border-color: {Color.ACCENT_SOFT_BORDER}; color: {Color.TEXT_PRIMARY}; }}"
                 )
-        if 0 <= self._active_index < len(self._chip_buttons):
-            self._scroll.ensureWidgetVisible(self._chip_buttons[self._active_index], 24, 0)
 
     def apply_theme_colors(self):
         self.setStyleSheet(
@@ -2422,14 +2529,7 @@ class SeriesSwitcherBar(QFrame):
             f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}"
         )
         self._summary_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; background: transparent;")
-        small_btn_css = (
-            f"QPushButton {{ background-color: {theme.INPUT_BG}; color: {Color.TEXT_SECONDARY}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600; }}"
-            f"QPushButton:hover {{ border-color: {Color.ACCENT_SOFT_BORDER}; color: {Color.TEXT_PRIMARY}; }}"
-            f"QPushButton:disabled {{ color: {Color.TEXT_DISABLED}; }}"
-        )
-        for btn in (self._move_left_btn, self._move_right_btn, self._remove_btn, self._add_btn):
-            btn.setStyleSheet(small_btn_css)
+        self._chip_style_cache = {}
         self._restyle_chips()
 
 

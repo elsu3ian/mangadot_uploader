@@ -25,7 +25,7 @@ from .upload_progress_screen import UploadProgressScreen
 from .summary_screen import SummaryScreen
 from .widgets import (
     SeriesSwitcherBar, FooterBar, Card, StatCard, heading, hint_label,
-    action_button, back_button, continue_button,
+    action_button, back_button, continue_button, ResponsiveRow,
 )
 from .theme import Color
 
@@ -67,8 +67,7 @@ class MultiAttributionScreen(QWidget):
         self.series_bar.series_selected.connect(self._on_series_selected)
         hw.addWidget(self.series_bar)
 
-        shortcut_row = QHBoxLayout()
-        shortcut_row.setSpacing(8)
+        shortcut_row = ResponsiveRow(spacing=8)
         self._shortcut_hint = hint_label(
             "Configure credit per series above, or copy the current series's uniform credit to the rest."
         )
@@ -79,7 +78,7 @@ class MultiAttributionScreen(QWidget):
         )
         self.apply_all_btn.clicked.connect(self._on_apply_all_clicked)
         shortcut_row.addWidget(self.apply_all_btn)
-        hw.addLayout(shortcut_row)
+        hw.addWidget(shortcut_row)
         root.addWidget(header_wrap)
 
         self.stack = QStackedWidget()
@@ -95,7 +94,7 @@ class MultiAttributionScreen(QWidget):
         fw.setContentsMargins(14, 0, 14, 10)
         self.footer = FooterBar("Next: scan chapters and review titles across your queued series.")
         self.back_button = back_button()
-        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.clicked.connect(self._on_back)
         self.footer.add_left(self.back_button)
         self.continue_button = continue_button()
         self.continue_button.clicked.connect(self._on_continue)
@@ -152,6 +151,10 @@ class MultiAttributionScreen(QWidget):
                 f"Applied current attribution to {applied} other series."
             )
 
+    def _on_back(self):
+        self.stop_background_work()
+        self.back_requested.emit()
+
     def _on_continue(self):
         total = len(self.jobs)
         collected = []
@@ -165,6 +168,7 @@ class MultiAttributionScreen(QWidget):
             collected.append(cfg)
         for job, cfg in zip(self.jobs, collected):
             job.group_config = cfg
+        self.stop_background_work()
         self.configs_finished.emit(self.jobs)
 
     def apply_theme_colors(self):
@@ -211,7 +215,7 @@ class MultiSubsetScreen(QWidget):
         fw.setContentsMargins(14, 0, 14, 10)
         self.footer = FooterBar("Next: review titles, covers, and upload order.")
         self.back_button = back_button()
-        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.clicked.connect(self._on_back)
         self.footer.add_left(self.back_button)
         self.continue_button = continue_button()
         self.continue_button.clicked.connect(self._on_continue)
@@ -242,6 +246,10 @@ class MultiSubsetScreen(QWidget):
             active_index=self._active_index,
             summary_text=f"{len(self.jobs)} series · select a series to trim its range",
         )
+
+    def _on_back(self):
+        self.stop_background_work()
+        self.back_requested.emit()
 
     def _on_continue(self):
         chosen_per_job = []

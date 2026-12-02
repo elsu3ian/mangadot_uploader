@@ -2,6 +2,7 @@
 import os
 import webbrowser
 from pathlib import Path
+import requests
 import shiboken6
 from PySide6.QtCore import Qt, Signal, QObject, QPoint, QRect, QSize, QTimer
 from PySide6.QtWidgets import (
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QPixmap, QIcon
 
 from .. import net
+from .. import uploader
 from .. import config as config_mod
 from .. import parser as parser_mod
 from .. import util
@@ -24,106 +26,11 @@ from .theme import Color
 from .widgets import (
     heading, section_label, hint_label, make_flat_link, GlassBox, attach_combo_dots_overlay,
     action_button, glyph_icon, glyph_tile, icon_family, Card, EmptyState, ResponsiveRow, FooterBar,
-    TitledCard, SeriesSwitcherBar, prompt_folder_structure_choice,
+    TitledCard, SeriesSwitcherBar, FlowLayout, prompt_folder_structure_choice,
 )
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _FAVICON_PATH = _ASSETS_DIR / "favicon.ico"
-
-
-class _FlowLayout(QLayout):
-    def __init__(self, parent=None, margin=0, hSpacing=6, vSpacing=6):
-        super().__init__(parent)
-        self._items = []
-        self.setContentsMargins(margin, margin, margin, margin)
-        self.hSpace = hSpacing
-        self.vSpace = vSpacing
-
-    def addItem(self, item):
-        self._items.append(item)
-
-    def horizontalSpacing(self):
-        if self.hSpace >= 0:
-            return self.hSpace
-        return self.smartSpacing(QStyle.PM_LayoutHorizontalSpacing)
-
-    def verticalSpacing(self):
-        if self.vSpace >= 0:
-            return self.vSpace
-        return self.smartSpacing(QStyle.PM_LayoutVerticalSpacing)
-
-    def count(self):
-        return len(self._items)
-
-    def itemAt(self, index):
-        if 0 <= index < len(self._items):
-            return self._items[index]
-        return None
-
-    def takeAt(self, index):
-        if 0 <= index < len(self._items):
-            return self._items.pop(index)
-        return None
-
-    def expandingDirections(self):
-        return Qt.Orientations()
-
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, width):
-        return self.doLayout(QRect(0, 0, width, 0), True)
-
-    def setGeometry(self, rect):
-        super().setGeometry(rect)
-        self.doLayout(rect, False)
-
-    def sizeHint(self):
-        return self.minimumSize()
-
-    def minimumSize(self):
-        size = QSize()
-        for item in self._items:
-            size = size.expandedTo(item.minimumSize())
-        margins = self.contentsMargins()
-        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
-        return size
-
-    def doLayout(self, rect, testOnly):
-        x, y = rect.x(), rect.y()
-        lineHeight = 0
-        for item in self._items:
-            wid = item.widget()
-            spaceX = self.horizontalSpacing()
-            if spaceX == -1:
-                spaceX = wid.style().layoutSpacing(QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Horizontal)
-            spaceY = self.verticalSpacing()
-            if spaceY == -1:
-                spaceY = wid.style().layoutSpacing(QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Vertical)
-            
-            nextX = x + item.sizeHint().width() + spaceX
-            if nextX - spaceX > rect.right() and lineHeight > 0:
-                x = rect.x()
-                y = y + lineHeight + spaceY
-                nextX = x + item.sizeHint().width() + spaceX
-                lineHeight = 0
-
-            if not testOnly:
-                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
-
-            x = nextX
-            lineHeight = max(lineHeight, item.sizeHint().height())
-
-        return y + lineHeight - rect.y()
-
-    def smartSpacing(self, pm):
-        parent = self.parent()
-        if not parent:
-            return -1
-        elif parent.isWidgetType():
-            return parent.style().pixelMetric(pm, None, parent)
-        else:
-            return parent.spacing()
 
 
 class _DetailsWorker(QObject):
@@ -138,12 +45,24 @@ class _DetailsWorker(QObject):
         if not self.session:
             self.finished.emit(None, None)
             return
-        details = net.fetch_manga_full_details(self.manga_id, self.session)
-        cover_bytes = None
-        cover_url = details.get("cover_url") if details else None
-        if cover_url:
-            cover_bytes = net.fetch_image_bytes(self.session, cover_url)
-        self.finished.emit(details, cover_bytes)
+        work_session = (
+            uploader.build_shared_upload_session(self.session)
+            if isinstance(self.session, requests.Session)
+            else self.session
+        )
+        try:
+            details = net.fetch_manga_full_details(self.manga_id, work_session)
+            cover_bytes = None
+            cover_url = details.get("cover_url") if details else None
+            if cover_url:
+                cover_bytes = net.fetch_image_bytes(work_session, cover_url)
+            self.finished.emit(details, cover_bytes)
+        finally:
+            if work_session is not self.session:
+                try:
+                    work_session.close()
+                except Exception:
+                    pass
 
 
 class _MangaBakaSearchWorker(QObject):
@@ -187,12 +106,24 @@ def _search_manga_by_kind(session, kind, value):
     matching the branching that used to live in the now-removed
     _SearchWorker.run(). Returns a list of result dicts either way, so it
     can be wrapped directly in a workers.CallableWorker."""
-    if kind == "id":
-        title, cover_url = net.fetch_manga_brief(value, session)
-        if title:
-            return [{"id": value, "title": title, "status": "", "_cover_url": cover_url}]
-        return []
-    return net.search_manga(value, session)
+    work_session = (
+        uploader.build_shared_upload_session(session)
+        if isinstance(session, requests.Session)
+        else session
+    )
+    try:
+        if kind == "id":
+            title, cover_url = net.fetch_manga_brief(value, work_session)
+            if title:
+                return [{"id": value, "title": title, "status": "", "_cover_url": cover_url}]
+            return []
+        return net.search_manga(value, work_session)
+    finally:
+        if work_session is not session:
+            try:
+                work_session.close()
+            except Exception:
+                pass
 
 
 def web_label(text):
@@ -544,7 +475,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.genre_chips_widget = QWidget()
         self.genre_chips_widget.setObjectName("GenreChipsWidget")
         self.genre_chips_widget.setStyleSheet("QWidget#GenreChipsWidget { background-color: transparent; border: none; }")
-        self.genre_chips_layout = _FlowLayout(margin=0, hSpacing=6, vSpacing=6)
+        self.genre_chips_layout = FlowLayout(margin=0, hSpacing=6, vSpacing=6)
         self.genre_chips_widget.setLayout(self.genre_chips_layout)
         genres_layout.addWidget(self.genre_chips_widget)
 
@@ -571,7 +502,7 @@ class _CreateFromMangaBakaDialog(QDialog):
             grp_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-weight: 600; font-size: 11px;")
             genre_grid_layout.addWidget(grp_lbl)
             
-            flow = _FlowLayout(margin=0, hSpacing=6, vSpacing=6)
+            flow = FlowLayout(margin=0, hSpacing=6, vSpacing=6)
             for tag in tags:
                 btn = QPushButton(tag)
                 btn.setCheckable(True)
@@ -600,7 +531,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.alt_chips_widget = QWidget()
         self.alt_chips_widget.setObjectName("AltChipsWidget")
         self.alt_chips_widget.setStyleSheet("QWidget#AltChipsWidget { background-color: transparent; border: none; }")
-        self.alt_chips_layout = _FlowLayout(margin=0, hSpacing=6, vSpacing=6)
+        self.alt_chips_layout = FlowLayout(margin=0, hSpacing=6, vSpacing=6)
         self.alt_chips_widget.setLayout(self.alt_chips_layout)
         alt_layout.addWidget(self.alt_chips_widget)
 
@@ -2421,6 +2352,7 @@ class PickerScreen(QWidget):
             config_mod.save_config(cfg)
 
             naming = self._current_chapter_naming()
+            self.stop_background_work()
             self.multi_picker_finished.emit(
                 list(self._series_jobs),
                 threads,
@@ -2447,6 +2379,7 @@ class PickerScreen(QWidget):
         upload_type = self.upload_type_combo.currentText()
         chapter_naming = self._current_chapter_naming() if upload_type == "chapter" else "extract"
 
+        self.stop_background_work()
         self.picker_finished.emit(
             folder,
             self.selected_manga_id,

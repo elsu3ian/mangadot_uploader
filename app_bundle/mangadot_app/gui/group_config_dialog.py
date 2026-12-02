@@ -8,12 +8,14 @@ from PySide6.QtWidgets import (
     QRadioButton, QButtonGroup, QListWidget, QListWidgetItem, QStackedWidget,
     QMessageBox, QSizePolicy, QCheckBox, QFrame, QScrollArea
 )
+import requests
 
 from .. import parser as parser_mod
 from .. import net
+from .. import uploader
 from . import thread_is_running, workers
 from .widgets import (Card, heading, section_label, hint_label, make_primary, make_flat_link, GlassBox,
-                      GroupPillWidget, action_button, back_button, continue_button, choice_tile,
+                      GroupPillWidget, FlowLayout, action_button, back_button, continue_button, choice_tile,
                       ResponsiveRow, FooterBar, glyph_icon, icon_family, TitledCard)
 from . import theme
 from .theme import Color
@@ -27,13 +29,25 @@ def _search_group_queries(session, text):
     auto-detection and manual-search workers below."""
     if not session:
         return [], None
+    work_session = (
+        uploader.build_shared_upload_session(session)
+        if isinstance(session, requests.Session)
+        else session
+    )
     results = []
     matched_query = None
-    for q in parser_mod.group_search_queries(text):
-        results = net.search_groups(q, session)
-        if results:
-            matched_query = q
-            break
+    try:
+        for q in parser_mod.group_search_queries(text):
+            results = net.search_groups(q, work_session)
+            if results:
+                matched_query = q
+                break
+    finally:
+        if work_session is not session:
+            try:
+                work_session.close()
+            except Exception:
+                pass
     return results, matched_query
 
 
@@ -212,26 +226,6 @@ class GroupConfigScreen(QWidget):
         self.search_target_label.setProperty("role", "muted")
         right_col.addWidget(self.search_target_label)
 
-        self.assigned_pills_label = section_label("Assigned group(s):")
-        right_col.addWidget(self.assigned_pills_label)
-
-        self.pills_container = QWidget()
-        self.pills_layout = QHBoxLayout(self.pills_container)
-        self.pills_layout.setContentsMargins(6, 4, 6, 4)
-        self.pills_layout.setSpacing(6)
-        self.pills_layout.setAlignment(Qt.AlignLeft)
-
-        self.pills_scroll = QScrollArea()
-        self.pills_scroll.setWidgetResizable(True)
-        self.pills_scroll.setFrameShape(QFrame.NoFrame)
-        self.pills_scroll.setStyleSheet(
-            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
-            f"border-radius: {theme.RADIUS_MD}px;"
-        )
-        self.pills_scroll.setFixedHeight(46)
-        self.pills_scroll.setWidget(self.pills_container)
-        right_col.addWidget(self.pills_scroll)
-
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
         self.search_input = QLineEdit()
@@ -256,6 +250,21 @@ class GroupConfigScreen(QWidget):
             f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
         )
         right_col.addWidget(self.search_results_list, 1)
+
+        self.assigned_section = QWidget()
+        self.assigned_section.setStyleSheet("background: transparent;")
+        assigned_lay = QVBoxLayout(self.assigned_section)
+        assigned_lay.setContentsMargins(0, 2, 0, 0)
+        assigned_lay.setSpacing(6)
+        self.assigned_pills_label = section_label("Assigned group(s):")
+        assigned_lay.addWidget(self.assigned_pills_label)
+
+        self.pills_container = QWidget()
+        self.pills_container.setStyleSheet("background: transparent;")
+        self.pills_layout = FlowLayout(self.pills_container, margin=0, hSpacing=6, vSpacing=6)
+        assigned_lay.addWidget(self.pills_container)
+        self.assigned_section.setVisible(False)
+        right_col.addWidget(self.assigned_section)
 
         selected_row = QHBoxLayout()
         self.selected_group_label = QLabel("No group selected yet.")
@@ -419,7 +428,7 @@ class GroupConfigScreen(QWidget):
         workers.prune_finished(self._threads, self._workers)
         for name in names:
             worker = _GroupSearchWorker(self.session, name)
-            thread, worker = workers.run_worker(worker, on_finished=self._on_group_resolved)
+            thread, worker = workers.run_worker(worker, on_finished=self._on_group_resolved, owner=self)
             self._threads.append(thread)
             self._workers.append(worker)
 
@@ -507,17 +516,14 @@ class GroupConfigScreen(QWidget):
         target_name = self._active_target_name
         groups = self._name_to_groups.get(target_name, []) if target_name else self._fallback_groups
 
-        if not groups:
-            empty_lbl = QLabel("No groups assigned yet — search or enter ID below to add")
-            empty_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-style: italic; background: transparent;")
-            self.pills_layout.addWidget(empty_lbl)
-        else:
-            for g in groups:
-                pill = GroupPillWidget(g, removable=True, parent=self)
-                pill.removed.connect(self._on_remove_group_pill)
-                self.pills_layout.addWidget(pill)
+        if hasattr(self, "assigned_section"):
+            self.assigned_section.setVisible(bool(groups))
 
-        self.pills_layout.addStretch(1)
+        for g in groups:
+            pill = GroupPillWidget(g, removable=True, parent=self.pills_container)
+            pill.removed.connect(self._on_remove_group_pill)
+            self.pills_layout.addWidget(pill)
+        self.pills_container.updateGeometry()
 
     def _on_remove_group_pill(self, group):
         target_name = self._active_target_name
@@ -840,6 +846,7 @@ class GroupConfigScreen(QWidget):
         thread, worker = workers.run_worker(
             worker,
             on_finished=lambda q, results: self._on_manual_search_finished(q, results, search_target),
+            owner=self,
         )
         self._threads.append(thread)
         self._workers.append(worker)
@@ -1035,6 +1042,7 @@ class GroupConfigScreen(QWidget):
                 self._name_to_groups[_UNTAGGED_TARGET] = [dict(g) for g in groups]
         if self._resolved_group_name:
             self._mark_group_selected(self._resolved_group_name)
+        self._refresh_assigned_pills()
         self.clear_selected_btn.setVisible(True)
         return True
 
@@ -1191,7 +1199,8 @@ class GroupConfigScreen(QWidget):
             self.config_finished.emit(cfg)
 
     def stop_background_work(self):
-        for thread in self._threads:
+        for thread in list(self._threads):
             if thread_is_running(thread):
                 thread.quit()
                 thread.wait(2000)
+        workers.prune_finished(self._threads, self._workers)
