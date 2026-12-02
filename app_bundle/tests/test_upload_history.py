@@ -173,6 +173,46 @@ class UploadHistoryDialogTest(unittest.TestCase):
         self.assertEqual(mock_page.call_count, 2)
         self.assertEqual(mock_page.call_args.kwargs.get("sort"), "date_desc")
 
+    def test_pagination_caps_table_rows_and_live_theme_updates_in_place(self):
+        from mangadot_app.gui import theme
+        db = config_mod.load_db()
+        for idx in range(250):
+            db["series"][str(10000 + idx)] = {
+                "manga_id": 10000 + idx,
+                "title": f"Series #{idx}",
+                "alt_titles": [f"Alt #{idx}"],
+                "origin": "KR",
+                "groups": ["Official"],
+                "uploaded_chapters": ["1"],
+                "total_chapters": 1,
+                "last_uploaded_at": f"2026-12-01 00:{idx % 60:02d}:00",
+            }
+        config_mod.save_db(db)
+
+        dialog = UploadHistoryDialog(username="elsu")
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.table.rowCount(), 100)
+        self.assertTrue(dialog._pager_row.isVisibleTo(dialog))
+        self.assertFalse(dialog.btn_prev_page.isEnabled())
+        self.assertTrue(dialog.btn_next_page.isEnabled())
+
+        dialog.btn_next_page.click()
+        self.assertEqual(dialog.table.rowCount(), 100)
+        self.assertTrue(dialog.btn_prev_page.isEnabled())
+        dialog.btn_next_page.click()
+        self.assertEqual(dialog.table.rowCount(), 50)
+        self.assertFalse(dialog.btn_next_page.isEnabled())
+
+        # Rapidly switch themes while dialog is open with populated rows
+        orig_theme = theme.get_theme_id()
+        try:
+            for tid in ("amoled", "catppuccin_mocha", "catppuccin_latte", "dracula", "rose_pine"):
+                theme.apply_theme(self.app, tid, persist=False)
+                self.app.processEvents()
+            self.assertEqual(dialog.table.rowCount(), 50)
+        finally:
+            theme.apply_theme(self.app, orig_theme, persist=False)
+
 
 if __name__ == "__main__":
     unittest.main()

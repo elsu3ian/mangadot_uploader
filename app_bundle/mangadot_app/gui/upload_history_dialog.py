@@ -7,6 +7,7 @@ import logging
 import webbrowser
 from typing import Optional, List, Dict, Any
 
+import shiboken6
 from PySide6.QtCore import Qt, Signal, QObject, QThread, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -282,6 +283,13 @@ class UploadHistoryPanel(QWidget):
         self._dark_input_style = theme.dark_input_style()
         self._all_series: List[Dict[str, Any]] = []
         self._filtered_series: List[Dict[str, Any]] = []
+        self._page_size = 100
+        self._page_index = 0
+
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(120)
+        self._filter_timer.timeout.connect(self._apply_filter)
 
         self._sync_thread: Optional[QThread] = None
         self._sync_worker: Optional[_ApiSyncWorker] = None
@@ -346,7 +354,7 @@ class UploadHistoryPanel(QWidget):
         self.search_input.setClearButtonEnabled(True)
         if icon_family():
             self.search_input.addAction(glyph_icon("search", Color.TEXT_MUTED, 16), QLineEdit.LeadingPosition)
-        self.search_input.textChanged.connect(self._apply_filter)
+        self.search_input.textChanged.connect(self._on_search_text_changed)
         action_row.addWidget(self.search_input, 1)
 
         self.btn_open_uploads = action_button("My uploads on MangaDot", "secondary", "globe")
@@ -406,6 +414,28 @@ class UploadHistoryPanel(QWidget):
         self._table_stack.addWidget(self.table)
         outer.addWidget(self._table_stack, 1)
 
+        # Pagination bar (shown whenever filtered results span more than one page)
+        self._pager_row = QWidget()
+        pager_layout = QHBoxLayout(self._pager_row)
+        pager_layout.setContentsMargins(0, 0, 0, 0)
+        pager_layout.setSpacing(8)
+        self.btn_prev_page = action_button("Prev", "secondary", "back")
+        self.btn_prev_page.setProperty("compact", "true")
+        self.btn_prev_page.setFixedHeight(28)
+        self.btn_prev_page.clicked.connect(lambda: self._go_to_page(self._page_index - 1))
+        self.page_info_label = hint_label("")
+        self.btn_next_page = action_button("Next", "secondary", "forward")
+        self.btn_next_page.setProperty("compact", "true")
+        self.btn_next_page.setFixedHeight(28)
+        self.btn_next_page.clicked.connect(lambda: self._go_to_page(self._page_index + 1))
+        pager_layout.addStretch(1)
+        pager_layout.addWidget(self.btn_prev_page)
+        pager_layout.addWidget(self.page_info_label)
+        pager_layout.addWidget(self.btn_next_page)
+        pager_layout.addStretch(1)
+        self._pager_row.setVisible(False)
+        outer.addWidget(self._pager_row)
+
         # 5. status line (the dialog / page put it in their footer)
         self.status_label = QLabel("")
         self.status_label.setProperty("role", "muted")
@@ -421,7 +451,21 @@ class UploadHistoryPanel(QWidget):
             self.synced_at_lbl.setStyleSheet(
                 f"color: {Color.TEXT_MUTED}; font-size: 11px; padding-left: 4px;"
             )
-        self._populate_table()
+        # Update visible cell widgets/items in-place without calling setRowCount(0)
+        # while theme.apply_theme() is iterating QApplication.allWidgets().
+        for row in range(self.table.rowCount()):
+            title_widget = self.table.cellWidget(row, 1)
+            if title_widget is not None:
+                for lbl in title_widget.findChildren(QLabel):
+                    role = lbl.property("historyRole")
+                    if role == "title":
+                        lbl.setStyleSheet(f"color: {Color.ACCENT}; font-weight: 700; font-size: 13px;")
+                    elif role == "alt":
+                        lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-style: italic;")
+            for col, fg in ((2, Color.TEXT_SECONDARY), (3, Color.TEXT_SECONDARY), (5, Color.TEXT_MUTED)):
+                it = self.table.item(row, col)
+                if it is not None:
+                    it.setForeground(QColor(fg))
 
     def _load_data(self):
         """Loads all tracked series + site-wide totals from storage and populates the table."""
@@ -469,7 +513,23 @@ class UploadHistoryPanel(QWidget):
 
         self._apply_filter()
 
+    def _on_search_text_changed(self, _text: str = ""):
+        if len(self._all_series) <= 500:
+            self._filter_timer.stop()
+            self._apply_filter()
+        else:
+            self._filter_timer.start()
+
+    def _go_to_page(self, page_idx: int):
+        total = len(self._filtered_series)
+        total_pages = max(1, (total + self._page_size - 1) // self._page_size)
+        clamped = max(0, min(page_idx, total_pages - 1))
+        if clamped != self._page_index:
+            self._page_index = clamped
+            self._populate_table()
+
     def _apply_filter(self):
+        self._page_index = 0
         query = self.search_input.text().strip().lower()
         if not query:
             self._filtered_series = list(self._all_series)
@@ -489,10 +549,17 @@ class UploadHistoryPanel(QWidget):
         self._populate_table()
 
     def _populate_table(self):
-        self.table.setRowCount(0)
-        self.table.setRowCount(len(self._filtered_series))
+        total = len(self._filtered_series)
+        total_pages = max(1, (total + self._page_size - 1) // self._page_size)
+        self._page_index = max(0, min(self._page_index, total_pages - 1))
+        start = self._page_index * self._page_size
+        end = min(total, start + self._page_size)
+        page_rows = self._filtered_series[start:end]
 
-        for row, s in enumerate(self._filtered_series):
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(page_rows))
+
+        for row, s in enumerate(page_rows):
             mid = s.get("manga_id")
             title = s.get("title") or f"Manga #{mid}"
             alt_titles = s.get("alt_titles") or []
@@ -525,6 +592,7 @@ class UploadHistoryPanel(QWidget):
             t_layout.setSpacing(2)
 
             title_lbl = QLabel(title)
+            title_lbl.setProperty("historyRole", "title")
             title_lbl.setStyleSheet(f"color: {Color.ACCENT}; font-weight: 700; font-size: 13px;")
             title_lbl.setWordWrap(True)
             t_layout.addWidget(title_lbl)
@@ -534,6 +602,7 @@ class UploadHistoryPanel(QWidget):
                 if len(alt_titles) > 3:
                     alt_txt += f" (+{len(alt_titles) - 3} more)"
                 alt_lbl = QLabel(alt_txt)
+                alt_lbl.setProperty("historyRole", "alt")
                 alt_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-style: italic;")
                 alt_lbl.setWordWrap(True)
                 t_layout.addWidget(alt_lbl)
@@ -634,7 +703,22 @@ class UploadHistoryPanel(QWidget):
             self.table.setCellWidget(row, 6, act_widget)
             self.table.setRowHeight(row, 56 if alt_titles else 48)
 
-        self._set_status(f"Showing {len(self._filtered_series)} of {len(self._all_series)} tracked series")
+        if hasattr(self, "_pager_row"):
+            show_pager = total_pages > 1
+            self._pager_row.setVisible(show_pager)
+            if show_pager:
+                self.page_info_label.setText(
+                    f"Page {self._page_index + 1} of {total_pages}  ({start + 1}\u2013{end} of {total:,})"
+                )
+                self.btn_prev_page.setEnabled(self._page_index > 0)
+                self.btn_next_page.setEnabled(self._page_index + 1 < total_pages)
+
+        if total > len(page_rows):
+            self._set_status(
+                f"Showing {start + 1}\u2013{end} of {total:,} matching series ({len(self._all_series):,} tracked)"
+            )
+        else:
+            self._set_status(f"Showing {len(self._filtered_series)} of {len(self._all_series)} tracked series")
         if hasattr(self, "_table_stack"):
             self._table_stack.setCurrentIndex(1 if self._all_series else 0)
 
@@ -662,32 +746,29 @@ class UploadHistoryPanel(QWidget):
         self.btn_sync.setEnabled(False)
         self._set_status("Starting API sync with MangaDot...")
 
-        self._sync_thread = QThread()
-        self._sync_worker = _ApiSyncWorker(self._all_series, session=self.session, username=self.username)
-        self._sync_worker.moveToThread(self._sync_thread)
-
-        self._sync_thread.started.connect(self._sync_worker.run)
-        self._sync_worker.progress.connect(self._on_sync_progress)
-        self._sync_worker.finished.connect(self._on_sync_finished)
-
-        self._sync_thread.start()
+        worker = _ApiSyncWorker(self._all_series, session=self.session, username=self.username)
+        worker.progress.connect(self._on_sync_progress)
+        self._sync_thread, self._sync_worker = workers.run_worker(
+            worker, on_finished=self._on_sync_finished, owner=self
+        )
 
     def _on_sync_progress(self, current: int, total: int, title: str):
+        if not shiboken6.isValid(self):
+            return
         if total > 0:
             self._set_status(f"Syncing [{current}/{total}]: {title[:40]}...")
         else:
             self._set_status(title)
 
     def _on_sync_finished(self, status_message: str = "", had_error: bool = False):
+        if not shiboken6.isValid(self):
+            return
         self.btn_sync.setEnabled(True)
         msg = status_message or "MangaDot sync finished."
         self._set_status(msg)
 
-        if self._sync_thread is not None:
-            self._sync_thread.quit()
-            self._sync_thread.wait(2000)
-            self._sync_thread = None
-            self._sync_worker = None
+        self._sync_thread = None
+        self._sync_worker = None
 
         # Reload table with updated metadata
         self._load_data()
@@ -697,11 +778,15 @@ class UploadHistoryPanel(QWidget):
             QMessageBox.warning(self, "MangaDot Sync Failed", msg)
 
     def stop_background_work(self):
-        if self._sync_worker is not None:
-            self._sync_worker.stop()
-        if self._sync_thread is not None and thread_is_running(self._sync_thread):
-            self._sync_thread.quit()
-            self._sync_thread.wait(1500)
+        if hasattr(self, "_filter_timer"):
+            self._filter_timer.stop()
+        worker = self._sync_worker
+        if worker is not None and shiboken6.isValid(worker):
+            worker.stop()
+        thread = self._sync_thread
+        if thread is not None and thread_is_running(thread):
+            thread.quit()
+            thread.wait(1500)
 
 
 class UploadHistoryDialog(QDialog):
@@ -733,6 +818,10 @@ class UploadHistoryDialog(QDialog):
         if panel is not None and not name.startswith("__"):
             return getattr(panel, name)
         raise AttributeError(name)
+
+    def done(self, result):
+        self.panel.stop_background_work()
+        super().done(result)
 
     def closeEvent(self, event):
         self.panel.stop_background_work()
