@@ -11,8 +11,17 @@
 # ///
 """
 ==============================================================================
-🚀 MANGADOT UPLOADER v2.2.0: ADVANCED FEATURES & USAGE
+🚀 MANGADOT UPLOADER v3.0.0: ADVANCED FEATURES & USAGE
 ==============================================================================
+[v3.0.0: Upload Token primary authentication shared via SQLite
+  (`uploader_state.db`), `.cb7`/`.cbr`/`.7z`/`.rar` archive support (up to
+  900 MiB), shared ReadRateLimiter (<=30 rps) + WriteRateLimiter, RFC 7807
+  problem+json 403 classification (`csrf_origin_missing` retry vs Cloudflare),
+  filters=off search mode, batched post-complete verification, and Modular
+  Desktop GUI v3 (multi-series queue + drag-and-drop, QtWebEngine In-App
+  Browser login, 14 themes, My Uploads + Reminders, SQLite WAL storage).
+  See CHANGELOG.md and README.md for full details.]
+
 [v2.2.0: Group subfolders - one subfolder per group, each credited to its
   own group, with folder language tags ('Asura Scans [EN]') and a language
   question for untagged folders. Auto volume covers, double-page spread
