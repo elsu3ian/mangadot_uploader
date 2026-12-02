@@ -41,3 +41,6 @@ tempCoderRunnerFile.py
 MANGADOT_API_AND_RULES.md
 mangadot-upload-api.json
 
+# Local agent workspace rules
+.agents/
+
