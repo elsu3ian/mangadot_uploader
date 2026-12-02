@@ -3,7 +3,13 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('mangadot_app/assets', 'mangadot_app/assets'), ('pingo.exe', '.')]
 binaries = []
-hiddenimports = []
+hiddenimports = [
+    'PySide6.QtWebEngineCore',
+    'PySide6.QtWebEngineWidgets',
+    'PySide6.QtSvg',
+    'PySide6.QtSvgWidgets',
+    'PySide6.QtNetwork',
+]
 tmp_ret = collect_all('mozjpeg_lossless_optimization')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 

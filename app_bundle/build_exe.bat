@@ -12,13 +12,7 @@ call ".venv-build\Scripts\activate.bat" || goto :fail
 python -m pip install --upgrade pip || goto :fail
 pip install -r requirements.txt pyinstaller || goto :fail
 
-pyinstaller --noconfirm --clean --noupx --onefile --windowed ^
-  --name "MangaDot Uploader" ^
-  --icon "mangadot_app\assets\favicon.ico" ^
-  --add-data "mangadot_app\assets;mangadot_app\assets" ^
-  --add-data "pingo.exe;." ^
-  --collect-all mozjpeg_lossless_optimization ^
-  main.py || goto :fail
+pyinstaller --noconfirm --clean "MangaDot Uploader.spec" || goto :fail
 
 echo.
 echo Done: dist\MangaDot Uploader.exe
