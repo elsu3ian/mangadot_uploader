@@ -164,13 +164,18 @@ class Phase3EdgeCasesTest(unittest.TestCase):
 
     def test_login_screen_stop_background_work_suppresses_late_login_succeeded(self):
         from mangadot_app.gui.login_screen import LoginScreen
-        with patch.object(LoginScreen, "_start_scan", lambda self, browsers=None: None):
+        with patch.object(LoginScreen, "_start_initial_auth", lambda self: None):
             ls = LoginScreen()
         try:
             emitted = []
             ls.login_succeeded.connect(lambda *a: emitted.append(a))
             ls.stop_background_work()
-            ls._on_scan_finished({"username": "u", "user_id": 1, "browser": "chrome"}, [])
+            ls._on_token_auth_finished(
+                {"id": "t1", "name": "Tok", "masked": "mdot_a...b", "status": "valid", "username": "u", "user_id": 1},
+                "",
+            )
+            ls._winner = {"username": "u", "user_id": 1, "browser": "In-App Browser", "auth_mode": "browser"}
+            ls._on_continue()
             self.app.processEvents()
             self.assertEqual(emitted, [])
         finally:

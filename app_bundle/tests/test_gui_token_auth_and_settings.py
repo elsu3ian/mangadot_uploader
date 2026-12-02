@@ -42,11 +42,15 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def test_login_screen_never_auto_scans_browsers_when_no_token(self):
-        with patch("mangadot_app.auth.try_all_browsers") as mock_scan:
+        with patch("mangadot_app.auth.try_all_browsers") as mock_scan, \
+             patch("mangadot_app.gui.web_login_dialog.try_silent_web_refresh") as mock_silent, \
+             patch("mangadot_app.gui.web_login_dialog.WebLoginDialog") as mock_web_dlg:
             ls = LoginScreen()
             try:
                 self.app.processEvents()
                 mock_scan.assert_not_called()
+                mock_silent.assert_not_called()
+                mock_web_dlg.assert_not_called()
                 self.assertTrue(ls.add_token_box.isVisibleTo(ls))
                 self.assertTrue(ls.fallback_box.isVisibleTo(ls))
             finally:
