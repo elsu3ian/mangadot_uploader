@@ -1,137 +1,134 @@
-# MangaDot Uploader
+# MangaDot Uploader (v3.0.0)
 
-A multi-threaded, session-cloning batch uploader for [MangaDot.net](https://mangadot.net), available as a standalone desktop GUI application or an interactive terminal CLI (`mangadot.py`).
+A multi-threaded batch uploader for [MangaDot.net](https://mangadot.net), available as a **PySide6 desktop GUI application** (`app_bundle/`) and an **interactive terminal CLI** (`mangadot.py`).
 
-Both frontends automatically extract active login cookies from your browser, handle Cloudflare verification, upload archives in 20MB TUS chunks with automatic resume, provide an interactive title/number review pass, losslessly optimize CBZ archives, and support direct MangaBaka series creation.
+Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App Chromium Browser fallback in the GUI and browser cookie/CDP/debug-profile extraction in the CLI), upload `.cbz` / `.cb7` / `.cbr` / `.zip` / `.7z` / `.rar` archives up to 900 MiB in 20MB TUS chunks with byte-exact resume, support multi-group subfolders and mixed-group batches, provide title/number review and lossless CBZ optimization, and integrate with MangaBaka for creating missing series.
+
+<!--
+## Screenshots
+
+Drag and drop your PNG/WebP screenshots into a GitHub Issue draft or edit this section on GitHub,
+then replace the commented lines below with the generated image links (or local `docs/screenshots/...` paths):
+
+### Desktop GUI
+![Multi-Series Picker & Queue](docs/screenshots/gui-picker.png)
+![Review Before Uploading](docs/screenshots/gui-review.png)
+![My Uploads & Reminders](docs/screenshots/gui-my-uploads.png)
+
+### Terminal CLI
+![CLI Upload Dashboard](docs/screenshots/cli-dashboard.png)
+-->
 
 ## Which Version Should I Use?
 
-| Feature / Role | Desktop GUI App | Terminal CLI (`mangadot.py`) |
+| Feature / Role | Desktop GUI App (`app_bundle/`) | Terminal CLI (`mangadot.py`) |
 |:---|:---|:---|
-| **Best For** | Desktop users on Windows | Power users, scripting, headless servers, macOS/Linux |
-| **Install** | Download release `.zip` or launch via batch script | Run directly via `uv run mangadot.py` or `python mangadot.py` |
-| **Interface** | Native multi-screen Qt windows, tables, and dialogs | Interactive terminal dashboard with live meters and spinners |
-| **Automation** | Visual review grid, history viewer, settings dialog | Scriptable CLI flags (`--dry-run`, `--optimize`, `--library`) |
+| **Best For** | Windows desktop workflows & visual queueing | Power users, scripting, headless servers, macOS/Linux |
+| **Install / Run** | `Start MangaDot GUI.bat` or build `.exe` via `build_exe.bat` | `Run MangaDot Uploader.bat`, `uv run mangadot.py`, or `python mangadot.py` |
+| **Authentication** | Upload Tokens + In-App QtWebEngine Browser (with optional silent refresh) | Upload Tokens (shared SQLite store) + Browser cookies / CDP / Gecko profile |
+| **Multi-Series** | Drag-and-drop multi-series parent folders with queue bar & reorder arrows | `--library DIR` interactive picker + single-series batch flow |
+| **Storage** | SQLite WAL databases in `%LOCALAPPDATA%\MangaDotUploader\cache` | Shared `uploader_state.db` tokens + `~/.mangadot_*.json` CLI state |
 
-Both offer the same login, parsing, optimization, and resumable TUS upload features, so pick whichever interface you prefer, or use both.
+## Key Features (v3.0.0)
 
-## Key Features
+### Authentication & Anti-Bot Resilience
+- **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. Tokens are persisted in SQLite (`uploader_state.db`) and shared between the GUI and CLI.
+- **In-App Browser Login & Optional Auto-Refresh (GUI)**: Self-contained `QtWebEngine` login dialog lets you sign in and pass Cloudflare checks directly inside the app without reading external browser profiles. Enable optional silent session auto-refresh to renew expired in-app sessions mid-upload automatically.
+- **Browser Cookie, CDP & Gecko Debug Login (CLI)**: Automatically reads active MangaDot cookies from Chrome, Firefox, Brave, Edge, Opera, Vivaldi, or Zen, with Chromium CDP mode and isolated Gecko debug-profile login (`-profile -no-remote`) for clearing Cloudflare challenges cleanly.
+- **Proxy & RFC 7807 Classification**: HTTP/SOCKS proxy support with optional TLS bypass (`--proxy-no-verify`), rotating debug HTTP logs (`api_requests.log`), and smart handling of `problem+json` 403 errors (`csrf_origin_missing` retry vs Cloudflare challenge vs 401 session expiry).
 
-- **Browser Session Auto-Login**: Automatically scans and extracts active MangaDot session cookies from Chrome, Firefox, Brave, Edge, Opera, Vivaldi, or Zen (no manual cookie copying required).
-- **CDP Fallback for Chromium Browsers**: When Windows encrypted cookie stores block direct extraction on Chromium browsers (Chrome, Edge, Brave, Opera, Vivaldi), CDP mode launches an isolated debug profile to retrieve the session over WebSocket without administrator privileges.
-- **20MB Native TUS Resumable Uploads**: Streams archives in 20MB chunks matching MangaDot's official web uploader (73% fewer requests than legacy 5MB chunks). If a connection drops, it automatically resyncs the server offset (`HEAD`) and resumes where it left off without re-uploading completed chunks. Rate limits and server errors when starting a batch are retried automatically.
-- **Multi-Threaded Parallel Uploads**: Upload multiple chapters concurrently (up to 12 threads safe zone, with an optional toggle up to 90 threads in the GUI for fast connections, and up to 30 threads in the CLI).
-- **Optional Upload Verification**: Off by default, since MangaDot processes uploads in the background. When turned on (`--verify` in the CLI, or untick "Skip verification" in the GUI), each finished file is checked against your member upload queue (`/api/uploads/mine`) every 2 seconds, matching its number and group, until it shows up or the timeout runs out (default 60s). Pending, processing, and approved uploads all count.
-- **Asynchronous Batch Completion**: Batch closing calls execute in a background daemon thread with rate-limit pacing (2.5s minimum interval), keeping the upload queue and UI responsive.
-- **Pre-Upload Title & Number Review Pass**: Inspect detected chapter/volume numbers and titles before uploading: perform bulk find-and-replace (with live previews), edit individual entries, and catch duplicate numbers with instant warnings.
-- **Built-in CBZ & Image Optimizer**: Re-compresses images inside `.cbz`/`.zip` archives before uploading (or standalone via `--optimize-only`). Uses lossless mozjpeg/Pillow or bundled `pingo.exe` on Windows to reduce archive sizes by 10-40% without touching visual quality. Optional lossy modes are also available.
-- **MangaBaka Integration**: When a title isn't on MangaDot yet, search MangaBaka and create it on MangaDot without leaving the uploader. The GUI dialog also accepts a pasted MangaBaka link and lets you edit the details first; the CLI searches by title and creates the entry as-is.
-- **Bracket Tag & Scanlator Attribution**: Automatically extracts group names from filename `[Bracket]` tags, filters out technical tags (e.g. `[1080p]`), maps mixed groups in a single folder, and includes a group directory search with manual ID fallback.
-- **Group Subfolders**: Pick a manga folder that holds one subfolder per group (e.g. `Solo Leveling/Asura Scans/`, `Solo Leveling/Official/`) and each subfolder's chapters are credited to that group. Exact name matches are applied automatically; any other folder can be matched by search, credited to a scanlator name, or skipped. See [Uploading Several Groups at Once](#uploading-several-groups-at-once).
-- **Folder & Per-File Languages**: A language tag in a folder name (`Asura Scans [EN]`, `Asura Scans (French)`, `Asura Scans - es`) sets that folder's language. Folders without one, and the loose chapters next to them, are asked about (a popup in the GUI). Individual files can also be switched to another language or credited to a scanlator during review.
-- **Skip Chapters Already on MangaDot**: Checks which chapter/volume numbers already exist on MangaDot (published, pending, or in your upload queue) and offers to skip them before uploading.
-- **Auto Volume Covers**: For volume uploads, page 1 of each archive can be set as that volume's cover automatically.
-- **Double-Page Spread Stitching**: Optionally asks MangaDot to stitch two-page spreads into a single page.
-- **Subset & Range Selection**: Upload specific chapters instead of whole folders using interactive checkbox pickers or numeric range syntax (e.g. `1-10, 15, 20-25`).
-- **Upload History & Crash-Safe Resume**: Tracks previous uploads with direct links to MangaDot. Progress is saved continuously while uploading, down to each file's exact byte position, so a paused batch, a crash, a closed window, or a power cut resumes mid-file on the next launch instead of starting over.
-- **Homoglyph Normalization**: Automatically normalizes look-alike Cyrillic or Greek characters in filenames so titles and numbers parse correctly.
-- **Custom Proxy Support**: Tunnel traffic through HTTP/SOCKS proxies with optional SSL verification bypass for restricted networks.
+### Multi-Series Queue, Archive Support & Attribution
+- **Drag-and-Drop Multi-Series Queue (GUI)**: Drop a single series folder, a group-subfolder series, or an entire multi-series parent folder onto the Manga Picker. Switch between queued series, check match counts, or reorder upload sequence with the wrapping `SeriesSwitcherBar` (`◀` / `▶` controls).
+- **Broader Archive Support (GUI & CLI)**: Supports `.cbz`, `.cb7`, `.cbr`, `.zip`, `.7z`, and `.rar` archives with magic-byte validation and a 900 MiB per-archive ceiling.
+- **Bracket Tag & Group Subfolder Attribution**: Assigns scanlator groups automatically from `[Bracket]` tags or group subfolders (e.g., `Solo Leveling/Asura Scans [EN]/`), filters technical tags (`[1080p]`), queries `/api/groups/lookup` (with `filters=off` search fallback), and prompts cleanly for untagged chapters or unresolved folders.
+- **Folder & Per-File Languages**: Reads language tags from subfolder names (`Asura Scans [EN]`, `Asura Scans (French)`, `Asura Scans - es`) or prompts interactively; override individual chapter languages or scanlator credits during review.
+- **Skip Existing, Auto Volume Cover & Spread Stitching**: Pre-checks published, pending, and queued numbers on MangaDot (`--skip-existing`), auto-uploads page 1 as volume cover (`--volume-cover`), and enables double-page spread stitching (`--stitch-spreads`).
 
-### GUI-Specific Features
-- **Visual Review Grid**: Sort, inline-edit, rename, and renumber chapters directly in a table, with duplicate-number highlighting and right-click bulk word replacement.
-- **CBZ Optimizer Screen**: Dedicated visual interface to preview compression savings, select in-place vs subfolder output, and choose lossy/lossless modes.
-- **Create Manga Dialog**: Search MangaBaka by title or paste a series link to autofill title, alternative titles, author, genres, and cover art, adjust anything you like, and publish the title to MangaDot in one click.
-- **Upload History Dialog**: Browse all previously uploaded series and double-click any entry to view it directly on MangaDot.
-- **Settings Dialog**: Configure proxies, SSL verification, debug logging, and the optimizer's quality and thread settings directly from the UI (no flags to remember). Upload threads and the verify timeout sit on the upload setup screen.
+### Review, Upload Engine & Optimization
+- **Pre-Upload Title & Number Review**: Sortable/editable chapter table (GUI) and interactive review menu (CLI) with live bulk find-and-replace previews, range syntax (`103-108,110,115-117`), duplicate-number highlights, and homoglyph normalization for Cyrillic/Greek look-alikes.
+- **20MB Native TUS Resumable Engine & Rate Limiters**: Streams 20MB chunks with `HEAD /api/tus/{id}` offset recovery, byte-exact crash-safe resume (saving continuously during uploads and atomically tracking multi-series queues), shared `ReadRateLimiter` (`<= 30 rps`) + `WriteRateLimiter`, paced background `/complete`, and optional batched post-complete `/api/uploads/mine` verification.
+- **Lossless CBZ & Image Optimizer**: Re-compresses `.cbz`/`.zip` images in-place or to `optimized/` using lossless `mozjpeg`/Pillow or bundled `pingo.exe` (with opt-in lossy quality settings).
+- **MangaBaka Integration**: Search MangaBaka or paste a MangaBaka series link to prefill metadata and cover art and create missing manga titles directly on MangaDot.
+
+### Desktop GUI Experience
+- **Modern Glass Shell & 14 Live Themes**: Collapsible sidebar navigation, persistent window geometry with reset option, DPI-aware narrow-window wrapping, Unicode font fallbacks, and **14 selectable color themes**:
+  - `abyss`, `crimson_forge`, `twilight_prism`, `verdant_pulse`, `ivory_daybreak`, `amoled`, `catppuccin_mocha`, `catppuccin_macchiato`, `catppuccin_latte`, `dracula`, `nord`, `tokyo_night`, `gruvbox_dark`, `rose_pine`
+- **My Uploads Hub & Upload Reminders**: Two-tab `My uploads` view (accessible anytime from the sidebar or Startup Settings -> Upload History):
+  - **Uploaded series**: Syncs your library and site approval/pending/rejected stats via `/api/uploads/mine/series` with a live rotating sync icon, debounced search, and 100-row pagination.
+  - **Reminders**: Schedule daily, interval, or weekday upload reminders with source links and Windows tray notifications when due.
+- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), image cache manifest (`image_manifest.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files.
 
 ### CLI-Specific Features
-- **Rich Terminal Dashboard**: Live multi-bar progress display, animated spinners, real-time speed/ETA meters, and inline cover art display via `chafa`.
-- **Live Upload Controls**: While uploading, press `P` to pause everything and save progress, or `:` to type a command for specific files: `p 3` pauses file #3, `r 3` resumes it (`r all` resumes every paused file), `c 3` cancels it. Ranges work too (`c 4-6,9`).
-- **Flexible File Picker Modes**: Choose between range-syntax input (`1-10, 15`) or an interactive checkbox list.
-- **Scriptable Automation**: Comprehensive command-line arguments for automated pipelines, dry-runs, and directory scanning.
+- **Rich Terminal Dashboard**: Live multi-bar progress display, animated spinners, real-time speed/ETA meters, and optional inline cover art via `chafa`.
+- **Live Upload Controls**: Press `P` during an upload to pause and save exact byte offsets, or `:` to run per-file commands (`p 3`, `r 3`, `r all`, `c 4-6,9`).
 
 ## Repository Structure
 
-- **`mangadot.py`**: The standalone terminal CLI uploader with interactive terminal dashboards, live speed/ETA meters, automated dependency management, and lossless image optimization.
-- **`app_bundle/`**: The modular PySide6 desktop GUI application source tree, featuring multi-screen workflows, group attribution pickers, title review dialogs, and built-in upload history.
-- **`Setup_Runtime.bat`**: Automated 1-click runtime and dependency provisioner: downloads portable Python 3.12 (if no Python is found on your PC) and installs all dependencies into an isolated local folder.
-- **`Start MangaDot GUI.bat`**: 1-click launcher for the desktop GUI (with automatic runtime provisioning on first run).
-- **`Run MangaDot Uploader.bat`**: Smart launcher for the CLI (with automatic runtime provisioning on first run).
-
-## Prerequisites
-
-- **GUI App**: Windows only. No Python or dependencies required when running the portable release.
-- **CLI**: **Python 3.12** (or Astral's `uv`).
-- **Browser Login**: You must be logged in to [MangaDot.net](https://mangadot.net) in your web browser (Chrome, Firefox, Brave, Edge, Opera, Vivaldi, and Zen are all supported).
-- **`chafa`** *(Optional, CLI only)*: Enables inline cover art rendering in the terminal.
+- **`mangadot.py`**: Standalone terminal CLI uploader with PEP 723 metadata for zero-setup `uv run mangadot.py`.
+- **`app_bundle/`**: Modular PySide6 desktop GUI source tree (`main.py`, `mangadot_app/`, `tests/`), `MangaDot Uploader.spec`, `build_exe.bat`, and bundled `pingo.exe`.
+- **`Setup_Runtime.bat`**: 1-click provisioner that sets up `.venv` (if Python 3.12+ exists) or downloads an isolated portable Python 3.12 runtime into `runtime/` and installs CLI + GUI dependencies.
+- **`Start MangaDot GUI.bat`**: 1-click launcher for the desktop GUI.
+- **`Run MangaDot Uploader.bat`**: Smart launcher for the CLI (`uv` -> `runtime/` -> `.venv` -> system Python).
 
 ## Installation & Setup
 
-### 1-Click Portable Setup (Windows: Recommended)
-If you do not have Python installed, you do not need administrator privileges or manual installation:
+### 1. 1-Click Windows Setup (No Python Required)
 1. Clone or download this repository.
-2. Double-click **`Start MangaDot GUI.bat`** or **`Run MangaDot Uploader.bat`** (or run `Setup_Runtime.bat`).
-3. The launcher will automatically detect your environment:
-   - If Python 3.12+ is installed, it sets up an isolated `.venv` and installs all dependencies.
-   - If no Python is found, it downloads an official standalone Python 3.12 runtime into a local `runtime/` folder and configures dependencies automatically.
-4. Launch the GUI or CLI anytime with 1 click.
+2. Double-click **`Start MangaDot GUI.bat`** (GUI) or **`Run MangaDot Uploader.bat`** (CLI), or run **`Setup_Runtime.bat`** directly.
+3. On first launch, confirm automatic setup to create an isolated `.venv` or download a portable Python 3.12 runtime into `runtime/`.
 
-### Manual Installation (Power Users / macOS / Linux)
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/elsu3ian/mangadot_uploader.git
-   cd mangadot_uploader
-   ```
-2. Install dependencies:
-   ```bash
-   # CLI only:
-   pip install -r requirements.txt
+### 2. Manual Installation (Power Users / macOS / Linux)
+```bash
+git clone https://github.com/elsu3ian/mangadot_uploader.git
+cd mangadot_uploader
 
-   # Both GUI and CLI:
-   pip install -r requirements.txt -r app_bundle/requirements.txt
-   ```
-   > **Tip:** With Astral's `uv`, zero setup is needed. Just run `uv run mangadot.py`.
+# CLI only:
+pip install -r requirements.txt
 
-3. Ensure your browser is closed before launching so cookies can be read directly (unless using CDP mode for Chromium browsers).
+# Both GUI and CLI:
+pip install -r requirements.txt -r app_bundle/requirements.txt
+```
+> **Tip:** With [uv](https://docs.astral.sh/uv/), run `uv run mangadot.py` with zero manual environment setup.
 
-4. *(Optional)* Install `chafa` for terminal cover art:
-   | Platform | Command |
-   |:---|:---|
-   | Windows | `winget install hpjansson.Chafa` |
-   | macOS | `brew install chafa` |
-   | Linux | `sudo apt install chafa` |
+*(Optional)* Install `chafa` for terminal cover art preview:
+- Windows: `winget install hpjansson.Chafa`
+- macOS: `brew install chafa`
+- Linux: `sudo apt install chafa`
 
-## Usage
+### 3. Build a Standalone Windows `.exe` (Optional)
+If you want a single-file GUI executable without distributing Python:
+```bat
+cd app_bundle
+build_exe.bat
+```
+This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` + `pyinstaller`, and builds `app_bundle\dist\MangaDot Uploader.exe` using `MangaDot Uploader.spec` (including `PySide6.QtWebEngineCore`/`QtWebEngineWidgets`, `QtSvg`, `pingo.exe`, and `mozjpeg_lossless_optimization`).
 
-1. Place your `.cbz` or `.zip` files into a dedicated folder (e.g. `Chapter 01 - The Beginning.cbz` or `[Group] Vol. 01.cbz`).
-2. **GUI**: Double-click `Start MangaDot GUI.bat`, select your browser, pick your folder, and choose the target manga.
-3. **CLI**: Double-click `Run MangaDot Uploader.bat`, or run:
-   ```bash
-   uv run mangadot.py
-   # or
-   py -3.12 mangadot.py
-   ```
-4. Both frontends scan installed browsers for an active MangaDot session automatically.
-5. Assign scanlator groups, review and clean detected titles and numbers in the review table, and begin uploading.
+## Usage Overview
+
+### GUI Flow
+1. Double-click **`Start MangaDot GUI.bat`** (or run `python app_bundle/main.py`).
+2. **Settings (optional before login)**: Configure Upload Tokens, 14 themes, proxy/SSL debugging, optimizer defaults, or open **My uploads -> Open** straight from Settings using your active token.
+3. **Sign in**: Select or add an Upload Token (`mdot_...`), or click **Sign in with In-App Browser**.
+4. **Manga Picker**: Browse or drag & drop a series folder (or a multi-series parent folder), match each queued series on MangaDot (or create via MangaBaka), and configure chapter naming + spread stitching / volume cover / skip-existing options.
+5. **Attribution -> Subset -> Review -> Upload -> Summary**: Assign group folders or `[Bracket]` tags, optionally filter chapter ranges, clean titles/numbers in the review grid, and upload sequentially across your queued series.
 
 ### Uploading Several Groups at Once
 
 Put each group's chapters in a subfolder named after the group, then select the manga folder itself:
 
-```
+```text
 Solo Leveling/
-├── Asura Scans [EN]/      → group "Asura Scans", English
-├── Toomics [es]/          → group "Toomics", Spanish
-├── Official/              → group "Official", you're asked the language
-├── EN/                    → a language folder, not a group
-├── ch0001.cbz             → loose chapters: you pick their group, and are asked the language
+├── Asura Scans [EN]/      -> group "Asura Scans", English
+├── Toomics [es]/          -> group "Toomics", Spanish
+├── Official/              -> group "Official", prompts for language
+├── EN/                    -> treated as a language folder, not a group
+├── ch0001.cbz             -> loose chapters: prompts for group and language
 └── ch0003.cbz
 ```
 
-- **Group matching**: a folder whose name exactly matches a MangaDot group is credited automatically. For any other folder you can search for the right group, credit it to a scanlator name instead, or skip it. The language tag is ignored when searching, so `Asura Scans [EN]` matches the group "Asura Scans".
-- **Language**: tags can be written as `[EN]`, `(French)`, or ` - es`. Folders without one, and loose chapters next to the group folders, are asked about, with your upload language pre-selected. A file's own tag (e.g. `Chapter 5 [fr].cbz`) beats its folder's.
-- **Duplicates**: the same chapter number in two different group folders is not a duplicate; two copies inside one folder still are.
-- **Optimization**: `--optimize` and the GUI's chained optimizer skip folders laid out this way and only show a notice. Run the optimizer on each group folder first if you want them optimized.
+- Exact subfolder matches resolve automatically against MangaDot's group directory; language suffixes like `[EN]`, `(French)`, or ` - es` are stripped before lookup.
+- Identical chapter numbers across different group subfolders are allowed (not flagged as duplicates).
+- Group-subfolder layouts skip `--optimize` / chained optimization with a notice; optimize individual group folders beforehand if needed.
 
 ## Complete CLI Options Table
 
@@ -145,35 +142,22 @@ Solo Leveling/
 | `--optimize-replace` | Overwrite original archives in place (requires confirmation) instead of saving to `optimized/`. |
 | `--optimize-lossy` | Opt-in lossy mode for higher compression (modifies pixel data). |
 | `--optimize-jpeg-quality <1-95>` | JPEG quality for lossy mode (default: 85). |
-| `--optimize-webp-quality <1-100>`| WebP quality for lossy mode (default: 85). |
+| `--optimize-webp-quality <1-100>` | WebP quality for lossy mode (default: 85). |
 | `--optimize-threads <N>` | Number of archives to optimize in parallel (default: 4). |
-| `--pingo` | Use bundled `pingo.exe` on Windows instead of Python/mozjpeg for faster optimization. |
-| `--skip-existing` / `--no-skip-existing` | Skip (or keep) chapters/volumes that already exist on MangaDot without asking. |
-| `--stitch-spreads` / `--no-stitch-spreads` | Turn MangaDot's double-page spread stitching on or off without asking (remembered across runs). |
-| `--volume-cover` / `--no-volume-cover` | For volume uploads, set (or don't set) page 1 of each archive as the volume cover without asking. |
-| `--verify-timeout <SECONDS>` | Timeout for server verification confirmation (default: 60s). |
-| `--skip-verification` | Skip post-upload verification polling (default: True, recommended for high concurrency). |
-| `--verify` | Enable post-upload verification polling. |
-| `--proxy <URL>` | Tunnel traffic through an HTTP/SOCKS proxy. |
+| `--pingo` | Use bundled `pingo.exe` on Windows instead of Python/mozjpeg. |
+| `--skip-existing` / `--no-skip-existing` | Skip (or keep) chapters/volumes already on MangaDot without prompting. |
+| `--stitch-spreads` / `--no-stitch-spreads` | Toggle double-page spread stitching (remembered across runs). |
+| `--volume-cover` / `--no-volume-cover` | For volumes, set page 1 of each archive as the volume cover. |
+| `--verify-timeout <SECONDS>` | Timeout for post-complete verification confirmation (default: 60s). |
+| `--skip-verification` / `--no-verify` | Skip post-upload batched verification polling. |
+| `--verify` | Enable post-upload batched verification polling (default). |
+| `--proxy <URL>` | Tunnel HTTP/HTTPS traffic through an HTTP/SOCKS proxy. |
 | `--proxy-no-verify` | Disable SSL certificate verification for TLS-intercepting proxies. |
-| `--debug` | Log full HTTP request/response traffic to rotating `api_requests.log`. |
-| `--refresh-uv-cache` | Clear Astral `uv` cached environment and re-resolve dependencies. |
+| `--debug` | Log HTTP request/response traffic to rotating `api_requests.log`. |
+| `--refresh-uv-cache` | Clear `uv`'s cached environment and re-resolve PEP 723 dependencies. |
 
-## Troubleshooting Cookies (Windows)
+## Credits & License
 
-If you are using Chrome, Edge, Brave, Vivaldi, or Opera, Windows encrypted cookie stores often block direct file extraction. If direct extraction fails or you do not wish to run as Administrator, select that browser's **CDP** option from the login picker. This launches an isolated debug instance of the browser and reads your session over its DevTools Protocol port, sidestepping the encrypted store completely. Firefox and Zen are read directly from disk and do not require CDP or elevated privileges.
-
-## Log Files
-
-- If an upload fails, a timestamped report (e.g. `failed_manga_{id}_{datetime}.txt`) is saved listing any uncompleted chapters.
-- Detailed HTTP logs can be enabled with `--debug` (CLI) or the debug logging checkbox in the GUI Settings dialog.
-
-## 🤝 Credits & Acknowledgments
-
-This project began as a fork of the original single-file CLI uploader created by [@darwin-256](https://github.com/darwin-256/mangadot_uploader). Their original script established the core approach this tool still builds on: browser-cookie session cloning, User-Agent spoofing to bypass Cloudflare, and resumable chunked uploads over the TUS protocol.
-
-Since then, the project has been substantially rewritten and extended: a full interactive terminal dashboard, mixed-group batching, ghost-chapter verification, homoglyph-safe filename parsing, an interactive title/number review pass, CDP-based cookie extraction for Chromium browsers, and a standalone desktop GUI application, among many other changes documented in the [changelog](https://github.com/elsu3ian/mangadot_uploader/blob/main/CHANGELOG.md).
-
-## License
+Originally forked from [@darwin-256/mangadot_uploader](https://github.com/darwin-256/mangadot_uploader) and expanded into MangaDot Uploader v3.0.0. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 Distributed under the [MIT License](LICENSE).
