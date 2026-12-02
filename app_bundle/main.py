@@ -1324,7 +1324,8 @@ def _wire_app_lifecycle(app, settings, notifier=None):
     (when Settings is minimized/hidden) and stops the tray notifier."""
     if notifier is not None:
         app.aboutToQuit.connect(notifier.stop)
-    from mangadot_app.gui import workers
+    from mangadot_app.gui import workers, web_login_dialog
+    app.aboutToQuit.connect(web_login_dialog.shutdown_shared_web_profile)
     app.aboutToQuit.connect(lambda: workers.wait_all_active(1500))
 
     app._mangadot_windows = []

@@ -7,19 +7,18 @@ import traceback
 import shiboken6
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, QObject, QItemSelection, QItemSelectionModel
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QProgressBar, QMessageBox, QAbstractItemView, QDialog,
     QHeaderView, QSizePolicy, QMenu, QFrame, QComboBox, QLineEdit
 )
 from PySide6.QtGui import QFont, QColor
 
 from .. import uploader
-from .. import auth
 from .. import config as config_mod
 from .. import parser as parser_mod
 from .. import tokens
 from .. import util
-from . import thread_is_running, workers, theme
+from . import thread_is_running, workers, theme, web_login_dialog
 from .widgets import heading, StatCard, StatusPill, make_flat_link, GlassBox, IconButton, SegmentedToggle
 from .widgets import (action_button, back_button, continue_button, FooterBar, TitledCard,
                       glyph_label, ResponsiveRow, section_label)
@@ -1726,41 +1725,50 @@ class UploadProgressScreen(QWidget):
         self._final_failed_set = set(failed)
         self._final_elapsed = elapsed
 
-    def _handle_session_expired(self, failed):
-        info = self._session_expired_info or {}
-        status_code = info.get("status_code")
-        is_cf = bool(info.get("is_cf_challenge"))
+    def _maybe_auto_refresh_web_session(self):
+        """For In-App Browser sessions, prompt once (if unset) and silently refresh via QtWebEngine."""
+        if not web_login_dialog.is_webengine_available():
+            return None
 
-        was_bearer = bool(self.session and self.session.headers.get("Authorization"))
-        if was_bearer:
-            if is_cf:
-                tokens.mark_session_token_status(
-                    self.session, "cf_challenge",
-                    "Cloudflare challenge encountered mid-upload (HTTP 403)"
-                )
-            elif status_code in (401, 403):
-                tokens.mark_session_token_status(
-                    self.session, "invalid",
-                    f"Upload token rejected mid-upload (HTTP {status_code})"
-                )
-
-        dlg = _MidUploadAuthRecoveryDialog(
-            self.session,
-            status_code=status_code,
-            is_cf_challenge=is_cf,
-            parent=self,
-        )
-        if dlg.exec() != QDialog.Accepted or not dlg.recovered_auth:
-            self.status_label.setText(
-                "Upload paused \u2014 authentication required. Progress is saved in paused_upload.json."
+        auto_refresh = config_mod.get_auto_refresh_web_session()
+        if not auto_refresh and not config_mod.get_auto_refresh_web_prompted():
+            config_mod.set_auto_refresh_web_prompted(True)
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Question)
+            msg.setWindowTitle("Enable Automatic Browser Refresh?")
+            msg.setText(
+                "Your In-App Browser session expired or hit a Cloudflare check.\n\n"
+                "Do you want to enable automatic silent browser refresh in Settings "
+                "so the uploader tries to refresh it automatically next time?"
             )
-            self.done_button.setEnabled(True)
-            self.back_button.setEnabled(True)
-            self._final_failed_set = set(failed)
-            self._final_elapsed = time.time() - self._upload_start
-            return
+            yes_btn = msg.addButton(QMessageBox.Yes)
+            msg.addButton(QMessageBox.No)
+            msg.setDefaultButton(yes_btn)
+            msg.exec()
+            if msg.clickedButton() == yes_btn:
+                config_mod.set_auto_refresh_web_session(True)
+                auto_refresh = True
 
-        rec = dlg.recovered_auth
+        if not auto_refresh:
+            return None
+
+        self.status_label.setText("Refreshing In-App Browser session automatically\u2026")
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+        winner, _reason = web_login_dialog.try_silent_web_refresh(
+            self.session, timeout_ms=5000, parent=self
+        )
+        if winner:
+            return {
+                "auth_mode": "browser",
+                "username": winner["username"],
+                "user_id": winner["user_id"],
+                "auth_label": "In-App Browser (auto-refreshed)",
+            }
+        return None
+
+    def _apply_recovered_auth(self, rec, failed):
         new_username = rec.get("username") or ""
         new_user_id = rec.get("user_id")
         auth_label = rec.get("auth_label") or ""
@@ -1785,25 +1793,46 @@ class UploadProgressScreen(QWidget):
         self.resume_paused_state = self._resume_state_for(remaining)
         self._start_upload(remaining)
 
-    def _on_reauth_finished(self, winner):
-        if not winner:
-            QMessageBox.critical(
-                self, "Re-authentication failed",
-                "Could not find a valid MangaDot session in any browser. "
-                "Log in to MangaDot in your browser, then click Continue to try again."
+    def _handle_session_expired(self, failed):
+        info = self._session_expired_info or {}
+        status_code = info.get("status_code")
+        is_cf = bool(info.get("is_cf_challenge"))
+
+        was_bearer = bool(self.session and self.session.headers.get("Authorization"))
+        if was_bearer:
+            if is_cf:
+                tokens.mark_session_token_status(
+                    self.session, "cf_challenge",
+                    "Cloudflare challenge encountered mid-upload (HTTP 403)"
+                )
+            elif status_code in (401, 403):
+                tokens.mark_session_token_status(
+                    self.session, "invalid",
+                    f"Upload token rejected mid-upload (HTTP {status_code})"
+                )
+        else:
+            auto_rec = self._maybe_auto_refresh_web_session()
+            if auto_rec:
+                self._apply_recovered_auth(auto_rec, failed)
+                return
+
+        dlg = _MidUploadAuthRecoveryDialog(
+            self.session,
+            status_code=status_code,
+            is_cf_challenge=is_cf,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.Accepted or not dlg.recovered_auth:
+            self.status_label.setText(
+                "Upload paused \u2014 authentication required. Progress is saved in paused_upload.json."
             )
-            self.status_label.setText("Re-authentication failed \u2014 upload paused.")
             self.done_button.setEnabled(True)
-            self._final_failed_set = set(self._last_failed)
+            self.back_button.setEnabled(True)
+            self._final_failed_set = set(failed)
             self._final_elapsed = time.time() - self._upload_start
             return
 
-        self.current_user_id = winner["user_id"]
-        failed_set = set(self._last_failed)
-        remaining = [f for f in self.all_files if f["filename"] in failed_set]
-        self.status_label.setText(f"Resuming upload for {len(remaining)} paused chapter(s)\u2026")
-        self.resume_paused_state = self._resume_state_for(remaining)
-        self._start_upload(remaining)
+        self._apply_recovered_auth(dlg.recovered_auth, failed)
 
     def _offer_retry(self, failed, reasons, elapsed):
         log_path = uploader.write_failed_log(self.manga_id, failed, reasons)
@@ -2448,26 +2477,12 @@ class UploadProgressScreen(QWidget):
 
         threads_to_wait = [
             self._thread,
-            getattr(self, "_reauth_thread", None),
             *list(getattr(self, "_inline_resume_threads", ())),
         ]
         for thread in threads_to_wait:
             if thread is not None and thread_is_running(thread):
                 thread.quit()
                 thread.wait(3000)
-
-
-class _ReauthWorker(QObject):
-    finished = Signal(object)
-
-    def __init__(self, session):
-        super().__init__()
-        self.session = session
-
-    def run(self):
-        tokens.clear_bearer_from_session(self.session)
-        winner, _ = auth.try_all_browsers(self.session)
-        self.finished.emit(winner)
 
 
 class _MidUploadAuthRecoveryDialog(QDialog):
@@ -2500,12 +2515,12 @@ class _MidUploadAuthRecoveryDialog(QDialog):
         elif self.status_code == 403 and self.is_cf_challenge:
             sub = (
                 "Cloudflare served a challenge (HTTP 403 / Cf-Mitigated: challenge). "
-                "Your token may still work after switching/retrying, or you can fall back to browser cookies."
+                "Your token may still work after switching/retrying, or you can sign in via In-App Browser."
             )
         else:
             sub = (
                 "Upload paused due to an authentication error. "
-                "Select or add an Upload Token, or explicitly fall back to browser cookies."
+                "Select or add an Upload Token, or use the In-App Browser."
             )
 
         outer.addWidget(heading("Mid-upload auth recovery", sub))
@@ -2563,25 +2578,20 @@ class _MidUploadAuthRecoveryDialog(QDialog):
         add_layout.addLayout(add_row)
         outer.addWidget(add_card)
 
-        # 3. Explicit browser cookie fallback
+        # 3. In-App Browser fallback
         fb_card = QFrame()
         fb_card.setProperty("glass", "true")
         fb_layout = QVBoxLayout(fb_card)
         fb_layout.setContentsMargins(12, 10, 12, 10)
         fb_layout.setSpacing(6)
-        fb_layout.addWidget(section_label("Browser Cookie Fallback (Manual)"))
+        fb_layout.addWidget(section_label("In-App Browser Sign-In"))
 
         fb_row = QHBoxLayout()
         fb_row.setSpacing(8)
-        self.browser_combo = QComboBox()
-        self.browser_combo.addItem("All Browsers (Auto)", "__all__")
-        for b in auth.ALL_BROWSER_CHOICES:
-            self.browser_combo.addItem(b.title(), b)
-        self.browser_combo.setMinimumHeight(34)
-        self.browser_button = action_button("Use Browser Cookies", "secondary", "globe")
+        self.browser_button = action_button("Refresh / Sign in with In-App Browser", "secondary", "globe")
         self.browser_button.clicked.connect(self._on_browser_fallback)
-        fb_row.addWidget(self.browser_combo, 1)
         fb_row.addWidget(self.browser_button)
+        fb_row.addStretch(1)
         fb_layout.addLayout(fb_row)
         outer.addWidget(fb_card)
 
@@ -2615,7 +2625,7 @@ class _MidUploadAuthRecoveryDialog(QDialog):
         for w in (
             self.token_combo, self.use_token_button,
             self.name_input, self.secret_input, self.add_token_button,
-            self.browser_combo, self.browser_button,
+            self.browser_button,
         ):
             w.setEnabled(not busy)
         if busy:
@@ -2687,31 +2697,25 @@ class _MidUploadAuthRecoveryDialog(QDialog):
         self.status_label.setText(f"Token '{entry['name']}' ({entry['masked']}) failed: {msg}")
 
     def _on_browser_fallback(self):
-        choice = self.browser_combo.currentData()
-        browsers = None if choice == "__all__" else [choice]
         self._set_busy(True)
-        self.status_label.setText("Checking browser cookies\u2026")
-
-        def _do():
-            tokens.clear_bearer_from_session(self.session)
-            winner, _ = auth.try_all_browsers(self.session, browsers=browsers)
-            return winner
-
-        self._op_thread, self._op_worker = workers.run_callable(_do, on_finished=self._on_browser_result)
-
-    def _on_browser_result(self, winner):
+        winner, reason = web_login_dialog.authenticate_with_webengine(
+            self.session,
+            parent=self,
+            status_callback=self.status_label.setText,
+            allow_silent=True,
+        )
         self._set_busy(False)
         if winner:
             self.recovered_auth = {
                 "auth_mode": "browser",
                 "username": winner["username"],
                 "user_id": winner["user_id"],
-                "auth_label": winner["browser"].title(),
+                "auth_label": winner.get("browser") or "In-App Browser",
             }
             self.accept()
             return
         self.status_label.setText(
-            "No valid MangaDot session found in browser cookies. Try another browser or an Upload Token."
+            f"{reason} Try signing in again or use an Upload Token."
         )
 
     def closeEvent(self, event):

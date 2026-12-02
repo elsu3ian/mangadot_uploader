@@ -1,58 +1,24 @@
-"""Login screen — Upload Token primary auth with explicit browser cookie fallback."""
+"""Login screen — Upload Token primary auth with explicit In-App Browser fallback."""
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal, QObject, QTimer, QSize
+from PySide6.QtCore import Qt, QThread, Signal, QObject, QTimer
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QComboBox, QFrame
+    QApplication, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QComboBox, QFrame
 )
 from PySide6.QtSvgWidgets import QSvgWidget
 
-from .. import auth
 from .. import net
 from .. import tokens
 from .. import util
 from . import thread_is_running
-from .widgets import heading, StatusPill, action_button, glyph_label, section_label
+from . import web_login_dialog
+from .widgets import heading, action_button, glyph_label, section_label, hint_label
 from . import theme
 from .theme import Color
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _LOGO_PATH = _ASSETS_DIR / "mangadotnet-purple.svg"
-
-STATUS_KIND = {
-    "success": "success",
-    "no_cookies": "neutral",
-    "not_recognized": "warning",
-    "error": "danger",
-}
-
-STATUS_LABELS = {
-    "success": "Logged in",
-    "no_cookies": "No saved login found",
-    "not_recognized": "Cookies found, but not recognized",
-    "error": "Failed",
-}
-
-
-class _AuthWorker(QObject):
-    browser_attempted = Signal(dict)
-    cdp_launch_message = Signal(str)
-    finished = Signal(object, list)
-
-    def __init__(self, session, browsers=None):
-        super().__init__()
-        self.session = session
-        self.browsers = browsers
-
-    def run(self):
-        winner, results = auth.try_all_browsers(
-            self.session,
-            browsers=self.browsers,
-            on_cdp_launch=self.cdp_launch_message.emit,
-            progress_callback=self.browser_attempted.emit
-        )
-        self.finished.emit(winner, results)
 
 
 class _TokenVerifyWorker(QObject):
@@ -123,8 +89,6 @@ class LoginScreen(QDialog):
 
         self.session = net.create_base_session(proxy_url, proxy_no_verify, debug_enabled)
 
-        self._thread = None
-        self._worker = None
         self._token_thread = None
         self._token_worker = None
         self._stopped = False
@@ -151,7 +115,7 @@ class LoginScreen(QDialog):
 
         outer.addWidget(heading(
             "Sign in",
-            "Upload Token auth is primary. Browser cookie scanning only runs if you explicitly choose fallback."
+            "Upload Token auth is primary. In-App Browser sign-in only opens if you choose fallback."
         ))
 
         # Live status strip
@@ -219,53 +183,30 @@ class LoginScreen(QDialog):
         self.add_token_box.setVisible(False)
         outer.addWidget(self.add_token_box)
 
-        # Explicit browser cookie fallback controls
+        # Explicit In-App Browser fallback controls
         self.fallback_box = QFrame()
         self.fallback_box.setProperty("glass", "true")
         fb_outer = QVBoxLayout(self.fallback_box)
         fb_outer.setContentsMargins(12, 10, 12, 10)
         fb_outer.setSpacing(8)
-        fb_outer.addWidget(section_label("Browser Cookie Fallback (Manual)"))
+        fb_outer.addWidget(section_label("In-App Browser Sign-In (Fallback)"))
 
         fb_row = QHBoxLayout()
-        fb_row.setSpacing(8)
-        self.scan_browsers_button = action_button(
-            "Scan Browsers (Cookie Fallback)", "secondary", "globe",
-            "Explicitly scan installed browsers for MangaDot cookies"
+        fb_row.setSpacing(10)
+        self.browser_login_button = action_button(
+            "Sign in with In-App Browser", "secondary", "globe",
+            "Open MangaDot in an in-app browser window (auto-saves cookies & Cloudflare clearance)"
         )
-        self.scan_browsers_button.clicked.connect(self._on_explicit_browser_scan)
-        fb_row.addWidget(self.scan_browsers_button)
-        fb_row.addStretch(1)
+        self.browser_login_button.clicked.connect(self._on_in_app_browser_login)
+        fb_row.addWidget(self.browser_login_button)
+        fb_row.addWidget(
+            hint_label("No Chrome/Firefox cookie scanning."),
+            1,
+        )
         fb_outer.addLayout(fb_row)
-
-        self.retry_row = QWidget()
-        retry_layout = QHBoxLayout(self.retry_row)
-        retry_layout.setContentsMargins(0, 2, 0, 0)
-        retry_layout.setSpacing(8)
-        retry_label = QLabel("Or pick a browser:")
-        retry_label.setProperty("role", "muted")
-        self.browser_combo = QComboBox()
-        self.browser_combo.addItems([b.title() for b in auth.ALL_BROWSER_CHOICES])
-        self.browser_combo.setMinimumHeight(34)
-        self.retry_button = action_button("Try Browser", "secondary", "refresh")
-        self.retry_button.clicked.connect(self._on_manual_retry)
-        retry_layout.addWidget(retry_label)
-        retry_layout.addWidget(self.browser_combo, 1)
-        retry_layout.addWidget(self.retry_button)
-        fb_outer.addWidget(self.retry_row)
 
         self.fallback_box.setVisible(False)
         outer.addWidget(self.fallback_box)
-
-        self.attempt_list = QListWidget()
-        self.attempt_list.setObjectName("TransparentList")
-        self.attempt_list.setFrameShape(QFrame.NoFrame)
-        self.attempt_list.setFocusPolicy(Qt.NoFocus)
-        self.attempt_list.setSelectionMode(QListWidget.NoSelection)
-        self.attempt_list.setMaximumHeight(200)
-        self.attempt_list.setSpacing(4)
-        self.attempt_list.setVisible(False)
-        outer.addWidget(self.attempt_list)
 
         # Continue button (shown only if needed)
         self.continue_box = QWidget()
@@ -308,17 +249,17 @@ class LoginScreen(QDialog):
         for w in (
             self.token_combo, self.verify_token_button,
             self.token_name_input, self.token_secret_input, self.add_token_button,
-            self.scan_browsers_button, self.browser_combo, self.retry_button,
+            self.browser_login_button,
         ):
             w.setEnabled(enabled)
 
     def _start_initial_auth(self):
-        """Primary auth: verify active Upload Token only. Never silently scan browsers."""
+        """Primary auth: verify active Upload Token only. Never silently open browser auth."""
         active = tokens.get_active_token()
         if not active:
             self.status_label.setText(
                 "No Upload Token configured. Add a MangaDot Upload Token below, "
-                "or explicitly use Browser Cookie Fallback."
+                "or use In-App Browser Sign-In."
             )
             self._show_auth_options()
             return
@@ -444,127 +385,44 @@ class LoginScreen(QDialog):
             )
         self._show_auth_options()
 
-    def _on_explicit_browser_scan(self):
-        tokens.clear_bearer_from_session(self.session)
-        self._auth_mode = "browser"
-        self._start_scan()
-
-    def _add_attempt_row(self, result):
-        kind = STATUS_KIND.get(result["status"], "neutral")
-        label = STATUS_LABELS.get(result["status"], result["status"])
-        browser_name = result["browser"].title()
-
-        item = QListWidgetItem()
-        item.setSizeHint(QSize(0, 46))
-
-        row_widget = QFrame()
-        row_widget.setProperty("glass", "true")
-
-        row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(12, 0, 12, 0)
-        row_layout.setSpacing(12)
-
-        row_layout.addWidget(glyph_label("globe", Color.TEXT_MUTED, 15))
-        name_label = QLabel(browser_name)
-        name_label.setFixedWidth(78)
-        name_label.setStyleSheet("font-weight: 600; background: transparent;")
-        row_layout.addWidget(name_label)
-
-        pill = StatusPill(label, kind)
-        row_layout.addWidget(pill)
-
-        full_detail = ""
-        if result["status"] in ("error", "not_recognized") and result.get("error_message"):
-            full_detail = util.redact_tokens(result["error_message"])
-        if result.get("chromium_hint"):
-            full_detail = (full_detail + "  \u2014  " if full_detail else "") + "try the (cdp) version of this browser"
-
-        if full_detail:
-            display_detail = full_detail
-            if len(display_detail) > 120:
-                display_detail = display_detail[:119].rstrip() + "\u2026"
-
-            detail_label = QLabel(display_detail)
-            detail_label.setProperty("role", "hint")
-            detail_label.setStyleSheet("background: transparent;")
-            detail_label.setToolTip(full_detail)
-            row_layout.addWidget(detail_label, stretch=1)
-        else:
-            row_layout.addStretch(1)
-
-        if not self.attempt_list.isVisible():
-            self.attempt_list.setVisible(True)
-
-        self.attempt_list.addItem(item)
-        self.attempt_list.setItemWidget(item, row_widget)
-        self.attempt_list.setFixedHeight(min(4, self.attempt_list.count()) * 54 + 6)
-        self.attempt_list.scheduleDelayedItemsLayout()
-        self.adjustSize()
-        self.content_resized.emit()
-
-    def _start_scan(self, browsers=None):
-        if self._thread is not None and thread_is_running(self._thread):
+    def _on_in_app_browser_login(self):
+        if self._token_thread is not None and thread_is_running(self._token_thread):
             return
         self._stopped = False
-        tokens.clear_bearer_from_session(self.session)
-        self._auth_mode = "browser"
-
-        self.attempt_list.clear()
-        self.attempt_list.setVisible(False)
+        self._set_inputs_enabled(False)
         self.continue_box.setVisible(False)
         self.continue_button.setEnabled(False)
-        self._set_inputs_enabled(False)
-        self.status_label.setText("Scanning browsers for a saved MangaDot login\u2026")
 
-        self._thread = QThread()
-        self._worker = _AuthWorker(self.session, browsers=browsers)
-        self._worker.moveToThread(self._thread)
-
-        self._thread.started.connect(self._worker.run)
-        self._worker.browser_attempted.connect(self._add_attempt_row)
-        self._worker.cdp_launch_message.connect(self._on_cdp_launch_message)
-        self._worker.finished.connect(self._on_scan_finished)
-        self._worker.finished.connect(self._thread.quit)
-        self._worker.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._thread.deleteLater)
-
-        self._thread.start()
-
-    def _on_cdp_launch_message(self, message):
-        if self._stopped:
-            return
-        self.status_label.setText(message)
-
-    def _on_scan_finished(self, winner, results):
+        winner, reason = web_login_dialog.authenticate_with_webengine(
+            self.session,
+            parent=self,
+            status_callback=self.status_label.setText,
+            allow_silent=True,
+        )
         if self._stopped:
             return
         self._set_inputs_enabled(True)
         if winner:
-            self._auth_mode = "browser"
-            self._auth_label = winner["browser"].title()
-            self._winner = dict(winner)
-            self._winner["auth_mode"] = "browser"
-            self.status_label.setText(f"\u2705 Logged in as {winner['username']} via {winner['browser'].title()}")
-            self.continue_button.setEnabled(True)
-            QTimer.singleShot(0, self._on_continue)
-        else:
-            self.status_label.setText(
-                "Couldn't find a saved browser login. Add/select an Upload Token above, "
-                "or pick a specific browser below."
-            )
-            self._show_auth_options()
-            self.continue_box.setVisible(True)
+            self._complete_browser_login(winner)
+            return
+
+        self.status_label.setText(
+            f"{reason} Add/select an Upload Token above or try In-App Browser again."
+        )
+        self._show_auth_options()
         self.adjustSize()
         self.content_resized.emit()
 
-    def _on_manual_retry(self):
-        chosen_display = self.browser_combo.currentText()
-        chosen = next(
-            (b for b in auth.ALL_BROWSER_CHOICES if b.title() == chosen_display),
-            chosen_display.lower()
+    def _complete_browser_login(self, winner):
+        self._auth_mode = "browser"
+        self._auth_label = winner.get("browser") or "In-App Browser"
+        self._winner = dict(winner)
+        self._winner["auth_mode"] = "browser"
+        self.status_label.setText(
+            f"\u2705 Logged in as {winner['username']} via {self._auth_label}"
         )
-        self.status_label.setText(f"Trying {chosen_display}\u2026")
-        self._start_scan(browsers=[chosen])
+        self.continue_button.setEnabled(True)
+        QTimer.singleShot(0, self._on_continue)
 
     def _on_continue(self):
         if self._stopped:
@@ -576,7 +434,7 @@ class LoginScreen(QDialog):
 
     def stop_background_work(self):
         self._stopped = True
-        for t in (self._thread, self._token_thread):
-            if t is not None and thread_is_running(t):
-                t.quit()
-                t.wait(3000)
+        t = self._token_thread
+        if t is not None and thread_is_running(t):
+            t.quit()
+            t.wait(3000)
