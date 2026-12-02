@@ -7,6 +7,7 @@ import traceback
 import datetime
 import faulthandler
 from pathlib import Path
+import shiboken6
 
 from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal, QEvent
 from PySide6.QtWidgets import (
@@ -625,10 +626,13 @@ class MainWindow(QMainWindow):
         self._profile_thread.start()
 
     def _on_profile_fetched(self, profile):
+        card = getattr(self, "profile_card", None)
+        if not shiboken6.isValid(self) or card is None or not shiboken6.isValid(card):
+            return
         if profile:
-            self.profile_card.set_profile(profile)
+            card.set_profile(profile)
         else:
-            self.profile_card.set_fetch_failed()
+            card.set_fetch_failed()
 
     def _offer_resume_if_paused(self):
         """Returns True if a paused upload was found AND the user chose
@@ -1320,6 +1324,8 @@ def _wire_app_lifecycle(app, settings, notifier=None):
     (when Settings is minimized/hidden) and stops the tray notifier."""
     if notifier is not None:
         app.aboutToQuit.connect(notifier.stop)
+    from mangadot_app.gui import workers
+    app.aboutToQuit.connect(lambda: workers.wait_all_active(1500))
 
     app._mangadot_windows = []
     app._open_windows = []
@@ -1328,7 +1334,9 @@ def _wire_app_lifecycle(app, settings, notifier=None):
     def _on_main_window_closed(win):
         if win in app._open_windows:
             app._open_windows.remove(win)
-        if not app._open_windows and (settings.isMinimized() or not settings.isVisible()):
+        if win in app._mangadot_windows:
+            app._mangadot_windows.remove(win)
+        if not app._open_windows and shiboken6.isValid(settings) and (settings.isMinimized() or not settings.isVisible()):
             settings.close()
 
     def _on_settings_confirmed():
@@ -1344,6 +1352,9 @@ def _wire_app_lifecycle(app, settings, notifier=None):
         app._open_windows.append(window)
 
         def _minimize_settings_once_main_focused():
+            if not shiboken6.isValid(window) or not shiboken6.isValid(settings):
+                focus_timer.stop()
+                return
             if window.isActiveWindow():
                 settings.showMinimized()
                 focus_timer.stop()

@@ -28,11 +28,36 @@ This module is the single place that pattern lives now:
   without this, quit() only stops a worker's *event loop*, which does
   nothing to a worker stuck inside one long blocking call.
 """
+import logging
 import threading
+import weakref
 
+import shiboken6
 from PySide6.QtCore import QObject, QThread, Signal
 
 from . import thread_is_running
+
+# Retains active (thread, worker) pairs until thread.finished fires so a fast
+# dialog/screen close cannot drop the last Python reference to a running QThread
+# while an underlying blocking network call is still unwinding.
+_ACTIVE_RUNS: set[tuple[QThread, QObject]] = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def wait_all_active(timeout_ms: int = 2000) -> None:
+    """Best-effort shutdown helper for app exit: quits and waits on any active
+    QThreads tracked via run_worker()."""
+    with _ACTIVE_LOCK:
+        pairs = list(_ACTIVE_RUNS)
+    for thread, worker in pairs:
+        if hasattr(worker, "abort"):
+            try:
+                worker.abort()
+            except Exception:
+                pass
+        if thread_is_running(thread):
+            thread.quit()
+            thread.wait(timeout_ms)
 
 
 class CallableWorker(QObject):
@@ -78,15 +103,34 @@ class _MainThreadRelay(QObject):
     plain function.
     """
 
-    def __init__(self, callback):
+    def __init__(self, callback, owner=None):
         super().__init__()
         self._callback = callback
+        target = owner if owner is not None else getattr(callback, "__self__", None)
+        self._owner_ref = None
+        if isinstance(target, QObject):
+            try:
+                self._owner_ref = weakref.ref(target)
+            except TypeError:
+                self._owner_ref = None
 
     def _relay(self, *args):
-        self._callback(*args)
+        if self._owner_ref is not None:
+            owner = self._owner_ref()
+            if owner is None or not shiboken6.isValid(owner):
+                return
+        try:
+            self._callback(*args)
+        except RuntimeError as exc:
+            # Qt/shiboken raises RuntimeError("Internal C++ object ... already deleted")
+            # if a late worker signal reaches a widget being torn down.
+            if "already deleted" in str(exc).lower():
+                logging.debug("Dropped late worker callback on deleted Qt object: %s", exc)
+                return
+            raise
 
 
-def run_worker(worker, on_finished=None):
+def run_worker(worker, on_finished=None, owner=None):
     """Starts `worker` (any QObject with a no-arg .run() and a .finished
     signal) on a new QThread, wiring the standard lifecycle chain:
     started -> run, finished -> thread.quit, finished -> worker.deleteLater,
@@ -108,23 +152,32 @@ def run_worker(worker, on_finished=None):
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
     if on_finished is not None:
-        relay = _MainThreadRelay(on_finished)
+        relay = _MainThreadRelay(on_finished, owner=owner)
         worker._on_finished_relay = relay  # keep it alive alongside the worker
         worker.finished.connect(relay._relay)
     worker.finished.connect(thread.quit)
     worker.finished.connect(worker.deleteLater)
+    pair = (thread, worker)
+    with _ACTIVE_LOCK:
+        _ACTIVE_RUNS.add(pair)
+
+    def _release_pair():
+        with _ACTIVE_LOCK:
+            _ACTIVE_RUNS.discard(pair)
+
+    thread.finished.connect(_release_pair)
     thread.finished.connect(thread.deleteLater)
     thread.start()
     return thread, worker
 
 
-def run_callable(fn, *args, on_finished=None, **kwargs):
+def run_callable(fn, *args, on_finished=None, owner=None, **kwargs):
     """Convenience wrapper: run_worker() around a fresh CallableWorker(fn,
     *args, **kwargs). Covers the common "just call this backend function
     off-thread and hand me the result" case without a dedicated worker
     class. Returns (thread, worker) exactly like run_worker()."""
     worker = CallableWorker(fn, *args, **kwargs)
-    return run_worker(worker, on_finished=on_finished)
+    return run_worker(worker, on_finished=on_finished, owner=owner)
 
 
 def prune_finished(threads, workers):

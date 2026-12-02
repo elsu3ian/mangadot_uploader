@@ -860,11 +860,17 @@ def set_theme(theme_id: str | None) -> str:
     return tid
 
 
+_APPLYING_THEME = False
+
+
 def apply_theme(app=None, theme_id: str | None = None, *, persist: bool = False) -> str:
     """Applies `theme_id` to `QApplication` (palette + QSS) and refreshes open widgets."""
+    global _APPLYING_THEME
+    import shiboken6
     from PySide6.QtWidgets import QApplication
     from .. import config as config_mod
 
+    install_font_fallbacks()
     if theme_id is None:
         theme_id = config_mod.get_theme()
     resolved = set_theme(theme_id)
@@ -872,18 +878,24 @@ def apply_theme(app=None, theme_id: str | None = None, *, persist: bool = False)
         config_mod.set_theme(resolved)
 
     qapp = app or QApplication.instance()
-    if qapp is not None:
-        qapp.setPalette(dark_palette())
-        qapp.setStyleSheet(stylesheet())
-        for w in list(qapp.allWidgets()):
-            refresh_fn = getattr(w, "apply_theme_colors", None)
-            if callable(refresh_fn):
-                try:
-                    refresh_fn()
-                except Exception:
-                    pass
-            elif w.metaObject().className() == "Backdrop":
-                w.update()
+    if qapp is not None and not _APPLYING_THEME:
+        _APPLYING_THEME = True
+        try:
+            qapp.setPalette(dark_palette())
+            qapp.setStyleSheet(stylesheet())
+            for w in list(qapp.allWidgets()):
+                if not shiboken6.isValid(w):
+                    continue
+                refresh_fn = getattr(w, "apply_theme_colors", None)
+                if callable(refresh_fn):
+                    try:
+                        refresh_fn()
+                    except Exception:
+                        pass
+                elif shiboken6.isValid(w) and w.metaObject().className() == "Backdrop":
+                    w.update()
+        finally:
+            _APPLYING_THEME = False
     return resolved
 
 
@@ -1017,6 +1029,9 @@ def install_font_fallbacks() -> None:
     .fon bitmap fonts like 8514oem under DirectWrite."""
     global _FONT_FALLBACKS_INSTALLED
     if _FONT_FALLBACKS_INSTALLED:
+        return
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.instance() is None:
         return
     _FONT_FALLBACKS_INSTALLED = True
     try:

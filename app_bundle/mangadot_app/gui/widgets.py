@@ -8,6 +8,7 @@ different version.
 import html
 import logging
 import threading
+import shiboken6
 
 from pathlib import Path
 
@@ -422,6 +423,9 @@ class Divider(QFrame):
         super().__init__(parent)
         self.setFrameShape(QFrame.HLine)
         self.setFixedHeight(1)
+        self.apply_theme_colors()
+
+    def apply_theme_colors(self):
         self.setStyleSheet(f"background-color: {Color.BORDER_SOFT}; border: none;")
 
 
@@ -434,6 +438,9 @@ class VDivider(QFrame):
         super().__init__(parent)
         self.setFrameShape(QFrame.VLine)
         self.setFixedWidth(1)
+        self.apply_theme_colors()
+
+    def apply_theme_colors(self):
         self.setStyleSheet(f"background-color: {Color.BORDER_SOFT}; border: none;")
 
 
@@ -967,10 +974,8 @@ class SegmentedToggle(QWidget):
 
         frame = QFrame()
         frame.setObjectName("segmentedToggle")
-        frame.setStyleSheet(
-            f"QFrame#segmentedToggle {{ background-color: {theme.INPUT_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px; }}"
-        )
+        self._frame = frame
+        self._apply_frame_style()
         row = QHBoxLayout(frame)
         row.setContentsMargins(3, 3, 3, 3)
         row.setSpacing(2)
@@ -988,6 +993,16 @@ class SegmentedToggle(QWidget):
         outer.addWidget(frame)
         self._refresh_styles()
         self.setMinimumHeight(max(28, self.sizeHint().height()))
+
+    def _apply_frame_style(self):
+        self._frame.setStyleSheet(
+            f"QFrame#segmentedToggle {{ background-color: {theme.INPUT_BG}; "
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px; }}"
+        )
+
+    def apply_theme_colors(self):
+        self._apply_frame_style()
+        self._refresh_styles()
 
     def minimumSizeHint(self):
         return self.sizeHint()
@@ -1361,28 +1376,34 @@ class IconButton(QToolButton):
     styling at each call site.
     """
 
-    _TINTS = {
-        "pause":  (Color.ACCENT, Color.ACCENT_HOVER),
-        "resume": (Color.ACCENT, Color.ACCENT_HOVER),
-        "cancel": (Color.DANGER, "#ff8a8a"),
-        "more":   (Color.TEXT_SECONDARY, Color.TEXT_PRIMARY),
-    }
+    @classmethod
+    def _tint_for(cls, kind):
+        return {
+            "pause":  (Color.ACCENT, Color.ACCENT_HOVER),
+            "resume": (Color.ACCENT, Color.ACCENT_HOVER),
+            "cancel": (Color.DANGER, "#ff8a8a"),
+            "more":   (Color.TEXT_SECONDARY, Color.TEXT_PRIMARY),
+        }.get(kind, (Color.TEXT_SECONDARY, Color.TEXT_PRIMARY))
 
     def __init__(self, kind, tooltip, size=32, icon_size=16, parent=None):
         super().__init__(parent)
         self._kind = kind
+        self._size = size
         self._icon_size = icon_size
         self.setToolTip(tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(size, size)
         self.setIconSize(QSize(icon_size, icon_size))
         self.setAutoRaise(True)
+        self.apply_theme_colors()
+
+    def apply_theme_colors(self):
         self._refresh_icon()
         self.setStyleSheet(f"""
             QToolButton {{
                 background-color: transparent;
                 border: 1px solid transparent;
-                border-radius: {size // 2}px;
+                border-radius: {self._size // 2}px;
             }}
             QToolButton:hover {{
                 background-color: {Color.BG_HOVER};
@@ -1397,7 +1418,7 @@ class IconButton(QToolButton):
         """)
 
     def _refresh_icon(self):
-        normal, _hover = self._TINTS.get(self._kind, (Color.TEXT_SECONDARY, Color.TEXT_PRIMARY))
+        normal, _hover = self._tint_for(self._kind)
         color = normal if self.isEnabled() else Color.TEXT_DISABLED
         self.setIcon(_svg_icon(self._kind, color, size=self._icon_size))
 
@@ -1639,9 +1660,13 @@ class AnimatedImageLabel(QLabel):
 
     def _stop_movie(self):
         if self._movie is not None:
-            self._movie.stop()
-            self._movie.frameChanged.disconnect(self._on_frame_changed)
-            self._movie.deleteLater()
+            if shiboken6.isValid(self._movie):
+                self._movie.stop()
+                try:
+                    self._movie.frameChanged.disconnect(self._on_frame_changed)
+                except RuntimeError:
+                    pass
+                self._movie.deleteLater()
             self._movie = None
 
     def stop(self):
@@ -1671,6 +1696,10 @@ class _BannerImageWorker(QObject):
         self.avatar_url = avatar_url
         self.cover_url = cover_url
         self.session = session
+        self._aborted = threading.Event()
+
+    def abort(self):
+        self._aborted.set()
 
     def run(self):
         threads = []
@@ -1684,11 +1713,15 @@ class _BannerImageWorker(QObject):
             threads.append(t)
         for t in threads:
             t.join()
-        self.finished.emit()
+        if not self._aborted.is_set() and shiboken6.isValid(self):
+            self.finished.emit()
 
     def _fetch_and_emit(self, url, signal):
+        if self._aborted.is_set():
+            return
         data = net.fetch_image_bytes(self.session, url)
-        signal.emit(data)
+        if not self._aborted.is_set() and shiboken6.isValid(self):
+            signal.emit(data)
 
 
 class ProfileBannerWidget(QFrame):
@@ -1989,24 +2022,37 @@ class ProfileBannerWidget(QFrame):
         )
 
     def _on_avatar_ready(self, avatar_bytes):
+        if not shiboken6.isValid(self):
+            return
         logging.debug(
             "ProfileBannerWidget: avatar arrived - %s",
             f"{len(avatar_bytes)} bytes" if avatar_bytes else "None/empty",
         )
         if avatar_bytes:
             self.avatar_label.set_bytes(avatar_bytes)
-            image_cache.store(self._pending_cache_username, "avatar", self._image_worker.avatar_url, avatar_bytes)
+            worker = getattr(self, "_image_worker", None)
+            url = worker.avatar_url if (worker is not None and shiboken6.isValid(worker)) else None
+            if url:
+                image_cache.store(self._pending_cache_username, "avatar", url, avatar_bytes)
 
     def _on_cover_ready(self, cover_bytes):
+        if not shiboken6.isValid(self):
+            return
         logging.debug(
             "ProfileBannerWidget: cover arrived - %s",
             f"{len(cover_bytes)} bytes" if cover_bytes else "None/empty",
         )
         if cover_bytes:
             self.cover_label.set_bytes(cover_bytes)
-            image_cache.store(self._pending_cache_username, "cover", self._image_worker.cover_url, cover_bytes)
+            worker = getattr(self, "_image_worker", None)
+            url = worker.cover_url if (worker is not None and shiboken6.isValid(worker)) else None
+            if url:
+                image_cache.store(self._pending_cache_username, "cover", url, cover_bytes)
 
     def stop_background_work(self):
+        worker = getattr(self, "_image_worker", None)
+        if worker is not None and shiboken6.isValid(worker) and hasattr(worker, "abort"):
+            worker.abort()
         if self._image_thread is not None and thread_is_running(self._image_thread):
             self._image_thread.quit()
             self._image_thread.wait(2000)

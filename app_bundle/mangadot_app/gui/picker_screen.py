@@ -2,7 +2,8 @@
 import os
 import webbrowser
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal, QObject, QPoint, QRect, QSize
+import shiboken6
+from PySide6.QtCore import Qt, Signal, QObject, QPoint, QRect, QSize, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit, QLabel,
     QFileDialog, QListWidget, QListWidgetItem, QSpinBox, QFormLayout, QComboBox,
@@ -211,6 +212,8 @@ class _CreateFromMangaBakaDialog(QDialog):
         self._thumb_threads = []
         self._thumb_workers = []
         self._search_row_widgets = {}
+        self._image_fetch_seq = {"cover": 0, "banner": 0}
+        self._image_fetch_timers = {}
         
         self._selected_genres = set()
         self._genre_btns = {}
@@ -680,6 +683,12 @@ class _CreateFromMangaBakaDialog(QDialog):
 
     def _trigger_image_fetch(self, target, url):
         url = url.strip()
+        self._image_fetch_seq[target] = self._image_fetch_seq.get(target, 0) + 1
+        seq = self._image_fetch_seq[target]
+        old_timer = self._image_fetch_timers.get(target)
+        if old_timer is not None:
+            old_timer.stop()
+
         if not url:
             if target == "cover":
                 self.cover_preview_box.setPixmap(QPixmap())
@@ -689,13 +698,31 @@ class _CreateFromMangaBakaDialog(QDialog):
                 self.banner_preview_box.setText("NO BANNER URL")
             return
 
-        workers.prune_finished(self._threads, self._workers)
-        worker = _ImageFetchWorker(target, url)
-        thread, worker = workers.run_worker(worker, on_finished=self._on_image_fetched)
-        self._threads.append(thread)
-        self._workers.append(worker)
+        def _dispatch():
+            if not shiboken6.isValid(self) or self._image_fetch_seq.get(target) != seq:
+                return
+            workers.prune_finished(self._threads, self._workers)
+            worker = _ImageFetchWorker(target, url)
+            thread, worker = workers.run_worker(
+                worker,
+                on_finished=lambda tgt, data, _seq=seq: self._on_image_fetched(tgt, data, _seq),
+                owner=self,
+            )
+            self._threads.append(thread)
+            self._workers.append(worker)
 
-    def _on_image_fetched(self, target, image_bytes):
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(200)
+        timer.timeout.connect(_dispatch)
+        self._image_fetch_timers[target] = timer
+        timer.start()
+
+    def _on_image_fetched(self, target, image_bytes, seq=None):
+        if not shiboken6.isValid(self):
+            return
+        if seq is not None and seq != self._image_fetch_seq.get(target):
+            return
         if not image_bytes:
             return
             
@@ -893,13 +920,15 @@ class _CreateFromMangaBakaDialog(QDialog):
     def _load_thumbnail(self, row_key, url):
         workers.prune_finished(self._thumb_threads, self._thumb_workers)
         worker = _ThumbnailWorker(row_key, url)
-        thread, worker = workers.run_worker(worker, on_finished=self._on_thumbnail_loaded)
+        thread, worker = workers.run_worker(worker, on_finished=self._on_thumbnail_loaded, owner=self)
         self._thumb_threads.append(thread)
         self._thumb_workers.append(worker)
 
     def _on_thumbnail_loaded(self, row_key, cover_bytes):
+        if not shiboken6.isValid(self):
+            return
         cover_label = self._search_row_widgets.get(row_key)
-        if cover_label is None:
+        if cover_label is None or not shiboken6.isValid(cover_label):
             return
         if cover_bytes:
             pixmap = QPixmap()
@@ -1089,6 +1118,8 @@ class PickerScreen(QWidget):
         self._selected_cover_bytes = None
         self._threads = []
         self._workers = []
+        self._search_seq = 0
+        self._details_seq = 0
 
         cfg = config_mod.load_config()
         saved_lang = cfg.get("language", "en")
@@ -1698,6 +1729,8 @@ class PickerScreen(QWidget):
         if kind is None or not self.session:
             return
 
+        self._search_seq += 1
+        seq = self._search_seq
         self.results_list.clear()
         self.results_list.addItem("Searching\u2026")
         self._sync_results_empty()
@@ -1707,12 +1740,17 @@ class PickerScreen(QWidget):
 
         thread, worker = workers.run_callable(
             _search_manga_by_kind, self.session, kind, value,
-            on_finished=self._on_search_finished,
+            on_finished=lambda results, _seq=seq: self._on_search_finished(results, _seq),
+            owner=self,
         )
         self._threads.append(thread)
         self._workers.append(worker)
 
-    def _on_search_finished(self, results):
+    def _on_search_finished(self, results, seq=None):
+        if not shiboken6.isValid(self):
+            return
+        if seq is not None and seq != self._search_seq:
+            return
         self.search_btn.setEnabled(True)
         self.results_list.clear()
         if results:
@@ -1779,14 +1817,24 @@ class PickerScreen(QWidget):
         self._cover_pixmap_source = None
         self.cover_label.setText("Loading\u2026")
 
+        self._details_seq += 1
+        seq = self._details_seq
         workers.prune_finished(self._threads, self._workers)
 
         worker = _DetailsWorker(self.session, self.selected_manga_id)
-        thread, worker = workers.run_worker(worker, on_finished=self._on_details_finished)
+        thread, worker = workers.run_worker(
+            worker,
+            on_finished=lambda details, cover_bytes, _seq=seq: self._on_details_finished(details, cover_bytes, _seq),
+            owner=self,
+        )
         self._threads.append(thread)
         self._workers.append(worker)
 
-    def _on_details_finished(self, details, cover_bytes):
+    def _on_details_finished(self, details, cover_bytes, seq=None):
+        if not shiboken6.isValid(self):
+            return
+        if seq is not None and seq != self._details_seq:
+            return
         if not details:
             self.title_label.setText("Could not load details for this manga.")
             self.status_label.setText("")

@@ -132,6 +132,15 @@ class MultiThemeEngineTest(unittest.TestCase):
             self.assertEqual(btn._glow.color().red(), 8)
             self.assertIn("#0891B2", app.styleSheet())
 
+            # Rapidly cycle through every theme while widgets are open and some are deleted
+            pill.deleteLater()
+            for tid, _label in theme.available_themes():
+                idx = dlg.theme_combo.findData(tid)
+                self.assertGreaterEqual(idx, 0)
+                dlg.theme_combo.setCurrentIndex(idx)
+                app.processEvents()
+            self.assertEqual(theme.get_theme_id(), theme.available_themes()[-1][0])
+
 
 if __name__ == "__main__":
     unittest.main()

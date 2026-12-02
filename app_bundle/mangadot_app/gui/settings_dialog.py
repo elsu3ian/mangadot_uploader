@@ -68,6 +68,9 @@ class StartupSettingsDialog(QDialog):
         self._accept_check_worker = None
         self._token_op_thread = None
         self._token_op_worker = None
+        self._token_op_in_flight = False
+        self._threads = []
+        self._workers = []
 
         self._build_ui()
         self._reload_tokens_ui()
@@ -423,11 +426,13 @@ class StartupSettingsDialog(QDialog):
             info_col = QVBoxLayout()
             info_col.setSpacing(2)
             title_lbl = QLabel(str(t["name"]))
+            title_lbl.setProperty("tokenRole", "title")
             title_lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
             sub_parts = [t["masked"]]
             if t.get("username"):
                 sub_parts.append(f"@{t['username']}")
             sub_lbl = hint_label(" \u00b7 ".join(sub_parts))
+            sub_lbl.setProperty("tokenRole", "subtitle")
             sub_lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; background: transparent;")
             info_col.addWidget(title_lbl)
             info_col.addWidget(sub_lbl)
@@ -470,10 +475,15 @@ class StartupSettingsDialog(QDialog):
             self.token_list.setItemWidget(item, row_frame)
 
     def _set_token_ops_enabled(self, enabled):
-        for w in (self.add_token_button, self.verify_all_tokens_button):
+        self._token_op_in_flight = not enabled
+        for w in (self.add_token_button, self.verify_all_tokens_button, self.token_list):
             w.setEnabled(enabled)
 
     def _on_add_token(self):
+        if self._token_op_in_flight or (
+            self._token_op_thread is not None and thread_is_running(self._token_op_thread)
+        ):
+            return
         name = self.token_name_input.text().strip()
         secret = self.token_secret_input.text().strip()
         if not secret:
@@ -494,11 +504,18 @@ class StartupSettingsDialog(QDialog):
             except Exception as e:
                 return None, util.redact_tokens(str(e))
 
+        workers.prune_finished(self._threads, self._workers)
         self._token_op_thread, self._token_op_worker = workers.run_callable(
-            _do, on_finished=self._on_token_op_done
+            _do, on_finished=self._on_token_op_done, owner=self
         )
+        self._threads.append(self._token_op_thread)
+        self._workers.append(self._token_op_worker)
 
     def _on_verify_token(self, token_id):
+        if self._token_op_in_flight or (
+            self._token_op_thread is not None and thread_is_running(self._token_op_thread)
+        ):
+            return
         self._set_token_ops_enabled(False)
         self.token_status_label.setText("Verifying token against MangaDot /api/profile\u2026")
         proxies = self._dialog_proxies()
@@ -513,11 +530,18 @@ class StartupSettingsDialog(QDialog):
             except Exception as e:
                 return None, util.redact_tokens(str(e))
 
+        workers.prune_finished(self._threads, self._workers)
         self._token_op_thread, self._token_op_worker = workers.run_callable(
-            _do, on_finished=self._on_token_op_done
+            _do, on_finished=self._on_token_op_done, owner=self
         )
+        self._threads.append(self._token_op_thread)
+        self._workers.append(self._token_op_worker)
 
     def _on_verify_all_tokens(self):
+        if self._token_op_in_flight or (
+            self._token_op_thread is not None and thread_is_running(self._token_op_thread)
+        ):
+            return
         self._set_token_ops_enabled(False)
         self.token_status_label.setText("Verifying all saved tokens\u2026")
 
@@ -528,9 +552,12 @@ class StartupSettingsDialog(QDialog):
             except Exception as e:
                 return None, util.redact_tokens(str(e))
 
+        workers.prune_finished(self._threads, self._workers)
         self._token_op_thread, self._token_op_worker = workers.run_callable(
-            _do, on_finished=self._on_token_op_done
+            _do, on_finished=self._on_token_op_done, owner=self
         )
+        self._threads.append(self._token_op_thread)
+        self._workers.append(self._token_op_worker)
 
     def _on_token_op_done(self, res):
         entry, err = res
@@ -582,6 +609,8 @@ class StartupSettingsDialog(QDialog):
         self.webp_spin.setEnabled(checked)
 
     def _on_test_proxy(self):
+        if self._proxy_test_thread is not None and thread_is_running(self._proxy_test_thread):
+            return
         proxy_url = self.proxy_input.text().strip()
         if not proxy_url:
             self.test_result_label.setText("Enter a proxy URL first.")
@@ -590,10 +619,13 @@ class StartupSettingsDialog(QDialog):
         self.test_result_label.setText("Testing\u2026")
         self.test_button.setEnabled(False)
         verify = not self.no_verify_checkbox.isChecked()
+        workers.prune_finished(self._threads, self._workers)
         self._proxy_test_thread, self._proxy_test_worker = workers.run_callable(
             debugging.check_proxy, proxy_url, verify=verify,
-            on_finished=self._on_proxy_test_result,
+            on_finished=self._on_proxy_test_result, owner=self,
         )
+        self._threads.append(self._proxy_test_thread)
+        self._workers.append(self._proxy_test_worker)
 
     def _on_proxy_test_result(self, result):
         ok, err = result
@@ -632,7 +664,22 @@ class StartupSettingsDialog(QDialog):
                     border-radius: {theme.RADIUS_MD}px;
                 }}
             """)
-        self._reload_tokens_ui()
+        if hasattr(self, "active_token_summary"):
+            self.active_token_summary.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
+        # Update existing token-list row label colors in-place instead of calling
+        # _reload_tokens_ui() (which clears & deletes child QWidgets while
+        # theme.apply_theme() is still iterating QApplication.allWidgets()).
+        if hasattr(self, "token_list"):
+            for i in range(self.token_list.count()):
+                row_w = self.token_list.itemWidget(self.token_list.item(i))
+                if row_w is None:
+                    continue
+                for lbl in row_w.findChildren(QLabel):
+                    role = lbl.property("tokenRole")
+                    if role == "title":
+                        lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
+                    elif role == "subtitle":
+                        lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; background: transparent;")
 
     def _collect_optimizer_settings(self):
         self.opt_pingo = self.pingo_cb.isChecked()
@@ -661,15 +708,21 @@ class StartupSettingsDialog(QDialog):
             self.accept()
 
     def _on_accept(self):
+        if self._accept_check_thread is not None and thread_is_running(self._accept_check_thread):
+            return
         proxy_url = self.proxy_input.text().strip()
         if proxy_url:
             self.continue_button.setEnabled(False)
             self.continue_button.setText("Checking proxy\u2026")
             verify = not self.no_verify_checkbox.isChecked()
+            workers.prune_finished(self._threads, self._workers)
             self._accept_check_thread, self._accept_check_worker = workers.run_callable(
                 debugging.check_proxy, proxy_url, verify=verify,
                 on_finished=lambda result: self._finish_accept(proxy_url, result),
+                owner=self,
             )
+            self._threads.append(self._accept_check_thread)
+            self._workers.append(self._accept_check_worker)
             return
 
         self._finish_accept(proxy_url, (True, None))
@@ -716,8 +769,10 @@ class StartupSettingsDialog(QDialog):
             self.accept()
 
     def closeEvent(self, event):
-        for thread in (self._proxy_test_thread, self._accept_check_thread, self._token_op_thread):
-            if thread is not None and thread_is_running(thread):
+        seen = set()
+        for thread in (*self._threads, self._proxy_test_thread, self._accept_check_thread, self._token_op_thread):
+            if thread is not None and id(thread) not in seen and thread_is_running(thread):
+                seen.add(id(thread))
                 thread.quit()
                 thread.wait(2000)
         super().closeEvent(event)
