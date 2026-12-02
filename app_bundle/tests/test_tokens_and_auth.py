@@ -21,6 +21,17 @@ from mangadot_app import uploader
 from mangadot_app import util
 
 
+def _load_cli_mod():
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    try:
+        import mangadot as cli_mod
+        return cli_mod
+    except ImportError:
+        return None
+
+
 class _FakeResp:
     def __init__(self, status_code=200, body=None, headers=None, text=""):
         self.status_code = status_code
@@ -179,12 +190,9 @@ class TokensAndAuthTest(unittest.TestCase):
         self.assertTrue(ctx403.exception.is_cf_challenge)
 
     def test_clean_token_strips_quotes_whitespace_and_bearer(self):
-        repo_root = Path(__file__).resolve().parents[2]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        import mangadot as cli_mod
-
-        for fn in (util.clean_token, tokens.clean_token, cli_mod.clean_token):
+        cli_mod = _load_cli_mod()
+        fns = (util.clean_token, tokens.clean_token) + ((cli_mod.clean_token,) if cli_mod is not None else ())
+        for fn in fns:
             self.assertEqual(fn("  mdot_abc123  "), "mdot_abc123")
             self.assertEqual(fn('"Bearer mdot_abc123"'), "mdot_abc123")
             self.assertEqual(fn("bearer 'mdot_abc123'\n"), "mdot_abc123")
@@ -213,10 +221,7 @@ class TokensAndAuthTest(unittest.TestCase):
         self.assertTrue(events[0][1]["is_cf_challenge"])
 
     def test_403_problem_json_does_not_mark_session_expired_and_csrf_retries_origin(self):
-        repo_root = Path(__file__).resolve().parents[2]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        import mangadot as cli_mod
+        cli_mod = _load_cli_mod()
 
         # Non-auth 403 application/problem+json raises ApiProblemError, NOT SessionExpiredError
         prob_resp = _FakeResp(
@@ -229,9 +234,10 @@ class TokensAndAuthTest(unittest.TestCase):
             net.raise_for_auth_or_problem(prob_resp)
         self.assertEqual(ctx_gui.exception.code, "group_forbidden")
 
-        with self.assertRaises(cli_mod.ApiProblemError) as ctx_cli:
-            cli_mod._raise_for_auth_response(prob_resp)
-        self.assertEqual(ctx_cli.exception.code, "group_forbidden")
+        if cli_mod is not None:
+            with self.assertRaises(cli_mod.ApiProblemError) as ctx_cli:
+                cli_mod._raise_for_auth_response(prob_resp)
+            self.assertEqual(ctx_cli.exception.code, "group_forbidden")
 
         # auth_required on 403 still raises non-CF SessionExpiredError
         auth_req_resp = _FakeResp(

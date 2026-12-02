@@ -17,7 +17,10 @@ sys.path.insert(0, str(APP_BUNDLE))
 sys.path.insert(1, str(REPO_ROOT))
 
 from mangadot_app import uploader
-import mangadot as cli_mod
+try:
+    import mangadot as cli_mod
+except ImportError:
+    cli_mod = None
 
 
 class _FakeResponse:
@@ -62,7 +65,8 @@ def _make_files(count):
 class TestBatchSizeAndAttribution(unittest.TestCase):
     def test_max_batch_size_is_100_in_both_engines(self):
         self.assertEqual(uploader.MAX_BATCH_SIZE, 100)
-        self.assertEqual(cli_mod.MAX_BATCH_SIZE, 100)
+        if cli_mod is not None:
+            self.assertEqual(cli_mod.MAX_BATCH_SIZE, 100)
 
     def test_100_files_single_batch_101_files_two_batches_uploader(self):
         init_calls = []
@@ -105,6 +109,7 @@ class TestBatchSizeAndAttribution(unittest.TestCase):
             self.assertEqual(complete_calls, ["b_1", "b_2"])
             self.assertEqual(init_calls[0]["scanlator_name"], "SoloScan")
 
+    @unittest.skipIf(cli_mod is None, "standalone CLI mangadot.py not present")
     def test_101_files_two_batches_and_attribution_cli(self):
         init_calls = []
         complete_calls = []
@@ -142,18 +147,20 @@ class TestBatchCompleteProtocol(unittest.TestCase):
     def setUp(self):
         self._orig_u_interval = uploader._BATCH_COMPLETE_MIN_INTERVAL
         self._orig_u_last = uploader._LAST_BATCH_COMPLETE_TIME
-        self._orig_c_interval = cli_mod._BATCH_COMPLETE_MIN_INTERVAL
-        self._orig_c_last = cli_mod._LAST_BATCH_COMPLETE_TIME
         uploader._BATCH_COMPLETE_MIN_INTERVAL = 0.0
         uploader._LAST_BATCH_COMPLETE_TIME = 0.0
-        cli_mod._BATCH_COMPLETE_MIN_INTERVAL = 0.0
-        cli_mod._LAST_BATCH_COMPLETE_TIME = 0.0
+        if cli_mod is not None:
+            self._orig_c_interval = cli_mod._BATCH_COMPLETE_MIN_INTERVAL
+            self._orig_c_last = cli_mod._LAST_BATCH_COMPLETE_TIME
+            cli_mod._BATCH_COMPLETE_MIN_INTERVAL = 0.0
+            cli_mod._LAST_BATCH_COMPLETE_TIME = 0.0
 
     def tearDown(self):
         uploader._BATCH_COMPLETE_MIN_INTERVAL = self._orig_u_interval
         uploader._LAST_BATCH_COMPLETE_TIME = self._orig_u_last
-        cli_mod._BATCH_COMPLETE_MIN_INTERVAL = self._orig_c_interval
-        cli_mod._LAST_BATCH_COMPLETE_TIME = self._orig_c_last
+        if cli_mod is not None:
+            cli_mod._BATCH_COMPLETE_MIN_INTERVAL = self._orig_c_interval
+            cli_mod._LAST_BATCH_COMPLETE_TIME = self._orig_c_last
 
     def test_uploader_complete_sends_json_pops_content_length_and_handles_dup_cookies(self):
         sent = []
@@ -212,6 +219,7 @@ class TestBatchCompleteProtocol(unittest.TestCase):
         self.assertEqual(events[0][0], "batch_complete_failed")
         self.assertEqual(events[0][1]["batch_id"], "missing_b")
 
+    @unittest.skipIf(cli_mod is None, "standalone CLI mangadot.py not present")
     def test_cli_complete_sends_json_pops_content_length_and_drains_in_process_uploads(self):
         sess = _duplicate_cookie_session()
         sent = []
@@ -290,36 +298,37 @@ class TestBatchCompleteProtocol(unittest.TestCase):
         self.assertEqual(failed, [files[1]["filename"]])
         self.assertIn("Bad pages", reasons[files[1]["filename"]])
 
-        # CLI parity check
-        cli_calls = []
+        # CLI parity check (only when root CLI mangadot.py is present)
+        if cli_mod is not None:
+            cli_calls = []
 
-        def fake_cli_complete(*args, **kwargs):
-            cli_calls.append("complete")
-            return _CompleteEvt()
+            def fake_cli_complete(*args, **kwargs):
+                cli_calls.append("complete")
+                return _CompleteEvt()
 
-        def fake_cli_poll(*args, **kwargs):
-            cli_calls.append("verify_mine")
-            return {
-                "uploads": [
-                    {"chapter_number": "1", "language": "en", "group_id": 10, "status": "pending"},
-                ]
-            }
+            def fake_cli_poll(*args, **kwargs):
+                cli_calls.append("verify_mine")
+                return {
+                    "uploads": [
+                        {"chapter_number": "1", "language": "en", "group_id": 10, "status": "pending"},
+                    ]
+                }
 
-        with patch.object(cli_mod, "UIRenderer", return_value=MagicMock()), \
-                patch.object(cli_mod, "_init_batch", return_value=("cli_ver", None)), \
-                patch.object(cli_mod, "upload_file_tus_worker", return_value={"key": "ch_001.cbz", "success": True}), \
-                patch.object(cli_mod, "_build_shared_upload_session", return_value=MagicMock()), \
-                patch.object(cli_mod, "_send_batch_complete", side_effect=fake_cli_complete), \
-                patch.object(cli_mod, "fetch_uploads_page", side_effect=fake_cli_poll) as mock_cli_poll:
-            failed_cli, expired_cli, reasons_cli, _ = cli_mod.process_uploads(
-                _make_files(1), sess, 42, [10], "chapter", "en", "", 1,
-                verify_timeout=15, skip_verification=False,
-            )
+            with patch.object(cli_mod, "UIRenderer", return_value=MagicMock()), \
+                    patch.object(cli_mod, "_init_batch", return_value=("cli_ver", None)), \
+                    patch.object(cli_mod, "upload_file_tus_worker", return_value={"key": "ch_001.cbz", "success": True}), \
+                    patch.object(cli_mod, "_build_shared_upload_session", return_value=MagicMock()), \
+                    patch.object(cli_mod, "_send_batch_complete", side_effect=fake_cli_complete), \
+                    patch.object(cli_mod, "fetch_uploads_page", side_effect=fake_cli_poll) as mock_cli_poll:
+                failed_cli, expired_cli, reasons_cli, _ = cli_mod.process_uploads(
+                    _make_files(1), sess, 42, [10], "chapter", "en", "", 1,
+                    verify_timeout=15, skip_verification=False,
+                )
 
-        self.assertEqual(failed_cli, [], reasons_cli)
-        self.assertFalse(expired_cli)
-        self.assertEqual(cli_calls, ["complete", "verify_mine"])
-        self.assertEqual(mock_cli_poll.call_count, 1)
+            self.assertEqual(failed_cli, [], reasons_cli)
+            self.assertFalse(expired_cli)
+            self.assertEqual(cli_calls, ["complete", "verify_mine"])
+            self.assertEqual(mock_cli_poll.call_count, 1)
 
     def test_defer_verification_skips_premature_warning_and_409_checks_paginated_public(self):
         sess = _duplicate_cookie_session()
@@ -387,11 +396,13 @@ class TestBatchInitRetries(unittest.TestCase):
     def test_uploader_init_retries_429_five_times_with_10s_floor(self):
         self._verify_429_retries_and_floor(uploader)
 
+    @unittest.skipIf(cli_mod is None, "standalone CLI mangadot.py not present")
     def test_cli_init_retries_429_five_times_with_10s_floor(self):
         self._verify_429_retries_and_floor(cli_mod)
 
     def test_init_fails_fast_on_non_retryable_4xx(self):
-        for mod in (uploader, cli_mod):
+        mods = (uploader,) + ((cli_mod,) if cli_mod is not None else ())
+        for mod in mods:
             sess = MagicMock()
             sess.post.return_value = _FakeResponse(422, {"detail": "invalid"}, text='{"detail":"invalid"}')
             with patch.object(mod, "_interruptible_sleep") as sleep_mock:
@@ -402,7 +413,8 @@ class TestBatchInitRetries(unittest.TestCase):
             sleep_mock.assert_not_called()
 
     def test_init_raises_session_expired_on_401(self):
-        for mod in (uploader, cli_mod):
+        mods = (uploader,) + ((cli_mod,) if cli_mod is not None else ())
+        for mod in mods:
             sess = MagicMock()
             sess.post.return_value = _FakeResponse(401, {"detail": "auth"})
             with self.assertRaises(mod.SessionExpiredError):

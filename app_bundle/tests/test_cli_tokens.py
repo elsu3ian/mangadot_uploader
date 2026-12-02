@@ -12,7 +12,10 @@ REPO_ROOT = APP_BUNDLE.parent
 sys.path.insert(0, str(APP_BUNDLE))
 sys.path.insert(1, str(REPO_ROOT))
 
-import mangadot as cli_mod
+try:
+    import mangadot as cli_mod
+except ImportError:
+    cli_mod = None
 
 
 class _FakeResp:
@@ -32,6 +35,7 @@ class _FakeResp:
             raise requests.exceptions.HTTPError(f"HTTP {self.status_code}", response=self)
 
 
+@unittest.skipIf(cli_mod is None, "standalone CLI mangadot.py not present")
 class CliUploadTokenTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

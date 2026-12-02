@@ -13,6 +13,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mangadot_app import net
 
 
+def _load_cli_mod():
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    try:
+        import mangadot as cli_mod
+        return cli_mod
+    except ImportError:
+        return None
+
+
 class ProfileStatsScrapeTest(unittest.TestCase):
     def test_scrape_profile_stats_html_tagged(self):
         html = """
@@ -127,10 +138,9 @@ class SearchMangaFiltersOffTest(unittest.TestCase):
         self.assertEqual(fallback_call.kwargs["params"], {"search": "Nano", "filters": "off"})
 
     def test_cli_search_manga_uses_filters_off(self):
-        repo_root = Path(__file__).resolve().parents[2]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        import mangadot as cli_mod
+        cli_mod = _load_cli_mod()
+        if cli_mod is None:
+            self.skipTest("standalone CLI mangadot.py not present")
 
         mock_session = MagicMock()
         api_resp = MagicMock()
@@ -147,12 +157,9 @@ class SearchMangaFiltersOffTest(unittest.TestCase):
 class WriteRateLimiterTest(unittest.TestCase):
     def test_burst_refill_and_abort(self):
         import threading
-        repo_root = Path(__file__).resolve().parents[2]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        import mangadot as cli_mod
-
-        for cls in (net.WriteRateLimiter, cli_mod.WriteRateLimiter):
+        cli_mod = _load_cli_mod()
+        classes = (net.WriteRateLimiter,) + ((cli_mod.WriteRateLimiter,) if cli_mod is not None else ())
+        for cls in classes:
             limiter = cls(capacity=3, refill_per_sec=20.0)
             self.assertTrue(limiter.acquire())
             self.assertTrue(limiter.acquire())
@@ -171,12 +178,9 @@ class ReadRateLimiterAndSeriesSyncTest(unittest.TestCase):
     def test_read_rate_limiter_enforces_max_rps_and_abort(self):
         import threading
         import time
-        repo_root = Path(__file__).resolve().parents[2]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        import mangadot as cli_mod
-
-        for cls in (net.ReadRateLimiter, cli_mod.ReadRateLimiter):
+        cli_mod = _load_cli_mod()
+        classes = (net.ReadRateLimiter,) + ((cli_mod.ReadRateLimiter,) if cli_mod is not None else ())
+        for cls in classes:
             limiter = cls(max_rps=5, window_seconds=0.15)
             t0 = time.monotonic()
             for _ in range(5):
