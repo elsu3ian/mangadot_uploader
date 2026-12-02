@@ -14,10 +14,11 @@ if exist "%~dp0.venv\Scripts\python.exe" (
     goto :done
 )
 
-:: 3. Check system Python with PySide6
+:: 3. Check system Python with all GUI dependencies (Python 3.12+)
+set "GUI_DEP_CHECK=import sys, PySide6, PySide6.QtWebEngineWidgets, requests, websocket, PIL, mozjpeg_lossless_optimization; sys.exit(0 if sys.version_info >= (3, 12) else 1)"
 where py >nul 2>&1
 if not errorlevel 1 (
-    py -3.12 -c "import PySide6" >nul 2>&1
+    py -3.12 -c "%GUI_DEP_CHECK%" >nul 2>&1
     if not errorlevel 1 (
         py -3.12 "app_bundle\main.py" %*
         goto :done
@@ -26,7 +27,7 @@ if not errorlevel 1 (
 
 where python >nul 2>&1
 if not errorlevel 1 (
-    python -c "import PySide6" >nul 2>&1
+    python -c "%GUI_DEP_CHECK%" >nul 2>&1
     if not errorlevel 1 (
         python "app_bundle\main.py" %*
         goto :done
