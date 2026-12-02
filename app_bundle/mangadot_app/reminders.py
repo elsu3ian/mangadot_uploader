@@ -1,33 +1,11 @@
 """Series reminders: "remind me daily at 18:00 to upload <series> from <link>".
 
-Stored in the uploader's cache folder as ``series_reminders.json``:
+Stored in the uploader's cache folder as ``series_reminders.db`` (SQLite WAL),
+with automatic one-time migration from legacy ``series_reminders.json``.
 
-    {"version": 1,
-     "reminders": {
-        "<id>": {
-            "id": "<id>",                  # random hex, never reused
-            "title": "Nano Machine",
-            "manga_id": 123 | null,        # MangaDot series, when known
-            "source_url": "https://...",   # where new chapters appear
-            "enabled": true,
-            "repeat": "daily" | "every_n_days" | "weekdays",
-            "every_days": 2,               # used by every_n_days (1-30)
-            "weekdays": [0, 3],            # used by weekdays (0 = Monday)
-            "time": "18:00",               # local time, 24h
-            "anchor": "2026-11-26",        # first day of an every_n_days cycle
-            "created_slot": "2026-11-26T17:05",       # schedule set/changed; older slots never count
-            "last_fired": "2026-11-26T18:00" | null,  # slot already notified
-            "done_slot":  "2026-11-26T18:00" | null   # slot the user marked done
-        }}}
-
-The Universal Scraper reads and writes the same file (with its own code, it
-never imports this module), so every write re-reads the file under a lock
-file and changes only the reminders it means to change.
-
-Times are local and naive (no time zone); a "slot" is one scheduled moment.
-A reminder is *due* when its latest slot has passed and the user has not
-marked that slot done. Slots missed while the app was closed collapse into
-that one latest slot, so there is never a burst of old reminders.
+The Universal Scraper reads and writes the same SQLite database (with its own
+copy of this module, never importing from ``uploader/``) using ``BEGIN IMMEDIATE``
+transactions so concurrent claims never double-notify.
 """
 from __future__ import annotations
 
@@ -35,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -42,13 +21,14 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-FILE_NAME = "series_reminders.json"
+FILE_NAME = "series_reminders.db"
+LEGACY_JSON_NAME = "series_reminders.json"
 VERSION = 1
 REPEATS = ("daily", "every_n_days", "weekdays")
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 SLOT_FORMAT = "%Y-%m-%dT%H:%M"
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
-_LOCK_STALE_S = 10.0
+_SQLITE_MAGIC = b"SQLite format 3\x00"
 
 
 def default_path() -> Path:
@@ -140,7 +120,7 @@ def latest_slot(rem: dict, now: datetime) -> datetime | None:
     hm = parse_time(rem.get("time"))
     if hm is None or rem.get("repeat") not in REPEATS:
         return None
-    for back in range(0, 32):                  # 31 days covers every repeat kind
+    for back in range(0, 32):
         day = (now - timedelta(days=back)).date()
         if _day_matches(rem, day):
             slot = datetime(day.year, day.month, day.day, hm[0], hm[1])
@@ -175,13 +155,11 @@ def _parse_slot(text) -> datetime | None:
 
 
 def _after_creation(rem: dict, slot: datetime) -> bool:
-    """A reminder created at 19:00 is not due for today's 18:00 slot."""
     created = _parse_slot(rem.get("created_slot"))
     return created is None or slot > created
 
 
 def is_due(rem: dict, now: datetime) -> bool:
-    """Its latest slot has passed and the user has not marked it done."""
     if not rem.get("enabled", True):
         return False
     slot = latest_slot(rem, now)
@@ -192,7 +170,6 @@ def is_due(rem: dict, now: datetime) -> bool:
 
 
 def needs_notification(rem: dict, now: datetime) -> bool:
-    """Due, and nobody has notified about this slot yet."""
     if not is_due(rem, now):
         return False
     fired = _parse_slot(rem.get("last_fired"))
@@ -200,7 +177,6 @@ def needs_notification(rem: dict, now: datetime) -> bool:
 
 
 def describe(rem: dict) -> str:
-    """'Daily at 18:00', 'Every 3 days at 09:30', 'Mon, Thu at 20:00'."""
     t = str(rem.get("time") or "")
     repeat = rem.get("repeat")
     if repeat == "daily":
@@ -234,85 +210,33 @@ def new_reminder(title="", source_url="", manga_id=None, now: datetime | None = 
 
 
 # ---------------------------------------------------------------------------
-# storage: re-read + change + atomic replace, under a lock file
+# storage: SQLite WAL + BEGIN IMMEDIATE transactions, plus 1-time JSON import
 # ---------------------------------------------------------------------------
 def _empty() -> dict:
     return {"version": VERSION, "reminders": {}}
 
 
-def load(path: Path | None = None) -> dict:
-    """Never raises: a missing or damaged file is an empty store."""
-    path = Path(path or default_path())
+def _is_sqlite(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(16) == _SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def _read_legacy_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _empty()
     except (OSError, ValueError) as e:
         logger.warning("reminders: could not read %s (%s); treating as empty", path, e)
-        return _empty()
+        return None
     if not isinstance(data, dict) or not isinstance(data.get("reminders"), dict):
-        return _empty()
-    data["reminders"] = {k: v for k, v in data["reminders"].items() if isinstance(v, dict)}
-    return data
-
-
-def all_reminders(path: Path | None = None) -> list[dict]:
-    rems = list(load(path)["reminders"].values())
-    return sorted(rems, key=lambda r: str(r.get("title") or "").lower())
-
-
-class _Lock:
-    def __init__(self, path: Path):
-        self.lock = path.with_name(path.name + ".lock")
-
-    def __enter__(self):
-        deadline = time.monotonic() + 5.0
-        while True:
-            try:
-                fd = os.open(str(self.lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.close(fd)
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.lock.stat().st_mtime > _LOCK_STALE_S:
-                        self.lock.unlink()          # left behind by a crash
-                        continue
-                except OSError:
-                    pass
-                if time.monotonic() > deadline:
-                    raise TimeoutError("reminders file is busy")
-                time.sleep(0.05)
-
-    def __exit__(self, *exc):
-        try:
-            self.lock.unlink()
-        except OSError:
-            pass
-
-
-def _write(path: Path, data: dict) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    for attempt in range(10):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:                     # Windows: reader has it open
-            time.sleep(0.05 * (attempt + 1))
-    os.replace(tmp, path)
+        return None
+    clean = {k: v for k, v in data["reminders"].items() if isinstance(v, dict)}
+    return {"version": VERSION, "reminders": clean}
 
 
 def _keep_damaged_copy(path: Path) -> None:
-    """Before an unreadable file is overwritten, keep it next to the new one."""
-    try:
-        raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
-        if isinstance(data, dict) and isinstance(data.get("reminders"), dict):
-            return                                   # readable, just empty
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError):
-        pass
     backup = path.with_name(f"{path.stem}.damaged-{time.strftime('%Y%m%d-%H%M%S')}{path.suffix}")
     try:
         path.replace(backup)
@@ -321,19 +245,144 @@ def _keep_damaged_copy(path: Path) -> None:
         logger.warning("reminders: could not keep a copy of the unreadable file (%s)", e)
 
 
+def _open_conn(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10.0, isolation_level=None)
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS reminders ("
+        "id TEXT PRIMARY KEY, "
+        "data_json TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS meta ("
+        "key TEXT PRIMARY KEY, "
+        "value_json TEXT NOT NULL)"
+    )
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> None:
+    deadline = time.monotonic() + 8.0
+    while True:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            return
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
+                raise
+            if time.monotonic() > deadline:
+                raise TimeoutError("reminders database is busy") from e
+            time.sleep(0.02)
+
+
+def _read_dict_from_conn(conn: sqlite3.Connection) -> dict:
+    rows = conn.execute("SELECT id, data_json FROM reminders").fetchall()
+    out = {}
+    for rid, rjson in rows:
+        try:
+            rec = json.loads(rjson)
+            if isinstance(rec, dict):
+                out[str(rid)] = rec
+        except ValueError:
+            continue
+    return {"version": VERSION, "reminders": out}
+
+
+def _maybe_import_legacy_tx(conn: sqlite3.Connection, path: Path) -> None:
+    done = conn.execute("SELECT value_json FROM meta WHERE key = 'migrated_json'").fetchone()
+    if done is not None:
+        return
+    legacy = path.with_name(LEGACY_JSON_NAME)
+    if legacy != path and legacy.is_file():
+        parsed = _read_legacy_json(legacy)
+        if parsed and parsed["reminders"]:
+            conn.executemany(
+                "INSERT OR IGNORE INTO reminders (id, data_json) VALUES (?, ?)",
+                [(rid, json.dumps(rem, ensure_ascii=False)) for rid, rem in parsed["reminders"].items()],
+            )
+    conn.execute("INSERT OR REPLACE INTO meta (key, value_json) VALUES ('migrated_json', '1')")
+
+
+def load(path: Path | None = None) -> dict:
+    """Never raises: a missing or damaged store returns an empty dict."""
+    path = Path(path or default_path())
+    if path.is_file() and not _is_sqlite(path):
+        parsed = _read_legacy_json(path)
+        return parsed if parsed is not None else _empty()
+    if not path.is_file():
+        legacy = path.with_name(LEGACY_JSON_NAME)
+        if legacy.is_file():
+            parsed = _read_legacy_json(legacy)
+            return parsed if parsed is not None else _empty()
+        return _empty()
+    try:
+        conn = _open_conn(path)
+    except (OSError, sqlite3.DatabaseError) as e:
+        logger.warning("reminders: could not open %s (%s); treating as empty", path, e)
+        return _empty()
+    try:
+        _ensure_schema(conn)
+        return _read_dict_from_conn(conn)
+    except sqlite3.DatabaseError as e:
+        logger.warning("reminders: could not read %s (%s); treating as empty", path, e)
+        return _empty()
+    finally:
+        conn.close()
+
+
+def all_reminders(path: Path | None = None) -> list[dict]:
+    rems = list(load(path)["reminders"].values())
+    return sorted(rems, key=lambda r: str(r.get("title") or "").lower())
+
+
 def update(change, path: Path | None = None):
-    """Run change(data) on a fresh copy of the file and save it; returns
-    whatever change returns."""
+    """Run change(data) atomically inside a BEGIN IMMEDIATE SQLite transaction."""
     path = Path(path or default_path())
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _Lock(path):
-        data = load(path)
-        if path.exists() and not data["reminders"]:
+    seed_from_inline = None
+    if path.is_file() and not _is_sqlite(path):
+        seed_from_inline = _read_legacy_json(path)
+        if seed_from_inline is None:
             _keep_damaged_copy(path)
-        result = change(data)
-        data["version"] = VERSION
-        _write(path, data)
-        return result
+        else:
+            path.unlink(missing_ok=True)
+
+    conn = _open_conn(path)
+    try:
+        _ensure_schema(conn)
+        _begin_immediate(conn)
+        try:
+            if seed_from_inline is not None and seed_from_inline["reminders"]:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO reminders (id, data_json) VALUES (?, ?)",
+                    [(rid, json.dumps(rem, ensure_ascii=False)) for rid, rem in seed_from_inline["reminders"].items()],
+                )
+            _maybe_import_legacy_tx(conn, path)
+            data = _read_dict_from_conn(conn)
+            result = change(data)
+            conn.execute("DELETE FROM reminders")
+            rems = data.get("reminders") or {}
+            if rems:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO reminders (id, data_json) VALUES (?, ?)",
+                    [(str(k), json.dumps(v, ensure_ascii=False)) for k, v in rems.items() if isinstance(v, dict)],
+                )
+            conn.execute("COMMIT")
+            return result
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.DatabaseError:
+                pass
+            raise
+    finally:
+        conn.close()
 
 
 _SCHEDULE_KEYS = ("repeat", "every_days", "weekdays", "time", "anchor", "enabled")
@@ -385,8 +434,7 @@ def mark_done(rem_id: str, now: datetime, path: Path | None = None) -> bool:
 
 def claim_notifications(now: datetime, path: Path | None = None) -> list[dict]:
     """Mark every reminder that needs a notification as notified for its
-    latest slot, and return them. Done under the lock, so when two apps
-    check at the same moment only one of them gets each reminder."""
+    latest slot, and return them under an exclusive SQLite write lock."""
     def change(data):
         claimed = []
         for rem in data["reminders"].values():
@@ -395,7 +443,7 @@ def claim_notifications(now: datetime, path: Path | None = None) -> list[dict]:
                 claimed.append(dict(rem))
         return claimed
     path = Path(path or default_path())
-    if not path.exists():
+    if not path.exists() and not path.with_name(LEGACY_JSON_NAME).exists():
         return []
     return update(change, path)
 

@@ -36,10 +36,22 @@ TOKENS_SCHEMA_VERSION = 1
 
 
 def get_tokens_path(custom_path: Optional[str] = None) -> Path:
-    """Returns path to upload_tokens.json in config.CACHE_DIR or custom_path."""
+    """Returns path to uploader_state.db (or custom_path when provided)."""
     if custom_path:
         return Path(custom_path)
-    return config_mod.CACHE_DIR / "upload_tokens.json"
+    return config_mod.CACHE_DIR / "uploader_state.db"
+
+
+def _token_store_coords(path: Optional[str] = None):
+    """Return (namespace, legacy_json_path, db_path) for token persistence."""
+    if path:
+        p = Path(path)
+        if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+            return "tokens", p.with_name("upload_tokens.json"), p
+        ns = "tokens" if p.name == "upload_tokens.json" else f"tokens:{p.name}"
+        return ns, p, p.with_name("uploader_state.db")
+    cdir = Path(config_mod.CACHE_DIR)
+    return "tokens", cdir / "upload_tokens.json", config_mod._effective_state_db_path("config")
 
 
 def clean_token(token: Optional[str]) -> str:
@@ -128,19 +140,16 @@ def _first_preferred_token_id(tokens: Dict[str, Dict[str, Any]]) -> str:
 
 def load_tokens(path: Optional[str] = None) -> Dict[str, Any]:
     """Loads persisted token registry with thread safety and schema normalization."""
-    target = get_tokens_path(path)
+    ns, legacy_json, db_path = _token_store_coords(path)
     with _TOKENS_LOCK:
         default_data: Dict[str, Any] = {
             "version": TOKENS_SCHEMA_VERSION,
             "active_token_id": "",
             "tokens": {},
         }
-        if not target.is_file():
-            return default_data
         try:
-            with open(target, "r", encoding="utf-8") as f:
-                raw_data = json.load(f)
-            if not isinstance(raw_data, dict):
+            raw_data = config_mod.read_state_dict(ns, legacy_json_path=legacy_json, db_path=db_path)
+            if not isinstance(raw_data, dict) or not raw_data:
                 return default_data
 
             tokens_raw = raw_data.get("tokens")
@@ -168,13 +177,13 @@ def load_tokens(path: Optional[str] = None) -> Dict[str, Any]:
                 "tokens": tokens,
             }
         except Exception as e:
-            logger.warning("Failed to read upload tokens from %s (%s); treating as empty", target, e)
+            logger.warning("Failed to read upload tokens from %s (%s); treating as empty", db_path, e)
             return default_data
 
 
 def save_tokens(data: Dict[str, Any], path: Optional[str] = None) -> Path:
-    """Persists upload token registry atomically to disk with RLock thread safety."""
-    target = get_tokens_path(path)
+    """Persists upload token registry atomically to SQLite with RLock thread safety."""
+    ns, _legacy_json, db_path = _token_store_coords(path)
     with _TOKENS_LOCK:
         tokens_out: Dict[str, Dict[str, Any]] = {}
         for tid, entry in (data.get("tokens") or {}).items():
@@ -191,8 +200,7 @@ def save_tokens(data: Dict[str, Any], path: Optional[str] = None) -> Path:
             "active_token_id": active_id,
             "tokens": tokens_out,
         }
-        content = json.dumps(clean_payload, indent=2, ensure_ascii=False)
-        return util.atomic_write_text(target, content)
+        return config_mod.write_state_dict(ns, clean_payload, db_path=db_path)
 
 
 def get_active_token_id(path: Optional[str] = None) -> str:

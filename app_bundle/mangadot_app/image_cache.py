@@ -40,30 +40,32 @@ MANIFEST_PATH = IMAGE_CACHE_DIR / "manifest.json"
 _manifest_lock = threading.Lock()
 
 
+def _manifest_db_path() -> Path:
+    mp = Path(MANIFEST_PATH)
+    if mp.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        return mp
+    return mp.with_name("image_manifest.db")
+
+
 def _load_manifest():
     try:
-        with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, json.JSONDecodeError):
+        return config.read_state_dict(
+            "image_manifest",
+            legacy_json_path=Path(MANIFEST_PATH),
+            db_path=_manifest_db_path(),
+        )
+    except Exception:
         return {}
 
 
 def _save_manifest(manifest):
     try:
-        IMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(IMAGE_CACHE_DIR), prefix=".manifest_", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(manifest, f, indent=2)
-            os.replace(tmp, MANIFEST_PATH)
-        finally:
-            if os.path.exists(tmp):
-                try: os.remove(tmp)
-                except OSError: pass
-    except (OSError, TypeError, ValueError):
+        config.write_state_dict(
+            "image_manifest",
+            manifest if isinstance(manifest, dict) else {},
+            db_path=_manifest_db_path(),
+        )
+    except Exception:
         pass
 
 

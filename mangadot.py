@@ -607,7 +607,7 @@ _VERIFY_SEM_LOCK = threading.Lock()
 
 
 def _default_cache_dir():
-    """Matches app_bundle/mangadot_app/config.py CACHE_DIR so GUI and CLI share upload_tokens.json."""
+    """Matches app_bundle/mangadot_app/config.py CACHE_DIR so GUI and CLI share uploader_state.db."""
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
     elif sys.platform == "darwin":
@@ -617,10 +617,18 @@ def _default_cache_dir():
     return Path(base) / "MangaDotUploader" / "cache"
 
 
-TOKENS_PATH = _default_cache_dir() / "upload_tokens.json"
+TOKENS_PATH = _default_cache_dir() / "uploader_state.db"
 _TOKENS_LOCK = threading.RLock()
 TOKENS_SCHEMA_VERSION = 1
 _TOKEN_SECRET_RE = re.compile(r"\bmdot_[A-Za-z0-9_-]{6,}\b")
+
+
+def _cli_token_db_coords(path=None):
+    target = Path(path) if path else Path(TOKENS_PATH)
+    if target.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        return "tokens", target.with_name("upload_tokens.json"), target
+    ns = "tokens" if target.name == "upload_tokens.json" else f"tokens:{target.name}"
+    return ns, target, target.with_name("uploader_state.db")
 
 
 def clean_token(token):
@@ -724,14 +732,50 @@ def _first_preferred_token_id(tokens_map):
 
 
 def load_tokens(path=None):
-    target = Path(path) if path else TOKENS_PATH
+    ns, legacy_json, db_path = _cli_token_db_coords(path)
     with _TOKENS_LOCK:
         default_data = {"version": TOKENS_SCHEMA_VERSION, "active_token_id": "", "tokens": {}}
-        if not target.is_file():
-            return default_data
         try:
-            with open(target, "r", encoding="utf-8") as f:
-                raw_data = json.load(f)
+            import sqlite3 as _sqlite3
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = _sqlite3.connect(str(db_path), timeout=10.0)
+            raw_data = None
+            try:
+                with conn:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA busy_timeout=5000")
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS kv_store ("
+                        "namespace TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, "
+                        "PRIMARY KEY (namespace, key))"
+                    )
+                    row = conn.execute(
+                        "SELECT value_json FROM kv_store WHERE namespace = ? AND key = '__doc__'", (ns,)
+                    ).fetchone()
+                    if row is not None:
+                        raw_data = json.loads(row[0])
+                    else:
+                        flag = conn.execute(
+                            "SELECT value_json FROM kv_store WHERE namespace = '__meta__' AND key = ?",
+                            (f"migrated:{ns}",),
+                        ).fetchone()
+                        if flag is None and legacy_json.is_file():
+                            try:
+                                parsed = json.loads(legacy_json.read_text(encoding="utf-8"))
+                                if isinstance(parsed, dict):
+                                    raw_data = parsed
+                                    conn.execute(
+                                        "INSERT OR REPLACE INTO kv_store (namespace, key, value_json) VALUES (?, '__doc__', ?)",
+                                        (ns, json.dumps(parsed, ensure_ascii=False)),
+                                    )
+                            except (OSError, ValueError):
+                                pass
+                            conn.execute(
+                                "INSERT OR REPLACE INTO kv_store (namespace, key, value_json) VALUES ('__meta__', ?, '1')",
+                                (f"migrated:{ns}",),
+                            )
+            finally:
+                conn.close()
             if not isinstance(raw_data, dict):
                 return default_data
             tokens_raw = raw_data.get("tokens")
@@ -753,12 +797,12 @@ def load_tokens(path=None):
                 active_id = _first_preferred_token_id(tokens_map)
             return {"version": TOKENS_SCHEMA_VERSION, "active_token_id": active_id, "tokens": tokens_map}
         except Exception as e:
-            logging.debug("load_tokens: failed reading %s (%s)", target, e)
+            logging.debug("load_tokens: failed reading %s (%s)", db_path, e)
             return default_data
 
 
 def save_tokens(data, path=None):
-    target = Path(path) if path else TOKENS_PATH
+    ns, _legacy_json, db_path = _cli_token_db_coords(path)
     with _TOKENS_LOCK:
         tokens_out = {}
         for tid, entry in (data.get("tokens") or {}).items():
@@ -769,7 +813,29 @@ def save_tokens(data, path=None):
         if active_id not in tokens_out:
             active_id = _first_preferred_token_id(tokens_out)
         payload = {"version": TOKENS_SCHEMA_VERSION, "active_token_id": active_id, "tokens": tokens_out}
-        return _atomic_write_text(target, json.dumps(payload, indent=2, ensure_ascii=False))
+        import sqlite3 as _sqlite3
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = _sqlite3.connect(str(db_path), timeout=10.0)
+        try:
+            with conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS kv_store ("
+                    "namespace TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, "
+                    "PRIMARY KEY (namespace, key))"
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_store (namespace, key, value_json) VALUES (?, '__doc__', ?)",
+                    (ns, json.dumps(payload, ensure_ascii=False)),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_store (namespace, key, value_json) VALUES ('__meta__', ?, '1')",
+                    (f"migrated:{ns}",),
+                )
+        finally:
+            conn.close()
+        return db_path
 
 
 def get_active_token_id(path=None):
