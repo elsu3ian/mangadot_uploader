@@ -208,6 +208,73 @@ class ConfigAndPausedStateTest(unittest.TestCase):
             json.dumps({"schema_version": 1, "files": []}), encoding="utf-8")
         self.assertIsNone(config_mod.load_paused_upload())
 
+    def test_legacy_json_migration_and_atomic_batch_completion(self):
+        import json
+        from pathlib import Path
+        tmp = Path(self._tmp.name)
+        db_dir = tmp / "migrated"
+        db_dir.mkdir(parents=True, exist_ok=True)
+        hist_json = db_dir / "upload_history_db.json"
+        hist_db = db_dir / "upload_history.db"
+        cfg_json = db_dir / ".mangadot_uploader.json"
+        paused_json = db_dir / "paused_upload.json"
+        state_db = db_dir / "uploader_state.db"
+
+        hist_json.write_text(json.dumps({
+            "uploaded": {"77|chapter|en|g10": ["1", "2"]},
+            "series": {
+                "77": {
+                    "manga_id": "77",
+                    "title": "Legacy Series",
+                    "alt_titles": [],
+                    "origin": "JP",
+                    "groups": ["Group10"],
+                    "uploaded_chapters": ["1", "2"],
+                    "total_chapters": 2,
+                    "username": "tester",
+                    "last_uploaded": "2026-01-01T00:00:00",
+                    "cover_url": "",
+                    "mangadot_url": "https://mangadot.net/manga/77",
+                    "user_uploads_url": None,
+                }
+            },
+        }), encoding="utf-8")
+        cfg_json.write_text(json.dumps({"threads": 12, "language": "en"}), encoding="utf-8")
+        paused_json.write_text(json.dumps({
+            "schema_version": config_mod.PAUSED_UPLOAD_SCHEMA_VERSION,
+            "manga_id": "77",
+            "files": [{"filename": "ch3.cbz", "number": 3}],
+            "completed_files": [],
+        }), encoding="utf-8")
+
+        with mock.patch.object(config_mod, "DB_PATH", hist_db), \
+             mock.patch.object(config_mod, "STATE_DB_PATH", state_db), \
+             mock.patch.object(config_mod, "CONFIG_PATH", cfg_json), \
+             mock.patch.object(config_mod, "PAUSED_UPLOAD_PATH", paused_json):
+            self.assertEqual(config_mod.db_uploaded_numbers("77|chapter|en|g10"), {"1", "2"})
+            self.assertEqual(config_mod.load_config()["threads"], 12)
+            self.assertEqual(config_mod.load_paused_upload()["manga_id"], "77")
+
+            config_mod.db_record_batch_completion(
+                {"77|chapter|en|g10": [{"filename": "ch3.cbz", "number": 3}]},
+                {
+                    "manga_id": "77",
+                    "title": "Legacy Series",
+                    "alt_titles": [],
+                    "origin": "JP",
+                    "groups": ["Group10"],
+                    "chapters_pushed": [3],
+                    "username": "tester",
+                    "cover_url": None,
+                    "mangadot_url": "https://mangadot.net/manga/77",
+                    "user_uploads_url": None,
+                },
+            )
+            self.assertEqual(config_mod.db_uploaded_numbers("77|chapter|en|g10"), {"1", "2", "3"})
+            series = config_mod.load_db()["series"]
+            self.assertEqual(len(series), 1)
+            self.assertEqual(series["77"]["uploaded_chapters"], ["1", "2", "3"])
+
 
 if __name__ == "__main__":
     unittest.main()

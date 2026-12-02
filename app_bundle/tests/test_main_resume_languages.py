@@ -102,15 +102,17 @@ class MainResumeLanguagesTest(unittest.TestCase):
             self.assertEqual(mw.title_review_screen.files[0]["language"], "en")
             self.assertEqual(mw.title_review_screen.files[1]["language"], "es")
 
-            recorded = []
-            with patch("main.config_mod.db_record_uploaded", side_effect=lambda k, files: recorded.append((k, [f["filename"] for f in files]))), \
-                 patch("main.config_mod.db_record_series"), \
+            recorded = {}
+            def _fake_batch_record(buckets, series_kwargs):
+                for k, files in (buckets or {}).items():
+                    recorded[k] = [f["filename"] for f in files]
+            with patch("main.config_mod.db_record_batch_completion", side_effect=_fake_batch_record), \
                  patch("main._SummaryDetailsWorker.run", lambda self: None):
                 mw._on_upload_finished(set(), 2.5)
 
             key_en = config_mod.make_target_key(777, "chapter", "en", [10], None)
             key_es = config_mod.make_target_key(777, "chapter", "es", [10], None)
-            self.assertEqual(dict(recorded), {key_en: ["ch01.cbz"], key_es: ["ch02.cbz"]})
+            self.assertEqual(recorded, {key_en: ["ch01.cbz"], key_es: ["ch02.cbz"]})
         finally:
             mw.close()
 

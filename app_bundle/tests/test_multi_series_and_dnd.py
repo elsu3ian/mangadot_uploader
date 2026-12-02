@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QListWidgetItem
 from mangadot_app import config as config_mod
 from mangadot_app import parser as parser_mod
 from mangadot_app.batch_job import SeriesJob
+from mangadot_app.gui.group_config_dialog import GroupConfigScreen
 from mangadot_app.gui.picker_screen import PickerScreen
 from mangadot_app.gui.multi_step_hosts import (
     MultiAttributionScreen,
@@ -25,6 +26,7 @@ from mangadot_app.gui.multi_step_hosts import (
     MultiSummaryScreen,
 )
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
+from mangadot_app.gui.widgets import FlowLayout, SeriesSwitcherBar
 
 
 def _ensure_qapp():
@@ -342,6 +344,47 @@ class MultiSeriesWizardAndQueueTests(unittest.TestCase):
                 summary.deleteLater()
                 host.stop_background_work()
                 host.deleteLater()
+
+    def test_series_switcher_bar_uses_flow_layout_and_reuses_chips(self):
+        bar = SeriesSwitcherBar(title="Queue", reorderable=True, removable=True, show_add_button=True)
+        self.assertIsInstance(bar._strip_layout, FlowLayout)
+        bar.set_series([
+            {"title": "Alpha", "subtitle": "Ch · en", "state": "ready"},
+            {"title": "Beta", "subtitle": "Ch · en", "state": "pending"},
+        ], active_index=0)
+        self.assertEqual(len(bar._chip_buttons), 2)
+        first_ids = [id(b) for b in bar._chip_buttons]
+        self.assertIn("1. Alpha", bar._chip_buttons[0].text())
+
+        bar.set_series([
+            {"title": "Alpha Updated", "subtitle": "Ch · en", "state": "done"},
+            {"title": "Beta", "subtitle": "Ch · en", "state": "uploading"},
+        ], active_index=1)
+        self.assertEqual([id(b) for b in bar._chip_buttons], first_ids)
+        self.assertTrue(bar._chip_buttons[1].isChecked())
+        bar.deleteLater()
+
+    def test_group_config_assigned_pills_hidden_when_empty_and_below_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch_cbz(root / "ch001.cbz")
+            screen = GroupConfigScreen(session=None, directory=str(root))
+            self.assertFalse(hasattr(screen, "pills_scroll"))
+            self.assertIsInstance(screen.pills_layout, FlowLayout)
+            self.assertTrue(screen.assigned_section.isHidden())
+
+            # Assigned section sits directly inside right column layout below search_results_list.
+            parent_layout = screen.assigned_section.parentWidget().layout()
+            idx_results = parent_layout.indexOf(screen.search_results_list)
+            idx_assigned = parent_layout.indexOf(screen.assigned_section)
+            self.assertGreater(idx_assigned, idx_results)
+
+            screen._apply_group_choice_to_target({"id": 1026, "name": "Asura"})
+            self.assertFalse(screen.assigned_section.isHidden())
+            screen._on_clear_fallback_groups()
+            self.assertTrue(screen.assigned_section.isHidden())
+            screen.stop_background_work()
+            screen.deleteLater()
 
 
 if __name__ == "__main__":

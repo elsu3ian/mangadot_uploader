@@ -1,6 +1,7 @@
 """Unit tests for mangadot_app.reminders (schedule maths and the shared file)."""
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -93,7 +94,7 @@ class StoreTest(unittest.TestCase):
     def test_damaged_file_is_kept_before_overwrite(self):
         self.path.write_text("{not json", encoding="utf-8")
         R.save_reminder(rem(), self.path)
-        kept = list(Path(self.dir).glob("series_reminders.damaged-*.json"))
+        kept = list(Path(self.dir).glob("series_reminders.damaged-*"))
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0].read_text(encoding="utf-8"), "{not json")
         self.assertEqual(len(R.all_reminders(self.path)), 1)
@@ -140,23 +141,28 @@ class StoreTest(unittest.TestCase):
 
     def test_save_keeps_other_apps_reminders(self):
         a = R.save_reminder(rem(title="A"), self.path)
-        # another app adds B directly to the file
-        data = json.loads(self.path.read_text(encoding="utf-8"))
+        # another app inserts B directly into the shared SQLite store
         b = rem(title="B")
-        data["reminders"][b["id"]] = b
-        self.path.write_text(json.dumps(data), encoding="utf-8")
+        with sqlite3.connect(self.path) as conn:
+            conn.execute(
+                "INSERT INTO reminders (id, data_json) VALUES (?, ?)",
+                (b["id"], json.dumps(b)),
+            )
+            conn.commit()
         a["time"] = "07:00"
         R.save_reminder(a, self.path)
         self.assertEqual(sorted(x["title"] for x in R.all_reminders(self.path)), ["A", "B"])
 
-    def test_stale_lock_is_taken_over(self):
+    def test_legacy_json_migrated_once(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock = self.path.with_name(self.path.name + ".lock")
-        lock.write_text("")
-        old = lock.stat().st_mtime - 60
-        os.utime(lock, (old, old))
-        R.save_reminder(rem(), self.path)
-        self.assertFalse(lock.exists())
+        legacy = self.path.with_name(R.LEGACY_JSON_NAME)
+        b = rem(title="FromLegacyJson")
+        legacy.write_text(json.dumps({"version": 1, "reminders": {b["id"]: b}}), encoding="utf-8")
+        got = R.all_reminders(self.path)
+        self.assertEqual([x["title"] for x in got], ["FromLegacyJson"])
+        R.save_reminder(rem(title="Second"), self.path)
+        self.assertEqual(sorted(x["title"] for x in R.all_reminders(self.path)), ["FromLegacyJson", "Second"])
+        self.assertTrue(self.path.exists())
 
 
 if __name__ == "__main__":
