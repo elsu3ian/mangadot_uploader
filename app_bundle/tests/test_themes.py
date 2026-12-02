@@ -36,8 +36,27 @@ class MultiThemeEngineTest(unittest.TestCase):
                 "twilight_prism": "Twilight Prism",
                 "verdant_pulse": "Verdant Pulse",
                 "ivory_daybreak": "Ivory Daybreak",
+                "amoled": "AMOLED Black",
+                "catppuccin_mocha": "Catppuccin Mocha",
+                "catppuccin_macchiato": "Catppuccin Macchiato",
+                "catppuccin_latte": "Catppuccin Latte",
+                "dracula": "Dracula",
+                "nord": "Nord",
+                "tokyo_night": "Tokyo Night",
+                "gruvbox_dark": "Gruvbox Dark",
+                "rose_pine": "Rosé Pine",
             },
         )
+        self.assertGreaterEqual(len(avail), 12)
+        # Ensure every registered theme activates and renders valid QSS/QPalette
+        for tid in avail:
+            resolved = theme.set_theme(tid)
+            self.assertEqual(resolved, tid)
+            qss = theme.stylesheet()
+            self.assertIn(theme.Color.BG_APP, qss)
+            pal = theme.dark_palette()
+            self.assertEqual(pal.window().color().name().lower(), theme.Color.BG_APP.lower())
+
         # Ensure unknown theme id falls back cleanly to default
         self.assertEqual(theme.set_theme("nonexistent_theme"), theme.DEFAULT_THEME_ID)
         self.assertEqual(theme.get_theme_id(), "abyss")
