@@ -17,13 +17,14 @@ from .. import net
 from .. import config as config_mod
 from .. import parser as parser_mod
 from .. import util
+from ..batch_job import SeriesJob
 from . import thread_is_running, workers
 from . import theme
 from .theme import Color
 from .widgets import (
     heading, section_label, hint_label, make_flat_link, GlassBox, attach_combo_dots_overlay,
     action_button, glyph_icon, glyph_tile, icon_family, Card, EmptyState, ResponsiveRow, FooterBar,
-    TitledCard,
+    TitledCard, SeriesSwitcherBar, prompt_folder_structure_choice,
 )
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -134,6 +135,9 @@ class _DetailsWorker(QObject):
         self.manga_id = manga_id
 
     def run(self):
+        if not self.session:
+            self.finished.emit(None, None)
+            return
         details = net.fetch_manga_full_details(self.manga_id, self.session)
         cover_bytes = None
         cover_url = details.get("cover_url") if details else None
@@ -1104,14 +1108,21 @@ class _CreateFromMangaBakaDialog(QDialog):
 
 class PickerScreen(QWidget):
     picker_finished = Signal(str, int, str, str, int, str, str, str, bool, int, bool)
+    multi_picker_finished = Signal(list, int, str, str, bool, int, bool)
 
     def __init__(self, session=None, username="", parent=None):
         if isinstance(username, QWidget) and parent is None:
             parent = username
             username = ""
         super().__init__(parent)
+        self.setAcceptDrops(True)
         self.session = session
         self.username = username or ""
+        self._selected_folder = ""
+        self._series_jobs = []
+        self._active_job_index = 0
+        self._multi_root_label = ""
+        self._suppress_job_sync = False
         self.selected_manga_id = None
         self.selected_manga_title = None
         self.selected_manga_details = None
@@ -1230,11 +1241,11 @@ class PickerScreen(QWidget):
         self.btn_upload_history.setVisible(False)
         outer.addWidget(self.btn_upload_history)
 
-        # ---- Source folder: one glass strip ----
-        folder_card = Card()
-        folder_card.setObjectName("folderCard")
-        folder_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        folder_card.layout().setContentsMargins(16, 12, 12, 12)
+        # ---- Source folder: one glass strip (browse or drag & drop) ----
+        self.folder_card = Card()
+        self.folder_card.setObjectName("folderCard")
+        self.folder_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.folder_card.layout().setContentsMargins(16, 12, 12, 12)
         folder_row = QHBoxLayout()
         folder_row.setSpacing(14)
         if icon_family():
@@ -1243,17 +1254,30 @@ class PickerScreen(QWidget):
         folder_text = QVBoxLayout()
         folder_text.setSpacing(2)
         folder_text.addWidget(section_label("Source folder"))
-        self.folder_label = QLabel("No folder selected yet.")
+        self.folder_label = QLabel("No folder selected yet \u2014 click Browse or drag & drop folder(s) here.")
         self.folder_label.setProperty("role", "muted")
         self.folder_label.setWordWrap(True)
         folder_text.addWidget(self.folder_label)
         folder_row.addLayout(folder_text, 1)
-        self.folder_btn = action_button("Browse…", "secondary", "folder",
+        self.folder_btn = action_button("Browse\u2026", "secondary", "folder",
                                         "Pick the folder that holds the chapter files")
         self.folder_btn.clicked.connect(self._select_folder)
         folder_row.addWidget(self.folder_btn, 0, Qt.AlignVCenter)
-        folder_card.addLayout(folder_row)
-        outer.addWidget(folder_card)
+        self.folder_card.addLayout(folder_row)
+        outer.addWidget(self.folder_card)
+
+        self.series_bar = SeriesSwitcherBar(
+            title="Series queue",
+            reorderable=True,
+            removable=True,
+            show_add_button=True,
+        )
+        self.series_bar.setVisible(False)
+        self.series_bar.series_selected.connect(self._on_series_chip_selected)
+        self.series_bar.move_requested.connect(self._on_series_move_requested)
+        self.series_bar.remove_requested.connect(self._on_series_remove_requested)
+        self.series_bar.add_folder_requested.connect(self._add_more_series_folder)
+        outer.addWidget(self.series_bar)
 
         # ---- Manga search: results on the left, preview on the right ----
         search_card = TitledCard("Match to a manga on MangaDot", "searchCard")
@@ -1452,6 +1476,8 @@ class PickerScreen(QWidget):
             self.lang_combo.setCurrentIndex(match_idx)
         else:
             self.lang_combo.setEditText(saved_lang)
+        self.lang_combo.currentTextChanged.connect(self._on_lang_changed)
+        self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
 
         self.THREAD_CAP_SAFE = 12
         self.THREAD_CAP_MAX = 90
@@ -1582,7 +1608,8 @@ class PickerScreen(QWidget):
         outer.addWidget(options_row)
 
         # ---- Footer: always visible under the scrolling page ----
-        footer = FooterBar("Next: check the chapter list and the group credit.")
+        self.footer = FooterBar("Next: check the chapter list and the group credit.")
+        footer = self.footer
         self.continue_btn = action_button("  Continue", "primary", "forward")
         self.continue_btn.setLayoutDirection(Qt.RightToLeft)      # arrow after the text
         self.continue_btn.setMinimumWidth(150)
@@ -1685,9 +1712,45 @@ class PickerScreen(QWidget):
             }}
         """
 
+    def _current_lang_code(self) -> str:
+        current_idx = self.lang_combo.currentIndex()
+        if current_idx >= 0 and self.lang_combo.itemText(current_idx) == self.lang_combo.currentText():
+            lang = self.lang_combo.itemData(current_idx)
+        else:
+            lang = parser_mod.extract_lang_code_from_text(self.lang_combo.currentText())
+        return lang or "en"
+
+    def _apply_lang_code(self, code: str):
+        code = code or "en"
+        prev_block = self.lang_combo.blockSignals(True)
+        try:
+            match_idx = -1
+            for i in range(self.lang_combo.count()):
+                if self.lang_combo.itemData(i) == code:
+                    match_idx = i
+                    break
+            if match_idx >= 0:
+                self.lang_combo.setCurrentIndex(match_idx)
+            else:
+                self.lang_combo.setEditText(code)
+        finally:
+            self.lang_combo.blockSignals(prev_block)
+
     def _on_upload_type_changed(self, text):
         is_volume = text == "volume"
         self.naming_card.setVisible(not is_volume)
+        if not getattr(self, "_suppress_job_sync", False) and self._series_jobs:
+            job = self._current_job()
+            if job is not None:
+                job.upload_type = text
+                self._refresh_series_bar()
+
+    def _on_lang_changed(self, *_):
+        if not getattr(self, "_suppress_job_sync", False) and self._series_jobs:
+            job = self._current_job()
+            if job is not None:
+                job.language = self._current_lang_code()
+                self._refresh_series_bar()
 
     def _current_chapter_naming(self):
         idx = self.naming_group.checkedId()
@@ -1695,36 +1758,415 @@ class PickerScreen(QWidget):
             return "preset"
         return "extract"
 
+    def _current_job(self):
+        if 0 <= self._active_job_index < len(self._series_jobs):
+            return self._series_jobs[self._active_job_index]
+        return None
+
+    def _set_folder_drag_active(self, active: bool):
+        if not hasattr(self, "folder_card"):
+            return
+        if active:
+            r, g, b = theme._hex_to_rgb(Color.ACCENT)
+            self.folder_card.setStyleSheet(
+                f"QFrame#folderCard {{ background-color: rgba({r}, {g}, {b}, 28); "
+                f"border: 1.5px dashed {Color.ACCENT}; border-radius: {theme.RADIUS_LG}px; }}"
+            )
+        else:
+            self.folder_card.setStyleSheet("")
+
+    def dragEnterEvent(self, event):
+        md = event.mimeData()
+        if md and md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+            self._set_folder_drag_active(True)
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        md = event.mimeData()
+        if md and md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._set_folder_drag_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._set_folder_drag_active(False)
+        md = event.mimeData()
+        if not md or not md.hasUrls():
+            event.ignore()
+            return
+        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+        event.acceptProposedAction()
+        add_mode = False
+        if self._series_jobs:
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Question)
+            msg.setWindowTitle("Folder(s) dropped")
+            msg.setText(f"You already have {len(self._series_jobs)} series queued.")
+            add_btn = msg.addButton("Add to current queue", QMessageBox.AcceptRole)
+            replace_btn = msg.addButton("Replace queue", QMessageBox.DestructiveRole)
+            msg.addButton("Cancel", QMessageBox.RejectRole)
+            msg.setDefaultButton(add_btn)
+            msg.exec()
+            clicked = msg.clickedButton()
+            if clicked == add_btn:
+                add_mode = True
+            elif clicked == replace_btn:
+                add_mode = False
+            else:
+                return
+        self._handle_folder_paths(paths, add_to_existing=add_mode)
+
     def _select_folder(self):
         cfg = config_mod.load_config()
         start_dir = cfg.get("library", "")
-
         directory = QFileDialog.getExistingDirectory(self, "Select Manga Folder", start_dir)
         if directory:
-            config_mod.remember_library(directory)
-            self.folder_label.setText(directory)
-            self.folder_label.setProperty("role", "")
-            self.folder_label.setStyleSheet("")
-            
-            guessed_query = parser_mod.guess_search_query_from_folder(directory)
-            if guessed_query:
-                self.search_input.setText(guessed_query)
-                self._search_manga()
-                
-            guessed_lang = parser_mod.guess_language_from_path(directory)
-            if guessed_lang:
-                match_idx = -1
-                for i in range(self.lang_combo.count()):
-                    if self.lang_combo.itemData(i) == guessed_lang:
-                        match_idx = i
-                        break
-                if match_idx >= 0:
-                    self.lang_combo.setCurrentIndex(match_idx)
+            self._handle_folder_paths([directory], add_to_existing=False)
+
+    def _add_more_series_folder(self):
+        cfg = config_mod.load_config()
+        start_dir = self._multi_root_label or self._selected_folder or cfg.get("library", "")
+        directory = QFileDialog.getExistingDirectory(self, "Add Series Folder", start_dir)
+        if directory:
+            self._handle_folder_paths([directory], add_to_existing=True)
+
+    def _handle_folder_paths(self, paths, add_to_existing=False):
+        info = parser_mod.classify_folder_drop(paths)
+        if info["mode"] == "invalid":
+            QMessageBox.information(
+                self, "Folders only",
+                "Please select or drop folder(s) containing your chapter or volume archives (.cbz/.zip)."
+            )
+            return
+
+        if info["mode"] == "ambiguous":
+            choice = prompt_folder_structure_choice(
+                self, info["folder"], info["subfolders"], suggested=info.get("suggested", "group")
+            )
+            if choice is None:
+                return
+            if choice == "series":
+                series_folders = [p for _n, p, _c in info["subfolders"]]
+                if add_to_existing and self._series_jobs:
+                    self._append_series_folders(series_folders)
                 else:
-                    self.lang_combo.setEditText(guessed_lang)
+                    self._enter_multi_series_mode(series_folders, root_label=info["folder"])
+                return
+            # choice == "group"
+            if add_to_existing and self._series_jobs:
+                self._append_series_folders([info["folder"]])
+            else:
+                self._enter_single_series_mode(info["folder"])
+            return
+
+        if info["mode"] == "multi":
+            if add_to_existing and self._series_jobs:
+                self._append_series_folders(info["series_folders"])
+            else:
+                self._enter_multi_series_mode(info["series_folders"])
+            return
+
+        # info["mode"] == "single"
+        if add_to_existing and self._series_jobs:
+            self._append_series_folders([info["folder"]])
+        else:
+            self._enter_single_series_mode(info["folder"])
+
+    def _reset_preview_panel(self):
+        self.title_label.setText("Select a result to preview it here.")
+        self.status_label.setText("")
+        self.genre_label.setText("")
+        self.synopsis_label.setText("")
+        self.origin_label.setText("")
+        self.author_label.setText("")
+        self.artist_label.setText("")
+        self.rating_label.setText("")
+        self._cover_pixmap_source = None
+        self.cover_label.setPixmap(QPixmap())
+        self.cover_label.setText("No cover")
+
+    def _enter_single_series_mode(self, directory, preserve_job=None):
+        directory = os.path.normpath(directory)
+        config_mod.remember_library(directory)
+        self._series_jobs = []
+        self._active_job_index = 0
+        self._multi_root_label = ""
+        self.series_bar.setVisible(False)
+
+        self._selected_folder = directory
+        self.folder_label.setText(directory)
+        self.folder_label.setToolTip(directory)
+        self.folder_label.setProperty("role", "")
+        self.folder_label.setStyleSheet("")
+
+        if preserve_job is not None:
+            self._suppress_job_sync = True
+            try:
+                idx_type = self.upload_type_combo.findText(preserve_job.upload_type)
+                if idx_type >= 0:
+                    self.upload_type_combo.setCurrentIndex(idx_type)
+                self._apply_lang_code(preserve_job.language)
+            finally:
+                self._suppress_job_sync = False
+            self.naming_card.setVisible(self.upload_type_combo.currentText() != "volume")
+            self.selected_manga_id = preserve_job.manga_id
+            self.selected_manga_title = preserve_job.manga_title
+            self.selected_manga_details = preserve_job.manga_details
+            self.search_input.setText(preserve_job.search_query or "")
+            self._render_results_list(preserve_job.search_results, preserve_job.manga_id)
+            if preserve_job.manga_details:
+                self._render_manga_preview(preserve_job.manga_details, preserve_job.cover_bytes)
+            else:
+                self._reset_preview_panel()
+            self._update_continue_state()
+            return
+
+        self.selected_manga_id = None
+        self.selected_manga_title = None
+        self.selected_manga_details = None
+        self.results_list.clear()
+        self._sync_results_empty()
+        self._reset_preview_panel()
+
+        guessed_query = parser_mod.guess_search_query_from_folder(directory)
+        if guessed_query:
+            self.search_input.setText(guessed_query)
+            self._search_manga()
+        else:
+            self.search_input.clear()
+
+        guessed_lang = parser_mod.guess_language_from_path(directory)
+        if guessed_lang:
+            self._apply_lang_code(guessed_lang)
+
+        self._update_continue_state()
+
+    def _enter_multi_series_mode(self, series_folders, root_label=""):
+        if not series_folders:
+            return
+        if len(series_folders) == 1:
+            self._enter_single_series_mode(series_folders[0])
+            return
+
+        anchor = root_label or series_folders[0]
+        config_mod.remember_library(anchor)
+        self._multi_root_label = os.path.normpath(root_label) if root_label else ""
+        self._selected_folder = os.path.normpath(anchor)
+
+        default_lang = self._current_lang_code()
+        default_type = self.upload_type_combo.currentText() or "chapter"
+        self._series_jobs = [
+            SeriesJob.from_folder(p, default_language=default_lang, default_upload_type=default_type)
+            for p in series_folders
+        ]
+        self._active_job_index = 0
+        self.series_bar.setVisible(True)
+        self._update_multi_folder_label()
+        self._load_job_into_ui(0)
+
+        for job in self._series_jobs:
+            if job.search_query and self.session:
+                self._search_manga_for_job(job)
+
+        self._refresh_series_bar()
+        self._update_continue_state()
+
+    def _append_series_folders(self, series_folders):
+        self._save_active_job_ui()
+        existing = {parser_mod.norm_filepath(j.folder) for j in self._series_jobs}
+        default_lang = self._current_lang_code()
+        default_type = self.upload_type_combo.currentText() or "chapter"
+        first_added = None
+        for p in series_folders:
+            np = parser_mod.norm_filepath(p)
+            if np in existing:
+                continue
+            existing.add(np)
+            job = SeriesJob.from_folder(p, default_language=default_lang, default_upload_type=default_type)
+            self._series_jobs.append(job)
+            if first_added is None:
+                first_added = len(self._series_jobs) - 1
+            if job.search_query and self.session:
+                self._search_manga_for_job(job)
+        if first_added is not None:
+            self._active_job_index = first_added
+            self._load_job_into_ui(first_added)
+        self._update_multi_folder_label()
+        self._refresh_series_bar()
+        self._update_continue_state()
+
+    def _update_multi_folder_label(self):
+        n = len(self._series_jobs)
+        if self._multi_root_label:
+            self.folder_label.setText(f"{self._multi_root_label}  ({n} series queued)")
+        else:
+            self.folder_label.setText(f"{n} series folders selected")
+        self.folder_label.setToolTip("\n".join(j.folder for j in self._series_jobs))
+        self.folder_label.setProperty("role", "")
+        self.folder_label.setStyleSheet("")
+
+    def _save_active_job_ui(self):
+        job = self._current_job()
+        if job is None:
+            return
+        job.search_query = self.search_input.text()
+        job.upload_type = self.upload_type_combo.currentText() or "chapter"
+        job.language = self._current_lang_code()
+        job.manga_id = self.selected_manga_id
+        job.manga_title = self.selected_manga_title
+        job.manga_details = self.selected_manga_details
+
+    def _load_job_into_ui(self, idx: int):
+        if not (0 <= idx < len(self._series_jobs)):
+            return
+        job = self._series_jobs[idx]
+        self._suppress_job_sync = True
+        try:
+            idx_type = self.upload_type_combo.findText(job.upload_type or "chapter")
+            if idx_type >= 0:
+                self.upload_type_combo.setCurrentIndex(idx_type)
+            self.naming_card.setVisible(self.upload_type_combo.currentText() != "volume")
+            self._apply_lang_code(job.language)
+            self.search_input.setText(job.search_query or "")
+        finally:
+            self._suppress_job_sync = False
+
+        self.selected_manga_id = job.manga_id
+        self.selected_manga_title = job.manga_title
+        self.selected_manga_details = job.manga_details
+
+        self._render_results_list(job.search_results, job.manga_id)
+        if job.manga_details:
+            self._render_manga_preview(job.manga_details, job.cover_bytes)
+        elif job.manga_id is not None:
+            self._reset_preview_panel()
+            self.title_label.setText("Loading details\u2026")
+            self.cover_label.setText("Loading\u2026")
+            self._fetch_details_for_id(job.manga_id, job_id=job.job_id)
+        else:
+            self._reset_preview_panel()
+
+        self.series_bar.set_active_index(idx)
+        self._update_continue_state()
+
+    def _refresh_series_bar(self):
+        if not self._series_jobs:
+            return
+        matched_cnt = sum(1 for j in self._series_jobs if j.is_matched)
+        items = [
+            {
+                "title": j.manga_title or j.display_name,
+                "subtitle": f"{'Vol' if j.upload_type == 'volume' else 'Ch'} \u00b7 {j.language}",
+                "state": "ready" if j.is_matched else "pending",
+                "tooltip": f"{j.folder}\n{'Matched: ID ' + str(j.manga_id) if j.is_matched else 'Not matched yet'}",
+            }
+            for j in self._series_jobs
+        ]
+        self.series_bar.set_series(
+            items,
+            active_index=self._active_job_index,
+            summary_text=f"{len(self._series_jobs)} series \u00b7 {matched_cnt}/{len(self._series_jobs)} matched",
+        )
+
+    def _on_series_chip_selected(self, idx: int):
+        if idx == self._active_job_index or not (0 <= idx < len(self._series_jobs)):
+            return
+        self._save_active_job_ui()
+        self._active_job_index = idx
+        self._load_job_into_ui(idx)
+        self._refresh_series_bar()
+
+    def _on_series_move_requested(self, from_idx: int, to_idx: int):
+        if not (0 <= from_idx < len(self._series_jobs) and 0 <= to_idx < len(self._series_jobs)):
+            return
+        self._save_active_job_ui()
+        job = self._series_jobs.pop(from_idx)
+        self._series_jobs.insert(to_idx, job)
+        self._active_job_index = to_idx
+        self._refresh_series_bar()
+
+    def _on_series_remove_requested(self, idx: int):
+        if len(self._series_jobs) <= 1 or not (0 <= idx < len(self._series_jobs)):
+            return
+        self._save_active_job_ui()
+        self._series_jobs.pop(idx)
+        if len(self._series_jobs) == 1:
+            remaining = self._series_jobs[0]
+            self._enter_single_series_mode(remaining.folder, preserve_job=remaining)
+            return
+        self._active_job_index = min(self._active_job_index, len(self._series_jobs) - 1)
+        self._update_multi_folder_label()
+        self._load_job_into_ui(self._active_job_index)
+        self._refresh_series_bar()
+        self._update_continue_state()
+
+    def _update_continue_state(self):
+        if self._series_jobs:
+            matched = sum(1 for j in self._series_jobs if j.is_matched and os.path.isdir(j.folder))
+            total = len(self._series_jobs)
+            all_ok = (matched == total and total > 0)
+            self.continue_btn.setEnabled(all_ok)
+            if hasattr(self, "footer") and self.footer is not None:
+                if all_ok:
+                    self.footer.note.setText(
+                        f"All {total} series matched! Next: check group credits for your series."
+                    )
+                else:
+                    self.footer.note.setText(
+                        f"{matched} of {total} series matched \u2014 select each chip above and pick a MangaDot match."
+                    )
+        else:
+            ready = bool(self._selected_folder and os.path.isdir(self._selected_folder) and self.selected_manga_id)
+            self.continue_btn.setEnabled(ready)
+            if hasattr(self, "footer") and self.footer is not None:
+                self.footer.note.setText("Next: check the chapter list and the group credit.")
+
+    def _render_results_list(self, results, selected_id=None):
+        self.results_list.clear()
+        if results is None:
+            self._sync_results_empty()
+            return
+        selected_row = -1
+        if results:
+            for i, manga in enumerate(results):
+                title = str(manga.get("title", "")).strip()
+                if len(title) > 80:
+                    title = title[:80].rsplit(" ", 1)[0] + "\u2026"
+                meta_bits = [f"ID {manga['id']}"]
+                if manga.get("status"):
+                    meta_bits.append(str(manga["status"]))
+                item = QListWidgetItem(f"{title}\n{'  \u00b7  '.join(meta_bits)}")
+                item.setData(Qt.UserRole, manga)
+                self.results_list.addItem(item)
+                if selected_id is not None and manga.get("id") == selected_id:
+                    selected_row = i
+        else:
+            placeholder = QListWidgetItem("No results found \u2014 try a different search.")
+            placeholder.setFlags(Qt.NoItemFlags)
+            self.results_list.addItem(placeholder)
+
+            create_item = QListWidgetItem("\u2795  Not on MangaDot yet? Create from MangaBaka\u2026")
+            create_item.setData(Qt.UserRole, {"_action": "create_from_mangabaka"})
+            self.results_list.addItem(create_item)
+        self._sync_results_empty()
+        if selected_row >= 0:
+            self.results_list.setCurrentRow(selected_row)
 
     def _search_manga(self):
         text = self.search_input.text()
+        if self._series_jobs:
+            job = self._current_job()
+            if job is not None:
+                job.search_query = text
+                self._search_manga_for_job(job, is_active=True)
+            return
+
         kind, value = parser_mod.extract_manga_id_or_query(text)
         if kind is None or not self.session:
             return
@@ -1746,33 +2188,45 @@ class PickerScreen(QWidget):
         self._threads.append(thread)
         self._workers.append(worker)
 
-    def _on_search_finished(self, results, seq=None):
+    def _search_manga_for_job(self, job: SeriesJob, is_active: bool = False):
+        kind, value = parser_mod.extract_manga_id_or_query(job.search_query)
+        if kind is None or not self.session:
+            return
+        job_id = job.job_id
+        if is_active:
+            self._search_seq += 1
+            self.results_list.clear()
+            self.results_list.addItem("Searching\u2026")
+            self._sync_results_empty()
+            self.search_btn.setEnabled(False)
+        workers.prune_finished(self._threads, self._workers)
+        thread, worker = workers.run_callable(
+            _search_manga_by_kind, self.session, kind, value,
+            on_finished=lambda results, _jid=job_id: self._on_search_finished(results, job_id=_jid),
+            owner=self,
+        )
+        self._threads.append(thread)
+        self._workers.append(worker)
+
+    def _on_search_finished(self, results, seq=None, job_id=None):
         if not shiboken6.isValid(self):
             return
+        if job_id is not None:
+            target_job = next((j for j in self._series_jobs if j.job_id == job_id), None)
+            if target_job is None:
+                return
+            target_job.search_results = list(results or [])
+            cur = self._current_job()
+            if cur is None or cur.job_id != job_id:
+                return
+            self.search_btn.setEnabled(True)
+            self._render_results_list(target_job.search_results, target_job.manga_id)
+            return
+
         if seq is not None and seq != self._search_seq:
             return
         self.search_btn.setEnabled(True)
-        self.results_list.clear()
-        if results:
-            for manga in results:
-                title = str(manga.get("title", "")).strip()
-                if len(title) > 80:
-                    title = title[:80].rsplit(" ", 1)[0] + "\u2026"
-                meta_bits = [f"ID {manga['id']}"]
-                if manga.get("status"):
-                    meta_bits.append(str(manga["status"]))
-                item = QListWidgetItem(f"{title}\n{'  \u00b7  '.join(meta_bits)}")
-                item.setData(Qt.UserRole, manga)
-                self.results_list.addItem(item)
-        else:
-            placeholder = QListWidgetItem("No results found \u2014 try a different search.")
-            placeholder.setFlags(Qt.NoItemFlags)
-            self.results_list.addItem(placeholder)
-
-            create_item = QListWidgetItem("\u2795  Not on MangaDot yet? Create from MangaBaka\u2026")
-            create_item.setData(Qt.UserRole, {"_action": "create_from_mangabaka"})
-            self.results_list.addItem(create_item)
-        self._sync_results_empty()
+        self._render_results_list(results, self.selected_manga_id)
 
     def _open_create_from_mangabaka(self):
         if not self.session:
@@ -1788,9 +2242,14 @@ class PickerScreen(QWidget):
         if accepted == QDialog.Accepted and new_id:
             if not getattr(dialog, "viewed_existing", False):
                 QMessageBox.information(self, "Created", f"\u201c{new_title}\u201d was created on MangaDot.")
+            manga_entry = {"id": new_id, "title": new_title, "status": ""}
+            if self._series_jobs:
+                job = self._current_job()
+                if job is not None:
+                    job.search_results = [manga_entry]
             self.results_list.clear()
             item = QListWidgetItem(f"{new_title}\nID {new_id}")
-            item.setData(Qt.UserRole, {"id": new_id, "title": new_title, "status": ""})
+            item.setData(Qt.UserRole, manga_entry)
             self.results_list.addItem(item)
             self._sync_results_empty()
             self._on_manga_selected(item)
@@ -1804,7 +2263,19 @@ class PickerScreen(QWidget):
             return
         self.selected_manga_id = manga_data["id"]
         self.selected_manga_title = manga_data.get("title") or None
-        self.continue_btn.setEnabled(True)
+        self.selected_manga_details = None
+
+        active_job_id = None
+        if self._series_jobs:
+            job = self._current_job()
+            if job is not None:
+                job.manga_id = self.selected_manga_id
+                job.manga_title = self.selected_manga_title
+                job.manga_details = None
+                job.cover_bytes = None
+                active_job_id = job.job_id
+                self._refresh_series_bar()
+        self._update_continue_state()
 
         self.title_label.setText("Loading details\u2026")
         self.status_label.setText("")
@@ -1815,26 +2286,49 @@ class PickerScreen(QWidget):
         self.artist_label.setText("")
         self.rating_label.setText("")
         self._cover_pixmap_source = None
+        self.cover_label.setPixmap(QPixmap())
         self.cover_label.setText("Loading\u2026")
+        self._fetch_details_for_id(self.selected_manga_id, job_id=active_job_id)
 
+    def _fetch_details_for_id(self, manga_id, job_id=None):
+        if not self.session:
+            return
         self._details_seq += 1
         seq = self._details_seq
         workers.prune_finished(self._threads, self._workers)
 
-        worker = _DetailsWorker(self.session, self.selected_manga_id)
+        worker = _DetailsWorker(self.session, manga_id)
         thread, worker = workers.run_worker(
             worker,
-            on_finished=lambda details, cover_bytes, _seq=seq: self._on_details_finished(details, cover_bytes, _seq),
+            on_finished=lambda details, cover_bytes, _seq=seq, _jid=job_id: self._on_details_finished(
+                details, cover_bytes, _seq, job_id=_jid
+            ),
             owner=self,
         )
         self._threads.append(thread)
         self._workers.append(worker)
 
-    def _on_details_finished(self, details, cover_bytes, seq=None):
+    def _on_details_finished(self, details, cover_bytes, seq=None, job_id=None):
         if not shiboken6.isValid(self):
             return
-        if seq is not None and seq != self._details_seq:
+        if job_id is not None:
+            target_job = next((j for j in self._series_jobs if j.job_id == job_id), None)
+            if target_job is None:
+                return
+            if details:
+                target_job.manga_title = details.get("title") or target_job.manga_title
+                target_job.manga_details = details
+                target_job.cover_bytes = cover_bytes
+                self._refresh_series_bar()
+            cur = self._current_job()
+            if cur is None or cur.job_id != job_id:
+                return
+        elif seq is not None and seq != self._details_seq:
             return
+
+        self._render_manga_preview(details, cover_bytes)
+
+    def _render_manga_preview(self, details, cover_bytes):
         if not details:
             self.title_label.setText("Could not load details for this manga.")
             self.status_label.setText("")
@@ -1911,18 +2405,38 @@ class PickerScreen(QWidget):
             self.cover_label.setText("No cover")
 
     def _on_continue(self):
-        folder = self.folder_label.text()
+        threads = self.thread_spinner.value()
+        regex_text = self.regex_input.text().strip() if self.radio_advanced.isChecked() else ""
+        strip_groups = self.strip_groups_cb.isChecked() if self.radio_advanced.isChecked() else False
+        verify_timeout = self.timeout_spinner.value()
+        skip_verification = self.skip_verify_cb.isChecked()
+
+        if self._series_jobs:
+            self._save_active_job_ui()
+            if not all(j.is_matched and os.path.isdir(j.folder) for j in self._series_jobs):
+                return
+            cfg = config_mod.load_config()
+            cfg["threads"] = threads
+            cfg["threads_unlocked"] = self.thread_unlock_cb.isChecked()
+            config_mod.save_config(cfg)
+
+            naming = self._current_chapter_naming()
+            self.multi_picker_finished.emit(
+                list(self._series_jobs),
+                threads,
+                naming,
+                regex_text,
+                strip_groups,
+                verify_timeout,
+                skip_verification,
+            )
+            return
+
+        folder = self._selected_folder
         if not folder or not os.path.isdir(folder) or not self.selected_manga_id:
             return
 
-        current_idx = self.lang_combo.currentIndex()
-        if current_idx >= 0 and self.lang_combo.itemText(current_idx) == self.lang_combo.currentText():
-            lang = self.lang_combo.itemData(current_idx)
-        else:
-            lang = parser_mod.extract_lang_code_from_text(self.lang_combo.currentText())
-        lang = lang or "en"
-
-        threads = self.thread_spinner.value()
+        lang = self._current_lang_code()
 
         cfg = config_mod.load_config()
         cfg["language"] = lang
@@ -1932,8 +2446,6 @@ class PickerScreen(QWidget):
 
         upload_type = self.upload_type_combo.currentText()
         chapter_naming = self._current_chapter_naming() if upload_type == "chapter" else "extract"
-        regex_text = self.regex_input.text().strip() if self.radio_advanced.isChecked() else ""
-        strip_groups = self.strip_groups_cb.isChecked() if self.radio_advanced.isChecked() else False
 
         self.picker_finished.emit(
             folder,
@@ -1945,8 +2457,8 @@ class PickerScreen(QWidget):
             chapter_naming,
             regex_text,
             strip_groups,
-            self.timeout_spinner.value(),
-            self.skip_verify_cb.isChecked()
+            verify_timeout,
+            skip_verification,
         )
 
     def stop_background_work(self):

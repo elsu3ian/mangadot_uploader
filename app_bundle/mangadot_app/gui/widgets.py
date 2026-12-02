@@ -7,6 +7,7 @@ different version.
 """
 import html
 import logging
+import os
 import threading
 import shiboken6
 
@@ -21,7 +22,8 @@ from PySide6.QtCore import QEvent, QRect
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
-    QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout, QGroupBox
+    QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout, QGroupBox,
+    QScrollArea, QMessageBox
 )
 
 from . import theme, thread_is_running, workers
@@ -2184,3 +2186,289 @@ class GroupPillWidget(QFrame):
 
 
 _GroupPillWidget = GroupPillWidget
+
+
+class SeriesSwitcherBar(QFrame):
+    """Compact horizontal switcher strip for multi-series workflows.
+
+    Sits cleanly below the Source folder card on Manga and at the top of
+    Attribution, Subset, Review, Upload, and Done when 2+ series are queued.
+    """
+
+    series_selected = Signal(int)
+    move_requested = Signal(int, int)
+    remove_requested = Signal(int)
+    add_folder_requested = Signal()
+
+    _STATE_BADGE = {
+        "ready": ("\u2713", "success"),
+        "done": ("\u2713", "success"),
+        "uploading": ("\u2b06", "accent"),
+        "partial": ("\u26a0", "warning"),
+        "paused": ("\u23f8", "warning"),
+        "failed": ("\u2715", "danger"),
+        "cancelled": ("\u2715", "muted"),
+        "queued": ("\u23f3", "muted"),
+        "pending": ("\u2022", "warning"),
+    }
+
+    def __init__(self, title="Series queue", reorderable=False, removable=False,
+                 show_add_button=False, parent=None):
+        super().__init__(parent)
+        self.setObjectName("seriesSwitcherBar")
+        self._title_text = title
+        self._reorderable = reorderable
+        self._removable = removable
+        self._show_add_button = show_add_button
+        self._items = []
+        self._active_index = 0
+        self._chip_buttons = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self._title_label = section_label(title)
+        top.addWidget(self._title_label)
+
+        self._summary_label = QLabel("")
+        self._summary_label.setProperty("role", "muted")
+        self._summary_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px;")
+        top.addWidget(self._summary_label, 1)
+
+        self._move_left_btn = QPushButton("\u25c0")
+        self._move_left_btn.setToolTip("Move selected series earlier in upload order")
+        self._move_left_btn.setFixedSize(26, 24)
+        self._move_left_btn.setCursor(Qt.PointingHandCursor)
+        self._move_left_btn.clicked.connect(lambda: self._emit_move(-1))
+        self._move_left_btn.setVisible(reorderable)
+        top.addWidget(self._move_left_btn)
+
+        self._move_right_btn = QPushButton("\u25b6")
+        self._move_right_btn.setToolTip("Move selected series later in upload order")
+        self._move_right_btn.setFixedSize(26, 24)
+        self._move_right_btn.setCursor(Qt.PointingHandCursor)
+        self._move_right_btn.clicked.connect(lambda: self._emit_move(1))
+        self._move_right_btn.setVisible(reorderable)
+        top.addWidget(self._move_right_btn)
+
+        self._remove_btn = QPushButton("Remove")
+        self._remove_btn.setToolTip("Remove the active series from this queue")
+        self._remove_btn.setFixedHeight(24)
+        self._remove_btn.setCursor(Qt.PointingHandCursor)
+        self._remove_btn.clicked.connect(self._emit_remove)
+        self._remove_btn.setVisible(removable)
+        top.addWidget(self._remove_btn)
+
+        self._add_btn = QPushButton("+ Add folder")
+        self._add_btn.setToolTip("Add another series folder to this queue")
+        self._add_btn.setFixedHeight(24)
+        self._add_btn.setCursor(Qt.PointingHandCursor)
+        self._add_btn.clicked.connect(self.add_folder_requested.emit)
+        self._add_btn.setVisible(show_add_button)
+        top.addWidget(self._add_btn)
+
+        root.addLayout(top)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._scroll.setFixedHeight(46)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        self._strip_host = QWidget()
+        self._strip_host.setStyleSheet("background: transparent;")
+        self._strip_layout = QHBoxLayout(self._strip_host)
+        self._strip_layout.setContentsMargins(0, 2, 0, 2)
+        self._strip_layout.setSpacing(6)
+        self._strip_layout.addStretch(1)
+        self._scroll.setWidget(self._strip_host)
+        root.addWidget(self._scroll)
+
+        self.apply_theme_colors()
+
+    def _emit_move(self, delta: int):
+        new_idx = self._active_index + delta
+        if 0 <= self._active_index < len(self._items) and 0 <= new_idx < len(self._items):
+            self.move_requested.emit(self._active_index, new_idx)
+
+    def _emit_remove(self):
+        if 0 <= self._active_index < len(self._items) and len(self._items) > 1:
+            self.remove_requested.emit(self._active_index)
+
+    def set_summary(self, text: str):
+        self._summary_label.setText(text or "")
+
+    def set_series(self, items, active_index: int = 0, summary_text: str = None):
+        """Populate/update switcher chips from SeriesJob instances or dicts."""
+        norm = []
+        for entry in (items or []):
+            if isinstance(entry, dict):
+                norm.append({
+                    "title": entry.get("title") or "Series",
+                    "subtitle": entry.get("subtitle") or "",
+                    "state": entry.get("state") or "pending",
+                    "tooltip": entry.get("tooltip") or "",
+                })
+            else:
+                state = getattr(entry, "status", None) or ("ready" if getattr(entry, "is_matched", False) else "pending")
+                sub = f"{getattr(entry, 'upload_type', 'chapter')} \u00b7 {getattr(entry, 'language', 'en')}"
+                norm.append({
+                    "title": getattr(entry, "target_label", None) or getattr(entry, "display_name", "Series"),
+                    "subtitle": sub,
+                    "state": state,
+                    "tooltip": getattr(entry, "folder", ""),
+                })
+        self._items = norm
+        if norm:
+            self._active_index = max(0, min(active_index, len(norm) - 1))
+        else:
+            self._active_index = 0
+
+        if summary_text is not None:
+            self._summary_label.setText(summary_text)
+        else:
+            ready_cnt = sum(1 for it in norm if it["state"] in ("ready", "done"))
+            self._summary_label.setText(
+                f"{len(norm)} series \u00b7 {ready_cnt}/{len(norm)} ready" if norm else ""
+            )
+
+        self._rebuild_chips()
+        self._sync_action_buttons()
+
+    def set_active_index(self, active_index: int):
+        if not self._items:
+            return
+        self._active_index = max(0, min(active_index, len(self._items) - 1))
+        self._restyle_chips()
+        self._sync_action_buttons()
+
+    def _sync_action_buttons(self):
+        n = len(self._items)
+        self._move_left_btn.setVisible(self._reorderable and n > 1)
+        self._move_right_btn.setVisible(self._reorderable and n > 1)
+        self._move_left_btn.setEnabled(self._active_index > 0)
+        self._move_right_btn.setEnabled(self._active_index < n - 1)
+        self._remove_btn.setVisible(self._removable and n > 1)
+        self._remove_btn.setEnabled(n > 1)
+
+    def _rebuild_chips(self):
+        while self._strip_layout.count() > 0:
+            item = self._strip_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._chip_buttons = []
+
+        for idx, info in enumerate(self._items):
+            badge, _role = self._STATE_BADGE.get(info["state"], ("\u2022", "muted"))
+            title = info["title"]
+            if len(title) > 26:
+                title = title[:24].rstrip() + "\u2026"
+            sub = f" ({info['subtitle']})" if info["subtitle"] else ""
+            btn = QPushButton(f"{badge}  {idx + 1}. {title}{sub}")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setCheckable(True)
+            btn.setFixedHeight(32)
+            if info.get("tooltip"):
+                btn.setToolTip(f"{info['title']}\n{info['tooltip']}")
+            btn.clicked.connect(lambda _checked=False, i=idx: self.series_selected.emit(i))
+            self._strip_layout.addWidget(btn)
+            self._chip_buttons.append(btn)
+
+        self._strip_layout.addStretch(1)
+        self._restyle_chips()
+
+    def _restyle_chips(self):
+        r, g, b = theme._hex_to_rgb(Color.ACCENT)
+        for idx, btn in enumerate(self._chip_buttons):
+            active = (idx == self._active_index)
+            state = self._items[idx]["state"] if idx < len(self._items) else "pending"
+            btn.blockSignals(True)
+            btn.setChecked(active)
+            btn.blockSignals(False)
+
+            _, badge_role = self._STATE_BADGE.get(state, ("\u2022", "muted"))
+            if active:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: rgba({r}, {g}, {b}, 42); "
+                    f"color: {Color.TEXT_PRIMARY}; border: 1.5px solid {Color.ACCENT}; "
+                    f"border-radius: 10px; padding: 4px 12px; font-weight: 700; font-size: 12px; }}"
+                    f"QPushButton:hover {{ background-color: rgba({r}, {g}, {b}, 58); }}"
+                )
+            else:
+                accent_hint = {
+                    "success": Color.SUCCESS,
+                    "warning": Color.WARNING,
+                    "danger": Color.DANGER,
+                    "accent": Color.ACCENT,
+                }.get(badge_role, theme.GLASS_BORDER)
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {theme.INPUT_BG}; "
+                    f"color: {Color.TEXT_SECONDARY}; border: 1px solid {accent_hint if badge_role in ('success', 'warning', 'danger', 'accent') else theme.GLASS_BORDER}; "
+                    f"border-radius: 10px; padding: 4px 12px; font-weight: 500; font-size: 12px; }}"
+                    f"QPushButton:hover {{ border-color: {Color.ACCENT_SOFT_BORDER}; color: {Color.TEXT_PRIMARY}; }}"
+                )
+        if 0 <= self._active_index < len(self._chip_buttons):
+            self._scroll.ensureWidgetVisible(self._chip_buttons[self._active_index], 24, 0)
+
+    def apply_theme_colors(self):
+        self.setStyleSheet(
+            f"QFrame#seriesSwitcherBar {{ background-color: {theme.GLASS_BG}; "
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}"
+        )
+        self._summary_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; background: transparent;")
+        small_btn_css = (
+            f"QPushButton {{ background-color: {theme.INPUT_BG}; color: {Color.TEXT_SECONDARY}; "
+            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600; }}"
+            f"QPushButton:hover {{ border-color: {Color.ACCENT_SOFT_BORDER}; color: {Color.TEXT_PRIMARY}; }}"
+            f"QPushButton:disabled {{ color: {Color.TEXT_DISABLED}; }}"
+        )
+        for btn in (self._move_left_btn, self._move_right_btn, self._remove_btn, self._add_btn):
+            btn.setStyleSheet(small_btn_css)
+        self._restyle_chips()
+
+
+def prompt_folder_structure_choice(parent, root_folder: str, subfolders, suggested: str = "group"):
+    """Ask whether detected subfolders inside `root_folder` are Group/Language
+    folders for a single series or separate Series folders for multi-series upload.
+
+    Returns 'group', 'series', or None (cancelled).
+    """
+    folder_name = os.path.basename(os.path.normpath(root_folder)) or root_folder
+    preview_lines = [f"  \u2022 {name} ({count} file{'s' if count != 1 else ''})" for name, _p, count in subfolders[:8]]
+    if len(subfolders) > 8:
+        preview_lines.append(f"  \u2026 and {len(subfolders) - 8} more")
+    listing = "\n".join(preview_lines)
+
+    msg = QMessageBox(parent)
+    msg.setIcon(QMessageBox.Question)
+    msg.setWindowTitle("Subfolders detected")
+    msg.setText(
+        f"\u201c{folder_name}\u201d contains {len(subfolders)} subfolder(s) with archives:\n\n"
+        f"{listing}\n\n"
+        "Are these subfolders Group / Language folders for a single series, "
+        "or separate Series folders?"
+    )
+    msg.setInformativeText(
+        "\u2022 Group / Language folders: keeps everything on the single-series flow.\n"
+        "\u2022 Separate Series folders: queues each subfolder as its own series (upload one after another)."
+    )
+    group_btn = msg.addButton("Group / Language folders (1 Series)", QMessageBox.AcceptRole)
+    series_btn = msg.addButton(f"Series folders ({len(subfolders)} Series)", QMessageBox.AcceptRole)
+    cancel_btn = msg.addButton("Cancel", QMessageBox.RejectRole)
+    msg.setDefaultButton(series_btn if suggested == "series" else group_btn)
+    msg.exec()
+
+    clicked = msg.clickedButton()
+    if clicked == series_btn:
+        return "series"
+    if clicked == group_btn:
+        return "group"
+    if clicked == cancel_btn:
+        return None
+    return None
