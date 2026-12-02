@@ -46,6 +46,7 @@ class StartupSettingsDialog(QDialog):
         self.proxy_no_verify = False
         self.debug_enabled = False
         self.skip_profile_screen = config_mod.get_skip_profile_screen()
+        self.auto_refresh_web_session = config_mod.get_auto_refresh_web_session()
         saved_theme = config_mod.get_theme()
         self.theme_id = saved_theme if saved_theme in theme.THEMES else theme.get_theme_id()
         if self.theme_id != theme.get_theme_id():
@@ -272,6 +273,17 @@ class StartupSettingsDialog(QDialog):
         self.skip_profile_checkbox.setChecked(self.skip_profile_screen)
         self.skip_profile_checkbox.setStyleSheet(self._dark_input_style)
         app_layout.addWidget(self.skip_profile_checkbox)
+
+        self.auto_refresh_web_checkbox = QCheckBox(
+            "Auto-refresh In-App Browser session on expiry"
+        )
+        self.auto_refresh_web_checkbox.setToolTip(
+            "When signed in via In-App Browser (not an Upload Token), silently reload MangaDot "
+            "to refresh cookies and Cloudflare clearance if an upload expires."
+        )
+        self.auto_refresh_web_checkbox.setChecked(self.auto_refresh_web_session)
+        self.auto_refresh_web_checkbox.setStyleSheet(self._dark_input_style)
+        app_layout.addWidget(self.auto_refresh_web_checkbox)
 
         theme_row = QHBoxLayout()
         theme_row.setSpacing(10)
@@ -649,7 +661,7 @@ class StartupSettingsDialog(QDialog):
         for w in (
             self.token_name_input, self.token_secret_input,
             self.proxy_input, self.no_verify_checkbox, self.debug_checkbox,
-            self.skip_profile_checkbox, self.theme_combo,
+            self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo,
             self.radio_disabled, self.radio_chained, self.radio_standalone,
             self.pingo_cb, self.replace_cb, self.lossy_cb,
             self.jpeg_spin, self.webp_spin, self.threads_spin,
@@ -694,14 +706,19 @@ class StartupSettingsDialog(QDialog):
         dialog = UploadHistoryDialog(parent=self, session=self.session, username=self.username)
         dialog.exec()
 
-    def _on_dry_run(self):
-        self.launch_mode = "dry_run"
-        self.opt_mode = "disabled"
+    def _save_app_preferences(self):
         self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
         config_mod.set_skip_profile_screen(self.skip_profile_screen)
+        self.auto_refresh_web_session = self.auto_refresh_web_checkbox.isChecked()
+        config_mod.set_auto_refresh_web_session(self.auto_refresh_web_session)
         if hasattr(self, "theme_combo") and self.theme_combo.currentData():
             self.theme_id = str(self.theme_combo.currentData())
             config_mod.set_theme(self.theme_id)
+
+    def _on_dry_run(self):
+        self.launch_mode = "dry_run"
+        self.opt_mode = "disabled"
+        self._save_app_preferences()
         if self.stay_open_on_accept:
             self.settings_confirmed.emit()
         else:
@@ -747,11 +764,7 @@ class StartupSettingsDialog(QDialog):
         self.proxy_url = proxy_url or None
         self.proxy_no_verify = self.no_verify_checkbox.isChecked()
         self.debug_enabled = self.debug_checkbox.isChecked()
-        self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
-        config_mod.set_skip_profile_screen(self.skip_profile_screen)
-        if hasattr(self, "theme_combo") and self.theme_combo.currentData():
-            self.theme_id = str(self.theme_combo.currentData())
-            config_mod.set_theme(self.theme_id)
+        self._save_app_preferences()
         self.launch_mode = "normal"
 
         if self.radio_chained.isChecked():

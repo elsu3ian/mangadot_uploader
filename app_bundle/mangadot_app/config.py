@@ -132,6 +132,35 @@ def set_skip_profile_screen(enabled: bool):
         save_config(cfg)
 
 
+def web_profile_dir() -> Path:
+    """Persistent QtWebEngine storage directory alongside CACHE_DIR."""
+    return CACHE_DIR.parent / "web_profile"
+
+
+def get_auto_refresh_web_session() -> bool:
+    """True when silent QWebEngineView refresh on mid-upload expiry is enabled."""
+    return bool(load_config().get("auto_refresh_web_session", False))
+
+
+def set_auto_refresh_web_session(enabled: bool):
+    with _config_lock:
+        cfg = load_config()
+        cfg["auto_refresh_web_session"] = bool(enabled)
+        save_config(cfg)
+
+
+def get_auto_refresh_web_prompted() -> bool:
+    """True once the user has been asked whether to enable web auto-refresh."""
+    return bool(load_config().get("auto_refresh_web_prompted", False))
+
+
+def set_auto_refresh_web_prompted(prompted: bool):
+    with _config_lock:
+        cfg = load_config()
+        cfg["auto_refresh_web_prompted"] = bool(prompted)
+        save_config(cfg)
+
+
 def get_theme() -> str:
     """Returns persisted UI theme id (defaults to 'abyss')."""
     val = str(load_config().get("theme") or "abyss").strip()
