@@ -14,4 +14,4 @@ RELEASES_URL = REPO_URL + "/releases"
 # version exists and links to the release page; it never installs anything.
 # Put the line printed by `python tools/release.py keygen` here. Two entries are
 # only needed while changing from an old key to a new one.
-UPDATE_PUBLIC_KEYS = ()
+UPDATE_PUBLIC_KEYS = ("VUtPsappJs6raizuiI4an/cPPHpLig+SMEOVYUxNbQw=",)
