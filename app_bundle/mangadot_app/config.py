@@ -245,6 +245,15 @@ def save_config(cfg):
             logging.debug("save_config: failed to write config: %s", e)
 
 
+def remember_setting_force(key, value):
+    """Save one setting, also when it is False, 0 or empty."""
+    with _config_lock:
+        cfg = load_config()
+        if key not in cfg or cfg[key] != value:
+            cfg[key] = value
+            save_config(cfg)
+
+
 def remember_library(lib):
     if not lib:
         return

@@ -9,6 +9,11 @@ All notable changes to this project will be documented in this file.
 - **What's New (GUI):** The release notes open once after an update, and any time from Settings -> Network & App, where the daily check can also be switched off.
 - **Update Notice (CLI):** One line at startup when a newer version is out. It follows the same switch.
 
+### Fixed
+- **Choices Not Remembered (GUI):** The manga picker now remembers Upload as, the chapter naming mode with its custom regex and bracket option, the verify timeout and Skip verification, as it already did for language and threads. They are saved when you change them, not only on Continue. A language guessed from a folder name no longer replaces the one you chose, and in a queue of several series, each series keeps its own type and language.
+- **Stitch Double-Page Spreads (GUI):** The checkbox on the review screen is remembered. Saving it failed with an error before.
+- **Title Picker (GUI):** After applying a title to only some files of a naming pattern, the row shows the new title and how many files changed. It could keep showing the old one.
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

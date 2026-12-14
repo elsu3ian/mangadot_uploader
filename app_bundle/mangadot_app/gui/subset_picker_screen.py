@@ -262,8 +262,10 @@ class SubsetPickerScreen(QWidget):
 
     ROW_HEIGHT = 54
 
-    def _build_naming_row_widget(self, group_items):
-        representative = group_items[0]
+    def _build_naming_row_widget(self, group_items, changed=None):
+        """`changed`: the files a title was just applied to. One of them is
+        shown, so the choice is visible when it left out the group's first file."""
+        representative = (changed or group_items)[0]
         count = len(group_items)
         unit = "volume" if self.upload_type == "volume" else "chapter"
         unit_label = f"{unit}{'s' if count != 1 else ''}"
@@ -289,6 +291,8 @@ class SubsetPickerScreen(QWidget):
         example_label = QLabel()
         example_label.setProperty("role", "muted")
         full_example_text = f"e.g. {representative['filename']}"
+        if changed and len(changed) < count:
+            full_example_text = f"{len(changed)} of {count} changed, {full_example_text}"
         
         available = self._example_column_width()
         metrics = example_label.fontMetrics()
@@ -323,10 +327,10 @@ class SubsetPickerScreen(QWidget):
                 metrics = child.fontMetrics()
                 child.setText(metrics.elidedText(full_text, Qt.ElideMiddle, available))
 
-    def _add_naming_row(self, shape_key, group_items, row=None):
+    def _add_naming_row(self, shape_key, group_items, row=None, changed=None):
         list_item = QListWidgetItem()
         list_item.setData(Qt.UserRole, shape_key)
-        row_widget = self._build_naming_row_widget(group_items)
+        row_widget = self._build_naming_row_widget(group_items, changed)
         if row is None:
             self.naming_list.addItem(list_item)
         else:
@@ -386,7 +390,7 @@ class SubsetPickerScreen(QWidget):
 
         row = self.naming_list.row(list_item)
         self.naming_list.takeItem(row)
-        self._add_naming_row(shape_key, group_items, row=row)
+        self._add_naming_row(shape_key, group_items, row=row, changed=target_items)
 
     def collect_selected_files(self):
         mode = self.mode_group.checkedId()
