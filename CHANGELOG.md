@@ -5,19 +5,22 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- **In-App Updates (GUI):** The uploader checks GitHub for a new version at most once a day and shows a banner with What's new, Update and restart, Later and Skip this version. Updating downloads the new version, checks its signature, replaces the program files and opens the uploader again. If the new version does not start, the old one is put back. Chapters, settings, `runtime/` and `.venv/` are never touched, and an update never starts during an upload or optimizer run. Git checkouts and `.exe` builds get the notice and a link only. Versions up to 3.0.0 have no updater, so moving on from them takes one last manual download.
-- **What's New (GUI):** The release notes open once after an update, and any time with What's new above My uploads in the sidebar or from Settings -> Network & App. It shows the newest release, and Full changelog lists all versions. The daily check can be switched off in Settings.
-- **Clear Cache (GUI):** Settings -> Network & App -> Clear cache removes profile pictures, logs and the in-app browser's cache. Paused upload, upload history, reminders, settings and saved logins can be cleared there too. They are not ticked at first and need a confirmation.
-- **Update Notice (CLI):** One line at startup when a newer version is out. It follows the same switch.
+- **In-App Updates (GUI):** The uploader checks GitHub for a new version once a day and shows a banner. Click Update and restart and it downloads the new version, checks the signature, swaps the files and opens again. If the new version doesn't start, the old one comes back.
+  - Your chapters, settings, `runtime/` and `.venv/` are not touched. It won't update while an upload or the optimizer is running.
+  - Git checkouts and `.exe` builds only get the notice and a link.
+  - 3.0.0 and older don't have the updater, so you need to download this version by hand once.
+- **What's New (GUI):** New button above My uploads. Shows what changed in the newest release, and Full changelog shows every version. It also opens once after an update.
+- **Clear Cache (GUI):** No need to find the cache folder and delete it yourself anymore. Go to Settings -> Network & App -> Clear cache and tick what you want gone: temporary files, paused upload, upload history, reminders, settings or saved logins. Only temporary files are ticked by default.
+- **Update Notice (CLI):** Prints one line at startup when a new version is out.
 
 ### Fixed
-- **Uploads Stopping to Ask for a Token (GUI & CLI):** One refused request (HTTP 401/403, such as a Cloudflare block page) no longer stops the whole upload and marks the token invalid. The uploader now checks whether the login still works, then pauses briefly, lowers the number of parallel uploads and retries. You are only asked for a token when the login is really rejected or Cloudflare keeps challenging it. If uploads keep being refused while the login works, the upload pauses, says so, and lets you resume with the same token.
-- **Batch Completion (GUI & CLI):** The final "complete" call is retried after a passing 401/403 instead of being dropped.
-- **Optimizer Freeze (GUI):** Optimizing before an upload no longer gets stuck on the last archive with Continue locked, and one unreadable archive no longer stops the run (GUI & CLI).
-- **Pingo (GUI & CLI):** Archives with hundreds of pages no longer fail with "filename or extension is too long", archive paths can't write outside the temporary folder, and a pingo crash is reported as an error instead of "Skipped".
-- **Choices Not Remembered (GUI):** The manga picker now remembers Upload as, the chapter naming mode with its custom regex and bracket option, the verify timeout and Skip verification, as it already did for language and threads. They are saved when you change them, not only on Continue. A language guessed from a folder name no longer replaces the one you chose, and in a queue of several series, each series keeps its own type and language.
-- **Stitch Double-Page Spreads (GUI):** The checkbox on the review screen is remembered. Saving it failed with an error before.
-- **Title Picker (GUI):** After applying a title to only some files of a naming pattern, the row shows the new title and how many files changed. It could keep showing the old one.
+- **Uploads Stopping to Ask for a Token (GUI & CLI):** One 401/403 (like a Cloudflare block page) used to stop the whole upload and mark your token invalid. Now it checks if your login still works, waits a bit, uses fewer threads and tries again. You only get asked for a token when the login is really dead or Cloudflare won't stop blocking. If the login is fine but uploads keep getting refused, the upload pauses and you can resume with the same token.
+- **Batch Completion (GUI & CLI):** The last "complete" call is tried again after a 401/403 instead of being dropped.
+- **Optimizer Freeze (GUI):** Optimizing before an upload could get stuck on the last archive with Continue locked. Fixed. One broken archive also doesn't stop the rest anymore (GUI & CLI).
+- **Pingo (GUI & CLI):** Archives with hundreds of pages don't fail with "filename or extension is too long" anymore. Archive paths can't write outside the temp folder, and a pingo crash shows as an error instead of "Skipped".
+- **Choices Not Saved (GUI):** The manga picker forgot Upload as, chapter naming mode, custom regex, the bracket option, verify timeout and Skip verification. They are saved now, as soon as you change them. A language guessed from a folder name doesn't replace your own choice, and each series in a queue keeps its own type and language.
+- **Stitch Double-Page Spreads (GUI):** The checkbox on the review screen is saved now. Before, saving it failed with an error.
+- **Title Picker (GUI):** If you apply a title to only some files, the row now shows the new title and how many files changed. Sometimes it kept showing the old one.
 
 ## [3.0.0] - 2026-12-03
 

@@ -1,4 +1,4 @@
-# MangaDot Uploader — Desktop GUI (`app_bundle`)
+# MangaDot Uploader: Desktop GUI (`app_bundle`)
 
 Modular PySide6 desktop GUI for MangaDot Uploader **v3.0.0**.
 
@@ -15,10 +15,12 @@ Run `build_exe.bat` inside this folder. It provisions an isolated `.venv-build`,
 
 ## Runtime Data Location
 All persistent GUI state lives in the per-user app-data directory (`%LOCALAPPDATA%\MangaDotUploader\cache` on Windows; `$XDG_DATA_HOME/MangaDotUploader/cache` or `~/.local/share/MangaDotUploader/cache` on Linux; `~/Library/Application Support/MangaDotUploader/cache` on macOS) in SQLite WAL databases with automatic one-time migration from legacy `.json` files:
-- `uploader_state.db` — app settings, window geometry, paused upload resume & queue state, and Upload Tokens (shared with CLI `mangadot.py`).
-- `upload_history.db` — synced uploaded series history and per-series upload buckets.
-- `series_reminders.db` — recurring series reminders and notification lock state.
-- `image_manifest.db` — cached cover/thumbnail image index.
+- `uploader_state.db`: app settings, window geometry, paused upload resume & queue state, and Upload Tokens (shared with CLI `mangadot.py`).
+- `upload_history.db`: synced uploaded series history and per-series upload buckets.
+- `series_reminders.db`: recurring series reminders and notification lock state.
+- `image_manifest.db`: cached cover/thumbnail image index.
+
+To delete any of it, use Settings -> Network & App -> Clear cache.
 
 ## Running Tests
 From `app_bundle/`:
@@ -28,11 +30,11 @@ python -m unittest discover -s tests -t .
 The update tests also need `pip install cryptography`. For headless/CI environments, set `QT_QPA_PLATFORM=offscreen` and `PYTHONUTF8=1`. The tests use a temporary app-data folder, so your own settings are not touched.
 
 ## Architecture (`mangadot_app/`)
-- **Core modules:** `auth.py`, `batch_job.py`, `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `optimizer.py`, `parser.py`, `reminders.py`, `tokens.py`, `uploader.py`, `util.py`.
+- **Core modules:** `auth.py`, `batch_job.py`, `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `optimizer.py`, `parser.py`, `reminders.py`, `storage.py` (Clear cache), `tokens.py`, `uploader.py`, `util.py`.
 - **Updates:** `version.py` (the version, and the public key updates must be signed with), `updates.py` (check, download, verify, unpack), `ed25519.py` (signature check without extra packages), `update_helper.py` (the separate process that swaps the files while the app is closed, with rollback), `gui/update_ui.py` (banner and What's new).
 - **GUI screens & widgets (`mangadot_app/gui/`):**
   - `theme.py` (glass QSS + 14 live themes + Unicode font registration), `widgets.py` (`Card`, `FlowLayout`, `SeriesSwitcherBar`, `StatCard`, `rotating_glyph_frames`, etc.)
-  - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Upload & Optimizer, Network & Debugging + direct `My uploads` launch)
+  - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Upload & Optimizer, Network & Debugging + direct `My uploads` launch), `clear_cache_dialog.py`
   - `login_screen.py` & `web_login_dialog.py` (Upload Token primary auth + In-App `QtWebEngine` login & silent session refresh)
   - `picker_screen.py` & `multi_step_hosts.py` (single/multi-series folder browsing & drag-and-drop, MangaBaka creation, multi-series wizard hosts)
   - `group_config_dialog.py`, `folder_language_dialog.py`, `subset_picker_screen.py`, `title_review_screen.py`

@@ -38,7 +38,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ## Key Features (v3.0.0)
 
 ### Authentication & Anti-Bot Resilience
-- **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. Tokens are persisted in SQLite (`uploader_state.db`) and shared between the GUI and CLI.
+- **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. One refused request doesn't stop the upload: it checks your login, slows down and tries again. Tokens are persisted in SQLite (`uploader_state.db`) and shared between the GUI and CLI.
 - **In-App Browser Login & Optional Auto-Refresh (GUI)**: Self-contained `QtWebEngine` login dialog lets you sign in and pass Cloudflare checks directly inside the app without reading external browser profiles. Enable optional silent session auto-refresh to renew expired in-app sessions mid-upload automatically.
 - **Browser Cookie, CDP & Gecko Debug Login (CLI)**: Automatically reads active MangaDot cookies from Chrome, Firefox, Brave, Edge, Opera, Vivaldi, or Zen, with Chromium CDP mode and isolated Gecko debug-profile login (`-profile -no-remote`) for clearing Cloudflare challenges cleanly.
 - **Proxy & RFC 7807 Classification**: HTTP/SOCKS proxy support with optional TLS bypass (`--proxy-no-verify`), rotating debug HTTP logs (`api_requests.log`), and smart handling of `problem+json` 403 errors (`csrf_origin_missing` retry vs Cloudflare challenge vs 401 session expiry).
@@ -62,7 +62,10 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 - **My Uploads Hub & Upload Reminders**: Two-tab `My uploads` view (accessible anytime from the sidebar or Startup Settings -> Upload History):
   - **Uploaded series**: Syncs your library and site approval/pending/rejected stats via `/api/uploads/mine/series` with a live rotating sync icon, debounced search, and 100-row pagination.
   - **Reminders**: Schedule daily, interval, or weekday upload reminders with source links and Windows tray notifications when due.
-- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), image cache manifest (`image_manifest.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files. **Clear cache** in Settings -> Network & App removes temporary files, and the history, reminders, settings or logins you tick.
+- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), image cache manifest (`image_manifest.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files.
+- **Saved Choices**: The manga picker and review screen remember what you picked last time (type, language, threads, naming mode, verification and spread stitching).
+- **In-App Updates & What's New**: Tells you when a new version is out and can install it for you. What's new above `My uploads` shows the latest release and the full changelog.
+- **Clear Cache**: Settings -> Network & App -> Clear cache. Pick what to remove: temporary files, paused upload, upload history, reminders, settings or saved logins.
 
 ### CLI-Specific Features
 - **Rich Terminal Dashboard**: Live multi-bar progress display, animated spinners, real-time speed/ETA meters, and optional inline cover art via `chafa`.
@@ -86,12 +89,12 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 
 #### Updates
 
-The GUI looks for a new version at most once a day and shows a banner when there is one. **Update and restart** downloads it, checks that it was signed by this project, closes the uploader, replaces the program files and opens it again. If the new version does not start, the previous one is put back.
+The GUI checks for a new version once a day and shows a banner when there is one. Click **Update and restart** and it does the rest. If the new version doesn't start, the old one comes back.
 
-- Only program files are replaced. `runtime/`, `.venv/`, `chapters/`, your own files and `%LOCALAPPDATA%\MangaDotUploader` are left alone. The previous version's files are kept in `.update\backup`, and `.update\helper.log` says what happened.
-- **What's new** in the sidebar shows the newest release and the full changelog. **Check for updates** and the switch for the daily check are in Settings -> Network & App. The check sends no token, cookie or account data, and uses the proxy you entered.
-- Git checkouts (use `git pull`) and `.exe` builds only get the notice and a link.
-- Version 3.0.0 and older have no updater: download the next version by hand once.
+- Your chapters, settings, `runtime/`, `.venv/` and your own files are not touched. The old program files are kept in `.update\backup`, and the log is in `.update\helper.log`.
+- You can check by hand or turn off the daily check in Settings -> Network & App. No token, cookie or account data is sent, and it uses the proxy you entered.
+- If you cloned with git, use `git pull`. `.exe` builds only show a link to the new version.
+- 3.0.0 and older don't have the updater. Download the next version by hand once.
 
 ### 2. Manual Installation (Power Users / macOS / Linux)
 ```bash
@@ -174,43 +177,46 @@ Solo Leveling/
 
 ## Cutting a Release
 
-For the project owner. Pushing a tag runs [release.yml](.github/workflows/release.yml), which tests the code and creates the GitHub release with a program zip and a signed `latest.json`, the file installed copies look for.
+Only for the repo owner. Push a `v*` tag and [release.yml](.github/workflows/release.yml) runs the tests, builds the zip, signs it and makes the GitHub release.
 
 ### One-time setup: the signing key
 
-Installed copies only accept updates signed with your key. Until a public key is in `version.py`, releases cannot be built and the app only shows a link to the release page.
+The app only installs updates signed with your key.
 
 1. In a Command Prompt: `pip install cryptography`
-2. `python tools/release.py keygen --out "%USERPROFILE%\mangadot-signing-key.pem"`. This saves the private key outside the project and prints the public key.
+2. `python tools/release.py keygen --out "%USERPROFILE%\mangadot-signing-key.pem"`. The private key is saved there and the public key is printed.
 3. Put the printed `UPDATE_PUBLIC_KEYS` line in `app_bundle/mangadot_app/version.py` and commit it.
-4. Back up the private key somewhere safe and offline. If you lose it, installed copies can no longer update themselves and everyone needs a manual download. If someone else gets it, they can sign updates too.
-5. Give the key to GitHub, so releases are signed automatically. In the repository settings:
-   - Environments -> New environment, named `release`.
-   - Deployment branches and tags -> Selected branches and tags -> add a rule with ref type **Tag** and the pattern `v*`. Only release tags can then use the key.
-   - Environment secrets -> add `UPDATE_SIGNING_KEY` with the whole content of the key file, including the BEGIN and END lines. Do not add it as a repository secret, which every branch could read.
-   - Optional: turn on Required reviewers and add yourself, to approve each release before it is signed.
+4. Back up the private key somewhere offline. If you lose it, nobody can update from the app anymore. If someone steals it, they can sign updates as you.
+5. Add the key to GitHub, in the repo settings:
+   - Environments -> New environment, name it `release`.
+   - Deployment branches and tags -> Selected branches and tags -> add a **Tag** rule with the pattern `v*`.
+   - Environment secrets -> add `UPDATE_SIGNING_KEY` and paste the whole key file, with the BEGIN and END lines. Don't add it as a repository secret, every branch can read those.
+   - Optional: turn on Required reviewers and add yourself, then you approve each release before it gets signed.
 
-   Anyone who can push a `v*` tag can now get a release signed, so use two-factor login and be careful who gets write access. To sign on your own PC instead, leave the secret out: each release then waits as a draft (step 5 below).
+Anyone who can push a `v*` tag can get a release signed, so turn on two-factor login and be careful who gets write access. If you want to sign on your own PC, skip the secret. The release then stays a draft until you do step 5 below.
 
 ### Every release
 
-1. Set the new version in `app_bundle/mangadot_app/version.py` and in `mangadot.py` (`__version__` and the banner at the top), and update it in both README files.
-2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`. Users see this text under What's new.
+1. Change the version in `app_bundle/mangadot_app/version.py`, `mangadot.py` (`__version__` and the banner at the top) and both README files.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`. Users see this text in What's new.
 3. Commit, then run `python tools/release.py check --tag vX.Y.Z`.
-4. `git push`, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. Do not create the release on the GitHub website; the workflow does that.
-5. Only without the secret, when you sign on your PC: when the workflow is done, finish the draft release (with the [GitHub CLI](https://cli.github.com)):
+4. `git push`, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. Don't make the release on the GitHub website, the workflow does it.
+5. Only if you sign on your PC: wait for the workflow, then run this with the [GitHub CLI](https://cli.github.com). Use a new empty `dist` folder each time.
    ```bat
    gh release download vX.Y.Z --dir dist
    python tools/release.py sign --dir dist --key "%USERPROFILE%\mangadot-signing-key.pem"
    gh release upload vX.Y.Z dist\latest.json
    gh release edit vX.Y.Z --draft=false --latest
    ```
-   Use a new, empty `dist` folder each time.
 
-To withdraw a bad release, publish a fixed one with a higher version. Installed copies never go back to a lower version by themselves.
+If a release is bad, put out a fixed one with a higher version. The app never goes back to a lower version.
 
-## Credits & License
+## 🤝 Credits & Acknowledgments
 
-Originally forked from [@darwin-256/mangadot_uploader](https://github.com/darwin-256/mangadot_uploader) and expanded into MangaDot Uploader v3.0.0. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
+This project began as a fork of the original single-file CLI uploader created by [@darwin-256](https://github.com/darwin-256/mangadot_uploader). Their original script established the core approach this tool still builds on: browser-cookie session cloning, User-Agent spoofing to bypass Cloudflare, and resumable chunked uploads over the TUS protocol.
+
+Since then, the project has been substantially rewritten and extended: a full interactive terminal dashboard, mixed-group batching, ghost-chapter verification, homoglyph-safe filename parsing, an interactive title/number review pass, CDP-based cookie extraction for Chromium browsers, and a standalone desktop GUI application, among many other changes documented in the [changelog](https://github.com/elsu3ian/mangadot_uploader/blob/main/CHANGELOG.md).
+
+## License
 
 Distributed under the [MIT License](LICENSE).
