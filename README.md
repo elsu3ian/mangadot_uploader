@@ -8,17 +8,23 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 
 ### Desktop GUI
 
-![Settings and Theme Selector](docs/screenshots/gui-settings-themes.jpg)
-*Before-you-start Settings: manage Upload Tokens, proxies, auto-refresh, 14 live color themes, Upload History, and Dry Run mode.*
+![Settings](docs/screenshots/gui-settings-themes.jpg)
+*Settings: 14 color themes, Clear cache and updates. Tokens, proxy and the optimizer are here too.*
 
 ![Multi-Series Picker and Preview](docs/screenshots/gui-picker-queue.jpg)
-*Manga Picker: drop or browse multi-series folders, search MangaDot titles, and inspect covers, metadata, rating, and synopsis.*
+*Manga Picker: drop one or more series folders, search MangaDot and check the cover and details before you continue.*
 
 ![Review Before Uploading](docs/screenshots/gui-title-review.jpg)
-*Title & Number Review: inspect detected chapters across queued series, batch-clean titles, configure spreads, and reorder the queue.*
+*Review: fix titles and numbers for every series and change the upload order.*
 
 ![Live Multi-Series Upload Progress](docs/screenshots/gui-upload-progress.jpg)
-*Upload Progress: concurrent 20MB TUS uploads across your queued series with status filters, sorting controls, and per-chapter progress bars.*
+*Upload: every chapter has its own progress bar, speed and pause button.*
+
+![What's New](docs/screenshots/gui-whats-new.jpg)
+*What's new: the latest release, with the full changelog one click away.*
+
+![Clear Cache](docs/screenshots/gui-clear-cache.jpg)
+*Clear cache: tick what you want to remove.*
 
 ### Terminal CLI
 
