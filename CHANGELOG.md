@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **In-App Updates (GUI):** The uploader checks GitHub for a new version at most once a day and shows a banner with What's new, Update and restart, Later and Skip this version. Updating downloads the new version, checks its signature, replaces the program files and opens the uploader again. If the new version does not start, the old one is put back. Chapters, settings, `runtime/` and `.venv/` are never touched, and an update never starts during an upload or optimizer run. Git checkouts and `.exe` builds get the notice and a link only. Versions up to 3.0.0 have no updater, so moving on from them takes one last manual download.
+- **What's New (GUI):** The release notes open once after an update, and any time from Settings -> Network & App, where the daily check can also be switched off.
+- **Update Notice (CLI):** One line at startup when a newer version is out. It follows the same switch.
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

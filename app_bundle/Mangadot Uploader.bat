@@ -68,5 +68,6 @@ pause
 exit /b 1
 
 :run
-%PY_EXE% main.py %*
-if errorlevel 1 pause
+:: One line on purpose: cmd.exe reads this file from disk while it runs, and an
+:: in-app update may replace it before the app has closed.
+%PY_EXE% main.py %* & (if errorlevel 1 pause) & exit /b

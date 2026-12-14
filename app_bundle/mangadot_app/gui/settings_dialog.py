@@ -5,19 +5,22 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QCheckBox, QMessageBox, QGroupBox, QRadioButton, QSpinBox,
     QButtonGroup, QFrame, QGridLayout, QTabWidget, QWidget,
-    QListWidget, QListWidgetItem, QInputDialog, QComboBox
+    QListWidget, QListWidgetItem, QInputDialog, QComboBox, QScrollArea
 )
 
 from .. import config as config_mod
 from .. import debugging
 from .. import tokens
+from .. import updates
 from .. import util
+from .. import version
 from .widgets import (
     heading, hint_label, section_label, action_button,
     glyph_tile, ResponsiveRow, StatusPill
 )
 from . import theme, thread_is_running, workers
 from .theme import Color
+from .update_ui import UpdateBanner, controller, show_whats_new
 
 
 _TOKEN_STATUS_KIND = {
@@ -27,6 +30,20 @@ _TOKEN_STATUS_KIND = {
     "error": "danger",
     "unverified": "neutral",
 }
+
+
+class _TabScrollArea(QScrollArea):
+    """Asks for its content's full height, so it only scrolls on small screens."""
+
+    def __init__(self, content):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setWidget(content)
+
+    def sizeHint(self):
+        return self.widget().sizeHint()
 
 
 class StartupSettingsDialog(QDialog):
@@ -72,14 +89,19 @@ class StartupSettingsDialog(QDialog):
         self._token_op_in_flight = False
         self._threads = []
         self._workers = []
+        self._updates = None
+        self.update_banner = None
 
         self._build_ui()
         self._reload_tokens_ui()
+        if controller() is not None:
+            self.attach_updates(controller())
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(10)
+        self._outer_layout = outer
 
         outer.addWidget(heading(
             "Before we start",
@@ -154,11 +176,16 @@ class StartupSettingsDialog(QDialog):
         screen_geo = QGuiApplication.primaryScreen().availableGeometry()
         self.setFixedWidth(min(780, int(screen_geo.width() * 0.94)))
         self.adjustSize()
-        self.setFixedHeight(min(self.sizeHint().height(), int(screen_geo.height() * 0.92)))
+        self._fit_height()
 
         x = screen_geo.x() + (screen_geo.width() - self.width()) // 2
         y = screen_geo.y() + (screen_geo.height() - self.height()) // 2
         self.move(max(screen_geo.x(), x), max(screen_geo.y(), y))
+
+    def _fit_height(self):
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        self._outer_layout.activate()
+        self.setFixedHeight(min(self.sizeHint().height(), int(screen.availableGeometry().height() * 0.92)))
 
     def _build_tokens_tab(self):
         layout = QVBoxLayout(self.tokens_tab)
@@ -223,7 +250,8 @@ class StartupSettingsDialog(QDialog):
         layout.addWidget(self.token_list, 1)
 
     def _build_network_tab(self):
-        layout = QVBoxLayout(self.network_tab)
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 8, 4, 4)
         layout.setSpacing(10)
 
@@ -315,7 +343,33 @@ class StartupSettingsDialog(QDialog):
         app_layout.addLayout(win_row)
 
         layout.addWidget(app_group)
+
+        update_group = QGroupBox("UPDATES")
+        update_layout = QVBoxLayout(update_group)
+        update_layout.setContentsMargins(0, 0, 0, 0)
+        update_layout.setSpacing(8)
+        self.update_check_checkbox = QCheckBox("Check for new versions once a day")
+        self.update_check_checkbox.setToolTip("Asks GitHub for the newest version. No account or upload data is sent.")
+        self.update_check_checkbox.setChecked(updates.checks_enabled())
+        self.update_check_checkbox.setStyleSheet(self._dark_input_style)
+        update_layout.addWidget(self.update_check_checkbox)
+        update_row = QHBoxLayout()
+        update_row.setSpacing(10)
+        self.check_updates_button = action_button("Check for updates", "secondary", "sync")
+        self.check_updates_button.clicked.connect(self._on_check_updates)
+        self.check_updates_button.setEnabled(False)         # until attach_updates()
+        update_row.addWidget(self.check_updates_button)
+        self.whats_new_button = action_button("What's new", "secondary", "info")
+        self.whats_new_button.clicked.connect(lambda: show_whats_new(self))
+        update_row.addWidget(self.whats_new_button)
+        self.update_status_label = hint_label(f"You have version {version.__version__}.")
+        update_row.addWidget(self.update_status_label, 1)
+        update_layout.addLayout(update_row)
+        layout.addWidget(update_group)
         layout.addStretch(1)
+        tab_layout = QVBoxLayout(self.network_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.addWidget(_TabScrollArea(content))
 
     def _build_optimizer_tab(self):
         layout = QVBoxLayout(self.optimizer_tab)
@@ -615,6 +669,38 @@ class StartupSettingsDialog(QDialog):
             self._invalidate_cached_token_session()
             self._reload_tokens_ui()
 
+    # ---- Updates ----
+    def attach_updates(self, updater):
+        """Shows `updater`'s banner above the tabs and turns on the check button."""
+        self._updates = updater
+        self.update_banner = UpdateBanner(source=updater)
+        self._outer_layout.insertWidget(0, self.update_banner)
+        self.update_banner.height_changed.connect(self._fit_height)
+        self.check_updates_button.setEnabled(True)
+        updater.check_finished.connect(self._on_update_check_finished)
+        if not self.update_banner.isHidden():
+            self._fit_height()
+
+    def current_proxy(self):
+        """(proxy address or None, skip certificate checks), as typed right now."""
+        return self.proxy_input.text().strip() or None, self.no_verify_checkbox.isChecked()
+
+    def _on_check_updates(self):
+        self.check_updates_button.setEnabled(False)
+        self.update_status_label.setText("Checking\u2026")
+        self._updates.check_now(*self.current_proxy())
+        if not self._updates.checking:              # an update is already being downloaded
+            self._on_update_check_finished(self._updates.info, "")
+
+    def _on_update_check_finished(self, info, error):
+        self.check_updates_button.setEnabled(True)
+        if error:
+            self.update_status_label.setText(error)
+        elif info is not None:
+            self.update_status_label.setText(f"Version {info.version} is available, see the top of this window.")
+        else:
+            self.update_status_label.setText(f"You have the newest version ({version.__version__}).")
+
     # ---- Network / App helpers ----
     def _on_reset_window_size(self):
         config_mod.clear_window_geometry()
@@ -671,6 +757,7 @@ class StartupSettingsDialog(QDialog):
             self.token_name_input, self.token_secret_input,
             self.proxy_input, self.no_verify_checkbox, self.debug_checkbox,
             self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo,
+            self.update_check_checkbox,
             self.radio_disabled, self.radio_chained, self.radio_standalone,
             self.pingo_cb, self.replace_cb, self.lossy_cb,
             self.jpeg_spin, self.webp_spin, self.threads_spin,
@@ -733,6 +820,9 @@ class StartupSettingsDialog(QDialog):
         config_mod.set_skip_profile_screen(self.skip_profile_screen)
         self.auto_refresh_web_session = self.auto_refresh_web_checkbox.isChecked()
         config_mod.set_auto_refresh_web_session(self.auto_refresh_web_session)
+        updates.set_checks_enabled(self.update_check_checkbox.isChecked())
+        if self._updates is not None:
+            self._updates.settings_confirmed(*self.current_proxy())
         if hasattr(self, "theme_combo") and self.theme_combo.currentData():
             self.theme_id = str(self.theme_combo.currentData())
             config_mod.set_theme(self.theme_id)

@@ -1,4 +1,9 @@
 """MangaDot Uploader - GUI entry point."""
+if __name__ == "__main__":
+    # Before PySide6 is loaded: an update may be replacing it right now.
+    from mangadot_app import update_helper
+    update_helper.guard_startup()
+
 import os
 import sys
 import time
@@ -26,6 +31,7 @@ from mangadot_app.gui.folder_language_dialog import FolderLanguageDialog
 from mangadot_app.gui.title_review_screen import TitleReviewScreen
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui.update_ui import UpdateBanner
 from mangadot_app.gui.optimizer_progress_screen import OptimizerProgressScreen
 from mangadot_app.gui.summary_screen import SummaryScreen
 from mangadot_app.gui.multi_step_hosts import (
@@ -299,6 +305,9 @@ class MainWindow(QMainWindow):
         # right: the current screen
         content = QVBoxLayout()
         content.setContentsMargins(10, 6, 10, 4)
+        # Not part of the stack: it stays while screens change or are rebuilt.
+        self.update_banner = UpdateBanner()
+        content.addWidget(self.update_banner)
         self.stack = QStackedWidget()
         content.addWidget(self.stack, 1)
         outer_layout.addLayout(content, 1)
@@ -507,6 +516,24 @@ class MainWindow(QMainWindow):
                 widget = self.stack.widget(0)
                 self.stack.removeWidget(widget)
                 widget.deleteLater()
+
+    def busy_reason(self):
+        """What must not be interrupted by an update right now ('' when nothing)."""
+        uploads = [self.upload_progress_screen]
+        multi = self.multi_upload_screen
+        if multi is not None and shiboken6.isValid(multi):
+            uploads += multi.findChildren(UploadProgressScreen)
+        for screen in uploads:
+            if screen is None or not shiboken6.isValid(screen):
+                continue
+            threads = [screen._thread, *screen._inline_resume_threads]
+            if screen._upload_running or any(t is not None and thread_is_running(t) for t in threads):
+                return "An upload is running. Update when it has finished."
+        optimizer = self.optimizer_screen
+        if optimizer is not None and shiboken6.isValid(optimizer):
+            if optimizer._thread is not None and thread_is_running(optimizer._thread):
+                return "The optimizer is running. Update when it has finished."
+        return ""
 
     def closeEvent(self, event):
         timer = getattr(self, "_resize_save_timer", None)
@@ -1644,6 +1671,26 @@ def _wire_app_lifecycle(app, settings, notifier=None):
     settings.finished.connect(_on_settings_closed_without_confirm)
 
 
+def _wire_updates(app, settings):
+    """Creates the update controller and connects it to Settings and to the open windows."""
+    from mangadot_app.gui.update_ui import UpdateController
+
+    def _busy_reason():
+        return next((reason for w in list(app._open_windows) if (reason := w.busy_reason())), "")
+
+    def _quit_for_update():
+        for w in list(app._open_windows):
+            w.close()
+        settings.close()
+        app.quit()
+
+    updater = UpdateController(app, busy_reason=_busy_reason, quit_app=_quit_for_update)
+    app._update_controller = updater
+    app.aboutToQuit.connect(updater.stop)
+    settings.attach_updates(updater)
+    return updater
+
+
 def main():
     _hide_child_consoles()
     _install_fault_handler()
@@ -1693,7 +1740,17 @@ def main():
     # second manga.
     settings = StartupSettingsDialog(stay_open_on_accept=True)
     _wire_app_lifecycle(app, settings, notifier=app._reminder_notifier)
+    updater = _wire_updates(app, settings)
     settings.show()
+
+    def _once_running():
+        from mangadot_app import update_helper, version
+        from mangadot_app.gui.update_ui import show_startup_news
+        update_helper.report_started(version.__version__)
+        updater.start()
+        show_startup_news(settings)
+
+    QTimer.singleShot(0, _once_running)
 
     sys.exit(app.exec())
 

@@ -72,6 +72,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 
 - **`mangadot.py`**: Standalone terminal CLI uploader with PEP 723 metadata for zero-setup `uv run mangadot.py`.
 - **`app_bundle/`**: Modular PySide6 desktop GUI source tree (`main.py`, `mangadot_app/`, `tests/`), `MangaDot Uploader.spec`, `build_exe.bat`, and bundled `pingo.exe`.
+- **`tools/release.py`**: Builds and signs releases (see [Cutting a Release](#cutting-a-release)).
 - **`Setup_Runtime.bat`**: 1-click provisioner that sets up `.venv` (if Python 3.12+ exists) or downloads an isolated portable Python 3.12 runtime into `runtime/` and installs CLI + GUI dependencies.
 - **`Start MangaDot GUI.bat`**: 1-click launcher for the desktop GUI.
 - **`Run MangaDot Uploader.bat`**: Smart launcher for the CLI (`uv` -> `runtime/` -> `.venv` -> system Python).
@@ -82,6 +83,15 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 1. Clone or download this repository.
 2. Double-click **`Start MangaDot GUI.bat`** (GUI) or **`Run MangaDot Uploader.bat`** (CLI), or run **`Setup_Runtime.bat`** directly.
 3. On first launch, confirm automatic setup to create an isolated `.venv` or download a portable Python 3.12 runtime into `runtime/`.
+
+#### Updates
+
+The GUI looks for a new version at most once a day and shows a banner when there is one. **Update and restart** downloads it, checks that it was signed by this project, closes the uploader, replaces the program files and opens it again. If the new version does not start, the previous one is put back.
+
+- Only program files are replaced. `runtime/`, `.venv/`, `chapters/`, your own files and `%LOCALAPPDATA%\MangaDotUploader` are left alone. The previous version's files are kept in `.update\backup`, and `.update\helper.log` says what happened.
+- **Check for updates**, **What's new** and the switch for the daily check are in Settings -> Network & App. The check sends no token, cookie or account data, and uses the proxy you entered.
+- Git checkouts (use `git pull`) and `.exe` builds only get the notice and a link.
+- Version 3.0.0 and older have no updater: download the next version by hand once.
 
 ### 2. Manual Installation (Power Users / macOS / Linux)
 ```bash
@@ -161,6 +171,39 @@ Solo Leveling/
 | `--proxy-no-verify` | Disable SSL certificate verification for TLS-intercepting proxies. |
 | `--debug` | Log HTTP request/response traffic to rotating `api_requests.log`. |
 | `--refresh-uv-cache` | Clear `uv`'s cached environment and re-resolve PEP 723 dependencies. |
+
+## Cutting a Release
+
+For the project owner. Pushing a tag runs [release.yml](.github/workflows/release.yml), which tests the code and creates the GitHub release with a program zip and a signed `latest.json`, the file installed copies look for.
+
+### One-time setup: the signing key
+
+Installed copies only accept updates signed with your key. Until a public key is in `version.py`, releases cannot be built and the app only shows a link to the release page.
+
+1. In a Command Prompt: `pip install cryptography`
+2. `python tools/release.py keygen --out "%USERPROFILE%\mangadot-signing-key.pem"`. This saves the private key outside the project and prints the public key.
+3. Put the printed `UPDATE_PUBLIC_KEYS` line in `app_bundle/mangadot_app/version.py` and commit it.
+4. Back up the private key somewhere safe and offline. If you lose it, installed copies can no longer update themselves and everyone needs a manual download. If someone else gets it, they can sign updates too.
+5. Choose how to sign:
+   - **On your PC (safer):** do nothing else. The key never leaves your computer, and each release waits as a draft until you sign it.
+   - **On GitHub (automatic):** add the whole content of the key file as a repository secret named `UPDATE_SIGNING_KEY` (Settings -> Secrets and variables -> Actions). Anyone who can push to the repository or change its workflows can then get releases signed.
+
+### Every release
+
+1. Set the new version in `app_bundle/mangadot_app/version.py` and in `mangadot.py` (`__version__` and the banner at the top), and update it in both README files.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`. Users see this text under What's new.
+3. Commit, then run `python tools/release.py check --tag vX.Y.Z`.
+4. `git push`, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. Do not create the release on the GitHub website; the workflow does that.
+5. Only when you sign on your PC: when the workflow is done, finish the draft release (with the [GitHub CLI](https://cli.github.com)):
+   ```bat
+   gh release download vX.Y.Z --dir dist
+   python tools/release.py sign --dir dist --key "%USERPROFILE%\mangadot-signing-key.pem"
+   gh release upload vX.Y.Z dist\latest.json
+   gh release edit vX.Y.Z --draft=false --latest
+   ```
+   Use a new, empty `dist` folder each time.
+
+To withdraw a bad release, publish a fixed one with a higher version. Installed copies never go back to a lower version by themselves.
 
 ## Credits & License
 

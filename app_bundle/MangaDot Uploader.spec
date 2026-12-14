@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('mangadot_app/assets', 'mangadot_app/assets'), ('pingo.exe', '.')]
+datas = [('mangadot_app/assets', 'mangadot_app/assets'), ('pingo.exe', '.'), ('../CHANGELOG.md', '.')]
 binaries = []
 hiddenimports = [
     'PySide6.QtWebEngineCore',

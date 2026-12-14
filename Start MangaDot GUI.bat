@@ -2,16 +2,20 @@
 title MangaDot Uploader GUI
 cd /d "%~dp0"
 
+:: Each start line below is followed by "exit /b" in the same ( ) block on purpose.
+:: cmd.exe reads this file from disk while it runs, and an in-app update may
+:: replace it, so nothing after the app has closed may be read from the file.
+
 :: 1. Check local standalone runtime
 if exist "%~dp0runtime\python.exe" (
     "%~dp0runtime\python.exe" "app_bundle\main.py" %*
-    goto :done
+    exit /b
 )
 
 :: 2. Check local virtualenv
 if exist "%~dp0.venv\Scripts\python.exe" (
     "%~dp0.venv\Scripts\python.exe" "app_bundle\main.py" %*
-    goto :done
+    exit /b
 )
 
 :: 3. Check system Python with all GUI dependencies (Python 3.12+)
@@ -21,7 +25,7 @@ if not errorlevel 1 (
     py -3.12 -c "%GUI_DEP_CHECK%" >nul 2>&1
     if not errorlevel 1 (
         py -3.12 "app_bundle\main.py" %*
-        goto :done
+        exit /b
     )
 )
 
@@ -30,7 +34,7 @@ if not errorlevel 1 (
     python -c "%GUI_DEP_CHECK%" >nul 2>&1
     if not errorlevel 1 (
         python "app_bundle\main.py" %*
-        goto :done
+        exit /b
     )
 )
 
@@ -51,12 +55,10 @@ if /i "%DO_SETUP%"=="Y" (
     call "%~dp0Setup_Runtime.bat"
     if exist "%~dp0runtime\python.exe" (
         "%~dp0runtime\python.exe" "app_bundle\main.py" %*
-        goto :done
+        exit /b
     )
     if exist "%~dp0.venv\Scripts\python.exe" (
         "%~dp0.venv\Scripts\python.exe" "app_bundle\main.py" %*
-        goto :done
+        exit /b
     )
 )
-
-:done
