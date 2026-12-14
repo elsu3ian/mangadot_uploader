@@ -1370,6 +1370,7 @@ class PickerScreen(QWidget):
 
         self.upload_type_combo = QComboBox()
         self.upload_type_combo.addItems(["chapter", "volume"])
+        self.upload_type_combo.setCurrentIndex(max(0, self.upload_type_combo.findText(str(cfg.get("upload_type", "chapter")))))
         self.upload_type_combo.currentTextChanged.connect(self._on_upload_type_changed)
         self.upload_type_combo.setStyleSheet(self._dark_input_style)
         self.upload_type_combo.setMinimumWidth(140)
@@ -1425,6 +1426,7 @@ class PickerScreen(QWidget):
             self.thread_spinner.setValue(int(saved_threads))
         except (ValueError, TypeError):
             self.thread_spinner.setValue(6)
+        self.thread_spinner.valueChanged.connect(lambda v: config_mod.remember_setting_force("threads", v))
 
         self.thread_unlock_cb = QCheckBox("Unlock up to 90")
         self.thread_unlock_cb.setStyleSheet(self._compact_checkbox_style())
@@ -1446,7 +1448,11 @@ class PickerScreen(QWidget):
 
         self.timeout_spinner = QSpinBox()
         self.timeout_spinner.setRange(1, 300)
-        self.timeout_spinner.setValue(60)
+        try:
+            self.timeout_spinner.setValue(int(cfg.get("verify_timeout", 60)))
+        except (ValueError, TypeError):
+            self.timeout_spinner.setValue(60)
+        self.timeout_spinner.valueChanged.connect(lambda v: config_mod.remember_setting_force("verify_timeout", v))
         self.timeout_spinner.setSuffix(" s")
         self.timeout_spinner.setStyleSheet(self._dark_input_style)
         self.timeout_spinner.setFixedWidth(84)
@@ -1460,9 +1466,9 @@ class PickerScreen(QWidget):
             "“Verification timeout reached” failures on large batches, but a file that "
             "silently failed server-side won't be caught here — double check the manga page after."
         )
-        self.skip_verify_cb.setChecked(False)
+        self.skip_verify_cb.setChecked(bool(cfg.get("skip_verification", False)))
         self.skip_verify_cb.toggled.connect(self._on_skip_verify_toggled)
-        self.timeout_spinner.setEnabled(True)
+        self.timeout_spinner.setEnabled(not self.skip_verify_cb.isChecked())
 
         def _field_label(text):
             lb = QLabel(text)
@@ -1503,7 +1509,6 @@ class PickerScreen(QWidget):
         for i, rb in enumerate((self.radio_preset, self.radio_extract, self.radio_advanced)):
             self.naming_group.addButton(rb, i)
             mode_col.addWidget(rb)
-        self.naming_group.idClicked.connect(self._on_naming_mode_changed)
         self.naming_card.addLayout(mode_col)
 
         self.naming_hint = hint_label(
@@ -1531,7 +1536,11 @@ class PickerScreen(QWidget):
         self.strip_groups_cb = QCheckBox("Strip bracket/parenthesis groups before detection")
         adv_layout.addWidget(self.strip_groups_cb)
 
-        self.advanced_panel.setVisible(False)
+        self.regex_input.setText(str(cfg.get("custom_regex") or ""))
+        self.regex_input.editingFinished.connect(self._remember_regex)
+        self.strip_groups_cb.setChecked(bool(cfg.get("strip_title_groups", False)))
+        self.strip_groups_cb.toggled.connect(lambda v: config_mod.remember_setting_force("strip_title_groups", v))
+
         self.naming_card.addWidget(self.advanced_panel)
         self.naming_card.layout().addStretch(1)
 
@@ -1539,6 +1548,15 @@ class PickerScreen(QWidget):
         options_row.addWidget(config_card, 1)
         options_row.addWidget(self.naming_card, 1)
         outer.addWidget(options_row)
+
+        # Only now: showing a panel that has no parent yet opens it as a window.
+        saved_naming = cfg.get("chapter_naming_mode")
+        if saved_naming not in (0, 1, 2):
+            saved_naming = 1
+        self.naming_group.button(saved_naming).setChecked(True)
+        self._on_naming_mode_changed(saved_naming)
+        self.naming_group.idToggled.connect(self._on_naming_toggled)
+        self.naming_card.setVisible(self.upload_type_combo.currentText() != "volume")
 
         # ---- Footer: always visible under the scrolling page ----
         self.footer = FooterBar("Next: check the chapter list and the group credit.")
@@ -1556,6 +1574,14 @@ class PickerScreen(QWidget):
 
     def _sync_results_empty(self, *_):
         self._results_stack.setCurrentIndex(1 if self.results_list.count() else 0)
+
+    def _remember_regex(self):
+        config_mod.remember_setting_force("custom_regex", self.regex_input.text().strip())
+
+    def _on_naming_toggled(self, idx, checked):
+        if checked:
+            self._on_naming_mode_changed(idx)
+            config_mod.remember_setting_force("chapter_naming_mode", idx)
 
     def _on_naming_mode_changed(self, idx):
         self.advanced_panel.setVisible(idx == 2)
@@ -1596,12 +1622,14 @@ class PickerScreen(QWidget):
             if self.thread_spinner.value() > self.THREAD_CAP_SAFE:
                 self.thread_spinner.setValue(self.THREAD_CAP_SAFE)
             self.thread_warning_label.setVisible(False)
+        config_mod.remember_setting_force("threads_unlocked", bool(checked))
 
     def _on_skip_verify_toggled(self, checked):
         # Verify timeout is meaningless once verification itself is
         # skipped - grey the spinner out rather than leaving a
         # now-inert control sitting there looking editable.
         self.timeout_spinner.setEnabled(not checked)
+        config_mod.remember_setting_force("skip_verification", bool(checked))
 
     def _compact_checkbox_style(self) -> str:
         """Smaller indicator box + smaller, dimmer, two-line label text
@@ -1672,18 +1700,28 @@ class PickerScreen(QWidget):
     def _on_upload_type_changed(self, text):
         is_volume = text == "volume"
         self.naming_card.setVisible(not is_volume)
-        if not getattr(self, "_suppress_job_sync", False) and self._series_jobs:
-            job = self._current_job()
-            if job is not None:
-                job.upload_type = text
-                self._refresh_series_bar()
+        if getattr(self, "_suppress_job_sync", False):
+            return
+        if not self._series_jobs:
+            config_mod.remember_setting_force("upload_type", text)
+            return
+        job = self._current_job()
+        if job is not None:
+            job.upload_type = text
+            self._refresh_series_bar()
 
     def _on_lang_changed(self, *_):
-        if not getattr(self, "_suppress_job_sync", False) and self._series_jobs:
-            job = self._current_job()
-            if job is not None:
-                job.language = self._current_lang_code()
-                self._refresh_series_bar()
+        """Only the user gets here: a language guessed from the folder name is
+        applied with signals blocked, so it never replaces the saved one."""
+        if getattr(self, "_suppress_job_sync", False):
+            return
+        if not self._series_jobs:
+            config_mod.remember_setting_force("language", self._current_lang_code())
+            return
+        job = self._current_job()
+        if job is not None:
+            job.language = self._current_lang_code()
+            self._refresh_series_bar()
 
     def _current_chapter_naming(self):
         idx = self.naming_group.checkedId()
@@ -2343,16 +2381,12 @@ class PickerScreen(QWidget):
         strip_groups = self.strip_groups_cb.isChecked() if self.radio_advanced.isChecked() else False
         verify_timeout = self.timeout_spinner.value()
         skip_verification = self.skip_verify_cb.isChecked()
+        self._remember_regex()
 
         if self._series_jobs:
             self._save_active_job_ui()
             if not all(j.is_matched and os.path.isdir(j.folder) for j in self._series_jobs):
                 return
-            cfg = config_mod.load_config()
-            cfg["threads"] = threads
-            cfg["threads_unlocked"] = self.thread_unlock_cb.isChecked()
-            config_mod.save_config(cfg)
-
             naming = self._current_chapter_naming()
             self.stop_background_work()
             self.multi_picker_finished.emit(
@@ -2371,12 +2405,6 @@ class PickerScreen(QWidget):
             return
 
         lang = self._current_lang_code()
-
-        cfg = config_mod.load_config()
-        cfg["language"] = lang
-        cfg["threads"] = threads
-        cfg["threads_unlocked"] = self.thread_unlock_cb.isChecked()
-        config_mod.save_config(cfg)
 
         upload_type = self.upload_type_combo.currentText()
         chapter_naming = self._current_chapter_naming() if upload_type == "chapter" else "extract"

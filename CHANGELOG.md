@@ -4,11 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **In-App Updates (GUI):** The uploader checks GitHub for a new version at most once a day and shows a banner with What's new, Update and restart, Later and Skip this version. Updating downloads the new version, checks its signature, replaces the program files and opens the uploader again. If the new version does not start, the old one is put back. Chapters, settings, `runtime/` and `.venv/` are never touched, and an update never starts during an upload or optimizer run. Git checkouts and `.exe` builds get the notice and a link only. Versions up to 3.0.0 have no updater, so moving on from them takes one last manual download.
+- **What's New (GUI):** The release notes open once after an update, and any time with What's new above My uploads in the sidebar or from Settings -> Network & App. It shows the newest release, and Full changelog lists all versions. The daily check can be switched off in Settings.
+- **Clear Cache (GUI):** Settings -> Network & App -> Clear cache removes profile pictures, logs and the in-app browser's cache. Paused upload, upload history, reminders, settings and saved logins can be cleared there too. They are not ticked at first and need a confirmation.
+- **Update Notice (CLI):** One line at startup when a newer version is out. It follows the same switch.
+
 ### Fixed
 - **Uploads Stopping to Ask for a Token (GUI & CLI):** One refused request (HTTP 401/403, such as a Cloudflare block page) no longer stops the whole upload and marks the token invalid. The uploader now checks whether the login still works, then pauses briefly, lowers the number of parallel uploads and retries. You are only asked for a token when the login is really rejected or Cloudflare keeps challenging it. If uploads keep being refused while the login works, the upload pauses, says so, and lets you resume with the same token.
 - **Batch Completion (GUI & CLI):** The final "complete" call is retried after a passing 401/403 instead of being dropped.
 - **Optimizer Freeze (GUI):** Optimizing before an upload no longer gets stuck on the last archive with Continue locked, and one unreadable archive no longer stops the run (GUI & CLI).
 - **Pingo (GUI & CLI):** Archives with hundreds of pages no longer fail with "filename or extension is too long", archive paths can't write outside the temporary folder, and a pingo crash is reported as an error instead of "Skipped".
+- **Choices Not Remembered (GUI):** The manga picker now remembers Upload as, the chapter naming mode with its custom regex and bracket option, the verify timeout and Skip verification, as it already did for language and threads. They are saved when you change them, not only on Continue. A language guessed from a folder name no longer replaces the one you chose, and in a queue of several series, each series keeps its own type and language.
+- **Stitch Double-Page Spreads (GUI):** The checkbox on the review screen is remembered. Saving it failed with an error before.
+- **Title Picker (GUI):** After applying a title to only some files of a naming pattern, the row shows the new title and how many files changed. It could keep showing the old one.
 
 ## [3.0.0] - 2026-12-03
 

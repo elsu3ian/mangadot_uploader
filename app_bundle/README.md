@@ -25,10 +25,11 @@ From `app_bundle/`:
 ```bash
 python -m unittest discover -s tests -t .
 ```
-(For headless/CI environments on Windows, set `QT_QPA_PLATFORM=offscreen` and isolate `LOCALAPPDATA`, `APPDATA`, and `TEMP` to a temp folder.)
+The update tests also need `pip install cryptography`. For headless/CI environments, set `QT_QPA_PLATFORM=offscreen` and `PYTHONUTF8=1`. The tests use a temporary app-data folder, so your own settings are not touched.
 
 ## Architecture (`mangadot_app/`)
 - **Core modules:** `auth.py`, `batch_job.py`, `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `optimizer.py`, `parser.py`, `reminders.py`, `tokens.py`, `uploader.py`, `util.py`.
+- **Updates:** `version.py` (the version, and the public key updates must be signed with), `updates.py` (check, download, verify, unpack), `ed25519.py` (signature check without extra packages), `update_helper.py` (the separate process that swaps the files while the app is closed, with rollback), `gui/update_ui.py` (banner and What's new).
 - **GUI screens & widgets (`mangadot_app/gui/`):**
   - `theme.py` (glass QSS + 14 live themes + Unicode font registration), `widgets.py` (`Card`, `FlowLayout`, `SeriesSwitcherBar`, `StatCard`, `rotating_glyph_frames`, etc.)
   - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Upload & Optimizer, Network & Debugging + direct `My uploads` launch)

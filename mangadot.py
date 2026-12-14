@@ -206,6 +206,9 @@ if "--refresh-uv-cache" in sys.argv:
 # ⚙️  DEPENDENCY CHECK
 # ==============================================================================
 
+__version__ = "3.0.0"  # keep equal to app_bundle/mangadot_app/version.py (a test checks this)
+APP_RELEASES_URL = "https://github.com/elsu3ian/mangadot_uploader/releases"
+
 REQUIRED_PACKAGES = {
     "requests":         "2.34.2",
     "rookiepy":         "0.5.6",
@@ -3703,6 +3706,68 @@ def _check_for_updates():
         # doesn't cause retries every single run.
         cfg["last_update_check"] = now
         save_config(cfg)
+
+def _join_update_lock():
+    """Marks the CLI as running from this folder, so the GUI's updater does not
+    replace files or packages under an upload. Does nothing for a lone mangadot.py."""
+    root = Path(__file__).resolve().parent
+    helper_path = root / "app_bundle" / "mangadot_app" / "update_helper.py"
+    if (root / ".git").exists() or not helper_path.is_file():
+        return
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_mangadot_update_helper", helper_path)
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        helper.register_instance(root)
+        updating = helper.helper_running(root)
+    except Exception as e:
+        logging.debug("_join_update_lock: %s", e)
+        return
+    if updating:
+        print("  An update is being installed right now. Start the CLI again in a moment.")
+        sys.exit(0)
+
+def _app_update_checks_enabled():
+    """The "Check for new versions" switch in the GUI's Settings (on by default)."""
+    try:
+        conn = sqlite3.connect(f"{Path(TOKENS_PATH).resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            row = conn.execute(
+                "SELECT value_json FROM kv_store WHERE namespace = 'config' AND key = '__doc__'").fetchone()
+        finally:
+            conn.close()
+        return bool(json.loads(row[0]).get("update_check_enabled", True)) if row else True
+    except Exception:
+        return True
+
+def _notify_new_version(proxy=None, proxy_no_verify=False):
+    """One line when a newer MangaDot Uploader is out. Asks GitHub at most once a
+    day, sends no token, cookie or saved login, and stays silent on any problem.
+    Only a plain version number is taken from the answer, so nothing else in it
+    can reach the terminal (the GUI's updater is what verifies the signature)."""
+    if not _app_update_checks_enabled():
+        return
+    cfg = load_config()
+    now = time.time()
+    last = cfg.get("app_update_checked")
+    if not isinstance(last, (int, float)) or not 0 <= now - last < 24 * 3600:
+        try:
+            session = requests.Session()
+            session.trust_env = False  # no .netrc login; the system proxy is applied below instead
+            url = f"{APP_RELEASES_URL}/latest/download/latest.json"
+            proxies = {"http": proxy, "https": proxy} if proxy else requests.utils.get_environ_proxies(url)
+            resp = session.get(url, proxies=proxies, timeout=3, verify=not (proxy and proxy_no_verify),
+                               headers={"User-Agent": "MangaDot-Uploader"})
+            if resp.status_code == 200:
+                cfg["app_update_latest"] = str(json.loads(resp.json()["signed"])["version"])[:20]
+        except Exception as e:
+            logging.debug("_notify_new_version: %s", type(e).__name__)
+        cfg["app_update_checked"] = now
+        save_config(cfg)
+    latest = str(cfg.get("app_update_latest") or "")
+    if re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){2}", latest) and _version_lt(__version__, latest):
+        print(f"  MangaDot Uploader {latest} is available (you have {__version__}): {APP_RELEASES_URL}/latest")
 
 def _get_picker_style():
     """Ask (once) whether the user prefers the range-based picker (type e.g.
@@ -8386,7 +8451,9 @@ def main():
     resolved_optimize_threads = args.optimize_threads if args.optimize_threads is not None else int(saved_config.get("optimize_threads", 4))
     resolved_pingo = args.pingo if args.pingo is not None else bool(saved_config.get("pingo", False))
 
+    _join_update_lock()
     _check_for_updates()
+    _notify_new_version(resolved_proxy, resolved_proxy_no_verify)
 
     # resolved_proxy already computed above
 
