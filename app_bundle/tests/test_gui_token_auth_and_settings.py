@@ -196,7 +196,7 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
             up._on_batch_event("session_expired", {"status_code": 401, "is_cf_challenge": False, "reason": "HTTP 401"})
 
             class _FakeRecoveryDlg:
-                def __init__(self, session, status_code=None, is_cf_challenge=False, parent=None):
+                def __init__(self, session, status_code=None, is_cf_challenge=False, parent=None, login_ok=False):
                     tokens.apply_token_to_session(session, token_id=t_new["id"])
                     self.recovered_auth = {
                         "auth_mode": "token",
@@ -265,6 +265,54 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
                 up._finish_upload_after_flush(["ch01.cbz"], True, {})
 
             self.assertEqual(tokens.get_token(t["id"])["status"], "cf_challenge")
+        finally:
+            up.close()
+
+    def test_refused_uploads_with_a_working_login_keep_the_token_status(self):
+        from PySide6.QtWidgets import QLabel
+        from mangadot_app.gui.upload_progress_screen import _MidUploadAuthRecoveryDialog
+
+        secret = "mdot_ok_token_secret_4444"
+        t = tokens.add_token("OkTok", secret, verify=False)
+        tokens.set_active_token_id(t["id"])
+
+        sess = config_mod and tokens and __import__("requests").Session()
+        tokens.apply_token_to_session(sess, token_id=t["id"])
+        files = [{
+            "filepath": r"C:\comics\ch01.cbz",
+            "filename": "ch01.cbz",
+            "number": 1.0,
+            "title": "Ch 1",
+            "size": 1024,
+            "language": "en",
+        }]
+        with patch("mangadot_app.gui.upload_progress_screen._UploadWorker.run", lambda self: None):
+            up = UploadProgressScreen(files, sess, 42, [], "chapter", "en", None, 1)
+        try:
+            up._upload_running = False
+            up.stop_background_work()
+            up._pause_requested = False
+            up._on_batch_event("session_expired", {"status_code": 401, "login_ok": True, "reason": "x"})
+
+            shown = {}
+
+            class _CancelDlg:
+                def __init__(self, *a, **kw):
+                    self.recovered_auth = None
+                    shown.update(kw)
+                def exec(self):
+                    return QDialog.Rejected
+
+            with patch("mangadot_app.gui.upload_progress_screen._MidUploadAuthRecoveryDialog", _CancelDlg):
+                up._finish_upload_after_flush(["ch01.cbz"], True, {})
+
+            self.assertEqual(tokens.get_token(t["id"])["status"], t["status"])
+            self.assertTrue(shown["login_ok"])
+            dlg = _MidUploadAuthRecoveryDialog(sess, status_code=401, login_ok=True)
+            text = " ".join(w.text() for w in dlg.findChildren(QLabel))
+            dlg.close()
+            self.assertIn("login is still valid", text)
+            self.assertNotIn("revoked", text)
         finally:
             up.close()
 

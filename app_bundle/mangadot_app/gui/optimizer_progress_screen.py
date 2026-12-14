@@ -1,4 +1,6 @@
 """Optimizer progress and summary screen."""
+import logging
+import os
 import time
 
 import shiboken6
@@ -80,7 +82,13 @@ class _OptimizationWorker(workers.AbortableWorker):
                     for f in futures:
                         f.cancel()
                     break
-                res = future.result()
+                try:
+                    res = future.result()
+                except Exception as e:
+                    # One unreadable archive (e.g. password-protected) must not kill
+                    # this worker: finished would never fire and Continue stay locked.
+                    logging.exception("optimizer failed on %s", futures[future])
+                    res = {"filename": os.path.basename(futures[future]), "error": f"{type(e).__name__}: {e}"}
                 results.append(res)
                 done += 1
                 self.file_done.emit(res)

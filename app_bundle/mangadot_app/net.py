@@ -6,6 +6,7 @@ import html
 import json
 import math
 import time
+import random
 import platform
 import subprocess
 import threading
@@ -381,20 +382,23 @@ BASE_URL = "https://mangadot.net"
 class SessionExpiredError(Exception):
     """Raised when MangaDot rejects authentication (HTTP 401/403 auth_required) or Cloudflare serves a challenge."""
 
-    def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False):
+    def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False, login_ok=False):
         super().__init__(message)
         self.status_code = status_code
         self.is_cf_challenge = bool(is_cf_challenge)
+        # True when the login itself was just confirmed to work and the server is
+        # refusing uploads anyway: stop the run, but don't call the token invalid.
+        self.login_ok = bool(login_ok)
 
 
 class ApiProblemError(RuntimeError):
     """Non-auth HTTP 403/4xx application/problem+json error (e.g. forbidden, validation, csrf)."""
 
-    def __init__(self, status_code=403, code=None, detail=""):
+    def __init__(self, status_code=403, code=None, detail="", message=None):
         self.status_code = status_code
         self.code = code or "forbidden"
         self.detail = str(detail or "").strip()
-        msg = f"HTTP {status_code} {self.code}" + (f": {self.detail[:140]}" if self.detail else "")
+        msg = message or f"HTTP {status_code} {self.code}" + (f": {self.detail[:140]}" if self.detail else "")
         super().__init__(msg)
 
 
@@ -534,6 +538,151 @@ def is_cf_challenge_response(res) -> bool:
         if "text/html" in ctype or "<!doctype html" in body_low or "just a moment" in body_low or "cloudflare" in body_low:
             return True
     return False
+
+
+# Waits before a request refused with HTTP 401/403 is tried again, provided the
+# login itself still checks out. One entry per retry.
+AUTH_RETRY_DELAYS = (5.0, 15.0, 30.0)
+AUTH_RECHECK_DELAY = 2.0
+
+
+def probe_login(session) -> str:
+    """Asks GET /api/profile whether this session's login still works.
+    Returns "ok", "rejected", "challenge" (Cloudflare page) or "unknown"."""
+    try:
+        READ_LIMITER.acquire()
+        res = session.get(f"{BASE_URL}/api/profile", timeout=(10, 20))
+        if res.status_code == 401:
+            return "rejected"
+        if is_cf_challenge_response(res):
+            return "challenge"
+        if res.status_code == 403:
+            code, _ = extract_problem_details(res)
+            return "rejected" if code == "auth_required" else "unknown"
+        if res.status_code != 200:
+            return "unknown"
+        profile = res.json().get("profile") or {}
+        return "ok" if (profile.get("username") or profile.get("email")) else "rejected"
+    except (requests.exceptions.RequestException, ValueError, AttributeError, TypeError) as e:
+        logging.debug("probe_login: %s", e)
+        return "unknown"
+
+
+class AuthGuard:
+    """Decides whether an HTTP 401/403 during an upload run means the login is dead.
+
+    A single refused request (a Cloudflare block page, an edge hiccup, a burst
+    limit) used to stop every file and ask for a new token. run() now checks
+    the login first: a dead login still raises SessionExpiredError, anything
+    else is retried after a pause shared by all workers of the run.
+
+    - login rejected twice in a row     -> SessionExpiredError
+    - Cloudflare challenges the login too, through every retry
+                                        -> SessionExpiredError(is_cf_challenge=True)
+    - login fine, request still refused -> ApiProblemError, so only that file fails
+      (after 3 such files with no success in between, SessionExpiredError(login_ok=True):
+      uploads are being refused in general, so going through the rest is pointless)
+    """
+
+    _VERDICT_TTL = 3.0
+    _MAX_REFUSED_IN_A_ROW = 3
+
+    def __init__(self, session, abort_event=None):
+        self._session = session
+        self._abort_event = abort_event
+        self._lock = threading.Lock()
+        self._probe_lock = threading.Lock()
+        self._verdict = None
+        self._verdict_at = 0.0
+        self._resume_at = 0.0
+        self._strikes = 0
+        self._refused = 0
+        self._dead = None  # SessionExpiredError args once the login is known dead
+
+    def thread_limit(self, thread_count):
+        """Parallel uploads to allow: halved after each wave of refusals, never below 4."""
+        with self._lock:
+            return max(min(thread_count, 4), thread_count >> self._strikes)
+
+    def chunk_accepted(self):
+        """File data got through, so this login is evidently allowed to upload."""
+        with self._lock:
+            self._refused = 0
+
+    def _sleep(self, seconds):
+        if self._abort_event is None:
+            time.sleep(max(0.0, seconds))
+            return True
+        return not self._abort_event.wait(max(0.0, seconds))
+
+    def _wait_turn(self):
+        while True:
+            with self._lock:
+                left = self._resume_at - time.monotonic()
+            if left <= 0:
+                return
+            # Jitter so the workers don't all come back in the same instant.
+            if not self._sleep(left + random.uniform(0.0, min(2.0, left))):
+                raise ApiProblemError(message="Aborted")
+
+    def _check_login(self):
+        with self._probe_lock:  # one probe answers for every worker refused in the same burst
+            if self._verdict and time.monotonic() - self._verdict_at < self._VERDICT_TTL:
+                return self._verdict
+            verdict = probe_login(self._session)
+            if verdict == "rejected":
+                if not self._sleep(AUTH_RECHECK_DELAY):
+                    raise ApiProblemError(message="Aborted")
+                verdict = probe_login(self._session)
+            self._verdict, self._verdict_at = verdict, time.monotonic()
+            return verdict
+
+    def _die(self, err, status_code, is_cf_challenge=False, login_ok=False):
+        with self._lock:
+            if self._dead is None:
+                self._dead = (str(err), status_code, is_cf_challenge, login_ok)
+        raise SessionExpiredError(str(err), status_code, is_cf_challenge, login_ok)
+
+    def run(self, send, on_wait=None):
+        """Calls send() (which raises SessionExpiredError on HTTP 401/403) and returns its result.
+        on_wait(seconds) is called before each pause, for a status line."""
+        for attempt in range(len(AUTH_RETRY_DELAYS) + 1):
+            if self._dead is not None:
+                raise SessionExpiredError(*self._dead)
+            if self._abort_event is not None and self._abort_event.is_set():
+                raise ApiProblemError(message="Aborted")
+            self._wait_turn()
+            try:
+                return send()
+            except SessionExpiredError as e:
+                err = e
+
+            verdict = self._check_login()
+            logging.warning("Request refused (%s); login check says: %s", err, verdict)
+            if verdict == "rejected":
+                self._die(err, 401)
+            if attempt < len(AUTH_RETRY_DELAYS):
+                delay = AUTH_RETRY_DELAYS[attempt]
+                with self._lock:
+                    now = time.monotonic()
+                    if self._resume_at <= now:
+                        self._strikes += 1
+                    self._resume_at = max(self._resume_at, now + delay)
+                if on_wait is not None:
+                    on_wait(delay)
+                continue
+            if verdict == "challenge":
+                self._die(err, 403, is_cf_challenge=True)
+            with self._lock:
+                self._refused += 1
+                refused = self._refused
+            if verdict == "ok" and refused >= self._MAX_REFUSED_IN_A_ROW:
+                self._die(err, err.status_code, login_ok=True)
+            raise ApiProblemError(
+                message=f"HTTP {err.status_code}: server kept refusing this file"
+                        + (" (login is still valid)" if verdict == "ok" else ""),
+                status_code=err.status_code,
+            )
 
 
 def create_base_session(proxy_url=None, proxy_no_verify=False, debug_enabled=False, user_agent=None):

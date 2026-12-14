@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Uploads Stopping to Ask for a Token (GUI & CLI):** One refused request (HTTP 401/403, such as a Cloudflare block page) no longer stops the whole upload and marks the token invalid. The uploader now checks whether the login still works, then pauses briefly, lowers the number of parallel uploads and retries. You are only asked for a token when the login is really rejected or Cloudflare keeps challenging it. If uploads keep being refused while the login works, the upload pauses, says so, and lets you resume with the same token.
+- **Batch Completion (GUI & CLI):** The final "complete" call is retried after a passing 401/403 instead of being dropped.
+- **Optimizer Freeze (GUI):** Optimizing before an upload no longer gets stuck on the last archive with Continue locked, and one unreadable archive no longer stops the run (GUI & CLI).
+- **Pingo (GUI & CLI):** Archives with hundreds of pages no longer fail with "filename or extension is too long", archive paths can't write outside the temporary folder, and a pingo crash is reported as an error instead of "Skipped".
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

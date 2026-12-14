@@ -210,11 +210,13 @@ class TokensAndAuthTest(unittest.TestCase):
             return _FakeResp(403, headers={"Cf-Mitigated": "challenge"}, text="<html>Cloudflare</html>")
 
         sess.post = fake_post
-        failed, expired, _ = uploader.process_uploads(
-            [{"filename": "ch1.cbz", "filepath": "/tmp/ch1.cbz", "norm_filepath": "/tmp/ch1.cbz", "number": 1, "title": "Ch 1", "size": 100}],
-            sess, 1, [], "chapter", "en", None, 1,
-            on_batch_event=lambda ev, **kw: events.append((ev, kw)),
-        )
+        sess.get = fake_post  # the login check is challenged too, so this is not a passing refusal
+        with patch.object(net, "AUTH_RETRY_DELAYS", (0.0, 0.0)):
+            failed, expired, _ = uploader.process_uploads(
+                [{"filename": "ch1.cbz", "filepath": "/tmp/ch1.cbz", "norm_filepath": "/tmp/ch1.cbz", "number": 1, "title": "Ch 1", "size": 100}],
+                sess, 1, [], "chapter", "en", None, 1,
+                on_batch_event=lambda ev, **kw: events.append((ev, kw)),
+            )
         self.assertTrue(expired)
         self.assertEqual(events[0][0], "session_expired")
         self.assertEqual(events[0][1]["status_code"], 403)

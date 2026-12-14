@@ -468,6 +468,7 @@ BATCH_INIT_ENDPOINT  = f"{BASE_URL}/api/uploads/batch/init"
 MAX_BATCH_SIZE       = 100
 MAX_RETRIES          = 3
 MAX_INIT_RETRIES     = 5
+MAX_COMPLETE_AUTH_RETRIES = 2
 RETRY_DELAY          = 5
 _VERIFY_CONCURRENCY  = 5
 RETRYABLE_STATUSES   = [429, 500, 502, 503, 504, 524]
@@ -3995,6 +3996,26 @@ def _resolve_optimized_output_path(input_path, replace):
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir / input_path.name
 
+PINGO_FILES_PER_RUN = 500
+
+
+def _run_pingo(pingo_path, options, filenames, cwd):
+    """Runs pingo over filenames (relative to cwd) in groups, because Windows caps
+    a command line at 32767 characters. Returns an error string, or None.
+
+    pingo exits with 1 even on success, so only other codes (a crash) are failures."""
+    for i in range(0, len(filenames), PINGO_FILES_PER_RUN):
+        cmd = [os.path.abspath(pingo_path), *options, *filenames[i:i + PINGO_FILES_PER_RUN]]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                                  timeout=600, check=False, cwd=str(cwd))
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return f"pingo failed to run: {str(e)[:200]}"
+        if proc.returncode not in (0, 1):
+            return f"pingo crashed (exit code {proc.returncode})"
+    return None
+
+
 def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_quality=85, webp_quality=85):
     input_path = Path(filepath)
 
@@ -4009,48 +4030,40 @@ def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_qu
 
     with tempfile.TemporaryDirectory(prefix="mangadot_pingo_") as tmp_dir:
         tmp_dir_path = Path(tmp_dir)
-        image_files = []
-        tmp_root = tmp_dir_path.resolve()
+        # Pages are written under short generated names, never the archive's own:
+        # a member called '../x' or 'C:/x' can't escape the temp dir, and long or
+        # Windows-illegal names can't break pingo.
+        pages = {}
         for name, data in originals.items():
-            if name.endswith('/'):
+            ext = os.path.splitext(name)[1].lower()
+            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS:
                 continue
-            dest = (tmp_dir_path / name).resolve()
-            # A crafted archive member like '../../x' or 'C:/x' must not escape the temp dir.
-            if dest != tmp_root and tmp_root not in dest.parents:
-                return {"filename": input_path.name, "error": f"unsafe path inside archive: {name[:60]}"}
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-            if os.path.splitext(name)[1].lower() in OPTIMIZE_IMAGE_EXTS:
-                image_files.append(dest)
+            pages[name] = f"{len(pages):05d}{ext}"
+            (tmp_dir_path / pages[name]).write_bytes(data)
 
-        if not image_files:
-            return {"filename": input_path.name, "skipped": True,
-                    "original_size": original_size, "optimized_size": original_size}
+        if not pages:
+            return {"filename": input_path.name, "skipped": True, "original_size": original_size, "optimized_size": original_size}
 
-        cmd = [pingo_path]
         if lossy:
-            cmd += [f"-jpeg={100 - jpeg_quality}", f"-webp={100 - webp_quality}"]
+            options = [f"-jpeg={100 - jpeg_quality}", f"-webp={100 - webp_quality}"]
         else:
-            cmd += ["-s8", "-lossless"]
-        cmd += [str(p) for p in image_files]
-
-        try:
-            subprocess.run(
-                cmd, capture_output=True, text=True, timeout=600, check=False
-            )
-        except (subprocess.TimeoutExpired, OSError) as e:
-            return {"filename": input_path.name, "error": f"pingo failed to run: {e}"}
+            options = ["-s8", "-lossless"]
+        pingo_error = _run_pingo(pingo_path, options, list(pages.values()), tmp_dir_path)
+        if pingo_error:
+            return {"filename": input_path.name, "error": pingo_error}
 
         new_entries = {}
         changed_any = False
         for name, data in originals.items():
             if name.endswith('/'):
                 continue
-            path_on_disk = (tmp_dir_path / name).resolve()
-            try:
-                new_data = path_on_disk.read_bytes()
-            except OSError:
-                new_data = data
+            new_data = data
+            if name in pages:
+                try:
+                    # "or data": never swap a page for an empty file.
+                    new_data = (tmp_dir_path / pages[name]).read_bytes() or data
+                except OSError:
+                    pass
             new_entries[name] = new_data
             if new_data != data:
                 changed_any = True
@@ -4240,7 +4253,11 @@ def run_optimize(directory, replace=False, lossy=False, jpeg_quality=85, png_lev
             done = 0
             for future in concurrent.futures.as_completed(futures):
                 done += 1
-                result = future.result()
+                try:
+                    result = future.result()
+                except Exception as e:  # one unreadable archive must not end the whole run
+                    logging.exception("optimizer failed on %s", futures[future])
+                    result = {"filename": os.path.basename(futures[future]), "error": f"{type(e).__name__}: {e}"}
                 results.append(result)
                 status.update(f"[cyan]Optimizing archives... ({done}/{len(targets)})[/cyan]")
     elapsed = time.time() - start
@@ -4779,20 +4796,23 @@ def resolve_group_names(names, session):
     return group_ids, unresolved
 
 class SessionExpiredError(Exception):
-    def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False):
+    def __init__(self, message="Session or token expired", status_code=None, is_cf_challenge=False, login_ok=False):
         super().__init__(message)
         self.status_code = status_code
         self.is_cf_challenge = bool(is_cf_challenge)
+        # True when the login itself was just confirmed to work and the server is
+        # refusing uploads anyway: stop the run, but don't call the token invalid.
+        self.login_ok = bool(login_ok)
 
 
 class ApiProblemError(RuntimeError):
     """Non-auth HTTP 403/4xx application/problem+json error (e.g. forbidden, validation, csrf)."""
 
-    def __init__(self, status_code=403, code=None, detail=""):
+    def __init__(self, status_code=403, code=None, detail="", message=None):
         self.status_code = status_code
         self.code = code or "forbidden"
         self.detail = str(detail or "").strip()
-        msg = f"HTTP {status_code} {self.code}" + (f": {self.detail[:140]}" if self.detail else "")
+        msg = message or f"HTTP {status_code} {self.code}" + (f": {self.detail[:140]}" if self.detail else "")
         super().__init__(msg)
 
 
@@ -4908,6 +4928,151 @@ class ReadRateLimiter:
 
 
 READ_LIMITER = ReadRateLimiter(max_rps=30)
+
+
+# Waits before a request refused with HTTP 401/403 is tried again, provided the
+# login itself still checks out. One entry per retry.
+AUTH_RETRY_DELAYS = (5.0, 15.0, 30.0)
+AUTH_RECHECK_DELAY = 2.0
+
+
+def probe_login(session) -> str:
+    """Asks GET /api/profile whether this session's login still works.
+    Returns "ok", "rejected", "challenge" (Cloudflare page) or "unknown"."""
+    try:
+        READ_LIMITER.acquire()
+        res = session.get(f"{BASE_URL}/api/profile", timeout=(10, 20))
+        if res.status_code == 401:
+            return "rejected"
+        if _is_cf_challenge_response(res):
+            return "challenge"
+        if res.status_code == 403:
+            code, _ = _problem_code_detail(res)
+            return "rejected" if code == "auth_required" else "unknown"
+        if res.status_code != 200:
+            return "unknown"
+        profile = res.json().get("profile") or {}
+        return "ok" if (profile.get("username") or profile.get("email")) else "rejected"
+    except (requests.exceptions.RequestException, ValueError, AttributeError, TypeError) as e:
+        logging.debug("probe_login: %s", e)
+        return "unknown"
+
+
+class AuthGuard:
+    """Decides whether an HTTP 401/403 during an upload run means the login is dead.
+
+    A single refused request (a Cloudflare block page, an edge hiccup, a burst
+    limit) used to stop every file and ask for a new token. run() now checks
+    the login first: a dead login still raises SessionExpiredError, anything
+    else is retried after a pause shared by all workers of the run.
+
+    - login rejected twice in a row     -> SessionExpiredError
+    - Cloudflare challenges the login too, through every retry
+                                        -> SessionExpiredError(is_cf_challenge=True)
+    - login fine, request still refused -> ApiProblemError, so only that file fails
+      (after 3 such files with no success in between, SessionExpiredError(login_ok=True):
+      uploads are being refused in general, so going through the rest is pointless)
+    """
+
+    _VERDICT_TTL = 3.0
+    _MAX_REFUSED_IN_A_ROW = 3
+
+    def __init__(self, session, abort_event=None):
+        self._session = session
+        self._abort_event = abort_event
+        self._lock = threading.Lock()
+        self._probe_lock = threading.Lock()
+        self._verdict = None
+        self._verdict_at = 0.0
+        self._resume_at = 0.0
+        self._strikes = 0
+        self._refused = 0
+        self._dead = None  # SessionExpiredError args once the login is known dead
+
+    def thread_limit(self, thread_count):
+        """Parallel uploads to allow: halved after each wave of refusals, never below 4."""
+        with self._lock:
+            return max(min(thread_count, 4), thread_count >> self._strikes)
+
+    def chunk_accepted(self):
+        """File data got through, so this login is evidently allowed to upload."""
+        with self._lock:
+            self._refused = 0
+
+    def _sleep(self, seconds):
+        if self._abort_event is None:
+            time.sleep(max(0.0, seconds))
+            return True
+        return not self._abort_event.wait(max(0.0, seconds))
+
+    def _wait_turn(self):
+        while True:
+            with self._lock:
+                left = self._resume_at - time.monotonic()
+            if left <= 0:
+                return
+            # Jitter so the workers don't all come back in the same instant.
+            if not self._sleep(left + random.uniform(0.0, min(2.0, left))):
+                raise ApiProblemError(message="Aborted")
+
+    def _check_login(self):
+        with self._probe_lock:  # one probe answers for every worker refused in the same burst
+            if self._verdict and time.monotonic() - self._verdict_at < self._VERDICT_TTL:
+                return self._verdict
+            verdict = probe_login(self._session)
+            if verdict == "rejected":
+                if not self._sleep(AUTH_RECHECK_DELAY):
+                    raise ApiProblemError(message="Aborted")
+                verdict = probe_login(self._session)
+            self._verdict, self._verdict_at = verdict, time.monotonic()
+            return verdict
+
+    def _die(self, err, status_code, is_cf_challenge=False, login_ok=False):
+        with self._lock:
+            if self._dead is None:
+                self._dead = (str(err), status_code, is_cf_challenge, login_ok)
+        raise SessionExpiredError(str(err), status_code, is_cf_challenge, login_ok)
+
+    def run(self, send, on_wait=None):
+        """Calls send() (which raises SessionExpiredError on HTTP 401/403) and returns its result.
+        on_wait(seconds) is called before each pause, for a status line."""
+        for attempt in range(len(AUTH_RETRY_DELAYS) + 1):
+            if self._dead is not None:
+                raise SessionExpiredError(*self._dead)
+            if self._abort_event is not None and self._abort_event.is_set():
+                raise ApiProblemError(message="Aborted")
+            self._wait_turn()
+            try:
+                return send()
+            except SessionExpiredError as e:
+                err = e
+
+            verdict = self._check_login()
+            logging.warning("Request refused (%s); login check says: %s", err, verdict)
+            if verdict == "rejected":
+                self._die(err, 401)
+            if attempt < len(AUTH_RETRY_DELAYS):
+                delay = AUTH_RETRY_DELAYS[attempt]
+                with self._lock:
+                    now = time.monotonic()
+                    if self._resume_at <= now:
+                        self._strikes += 1
+                    self._resume_at = max(self._resume_at, now + delay)
+                if on_wait is not None:
+                    on_wait(delay)
+                continue
+            if verdict == "challenge":
+                self._die(err, 403, is_cf_challenge=True)
+            with self._lock:
+                self._refused += 1
+                refused = self._refused
+            if verdict == "ok" and refused >= self._MAX_REFUSED_IN_A_ROW:
+                self._die(err, err.status_code, login_ok=True)
+            raise ApiProblemError(
+                message=f"HTTP {err.status_code}: server kept refusing this file"
+                        + (" (login is still valid)" if verdict == "ok" else ""),
+                status_code=err.status_code,
+            )
 
 
 class BatchInitError(Exception): pass
@@ -5757,7 +5922,7 @@ def _tus_offset(session, location):
             if off is not None:
                 return int(off)
     except SessionExpiredError: raise
-    except (requests.exceptions.RequestException, ValueError) as e:
+    except (requests.exceptions.RequestException, ValueError, ApiProblemError) as e:
         logging.debug("_tus_offset(%s): %s", location, e)
         return None
     return None
@@ -5831,7 +5996,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                            upload_session=None, skip_verification=True,
                            stitch_spreads=False, pause_event=None, resume_hint=None,
                            file_control=None, thread_count=None, on_offset=None,
-                           defer_verification=False):
+                           defer_verification=False, auth_guard=None):
     """Uploads one archive over TUS.
 
     pause_event / file_control: checked at every chunk boundary. A pause is
@@ -5852,6 +6017,29 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
 
     if size > MAX_ARCHIVE_BYTES:
         return {"key": filename, "success": False, "error": "Archive exceeds 900 MiB limit"}
+
+    offset = 0
+
+    def _guarded(send):
+        """Runs a request through the run's AuthGuard, so a stray 401/403 is
+        retried instead of ending every upload (see AuthGuard)."""
+        if auth_guard is None:
+            return send()
+
+        def _show_wait(secs):
+            renderer.update_chapter_status(
+                filename, f"Server refused, retrying in {secs:.0f}s...",
+                None, current=offset, total=size,
+            )
+
+        return auth_guard.run(send, on_wait=_show_wait)
+
+    def _server_offset():
+        try:
+            return _guarded(lambda: _tus_offset(worker_session, upload_location))
+        except ApiProblemError as e:
+            logging.debug("server offset check for %s: %s", filename, e)
+            return None
 
     def _cancelled():
         return abort_event.is_set() or (file_control is not None and file_control.is_cancelled())
@@ -5929,15 +6117,19 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                 "Upload-Metadata": encode_tus_metadata(tus_metadata),
             }
 
+            def _send_create():
+                r = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
+                if _csrf_origin_retry(r, worker_session):
+                    r = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
+                _raise_for_auth_response(r)
+                return r
+
             for attempt in range(MAX_RETRIES):
                 if _cancelled(): return {"key": filename, "success": False, "error": _cancel_error()}
                 if _paused(): return _paused_result(None, 0)
                 try:
                     renderer.update_chapter_status(filename, "Creating upload...", None, current=0, total=size)
-                    res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
-                    if _csrf_origin_retry(res, worker_session):
-                        res = worker_session.post(TUS_ENDPOINT, headers=headers, timeout=(10, 30))
-                    _raise_for_auth_response(res)
+                    res = _guarded(_send_create)
                     if res.status_code == 409:
                         already_exists = True
                         break
@@ -6003,19 +6195,24 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                                         filename, "Uploading...", None, current=_base + n, total=size
                                     )
 
-                            stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
-                            patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
-                            if _csrf_origin_retry(patch_res, worker_session):
+                            def _send_chunk():
                                 stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
-                                patch_res = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
+                                r = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
+                                if _csrf_origin_retry(r, worker_session):
+                                    stream = _ChunkStream(chunk, on_bytes_read=_on_chunk_bytes)
+                                    r = worker_session.patch(upload_location, headers=patch_headers, data=stream, timeout=60)
+                                _raise_for_auth_response(r)
+                                return r
 
-                            _raise_for_auth_response(patch_res)
+                            patch_res = _guarded(_send_chunk)
                             if patch_res.status_code == 204:
+                                if auth_guard is not None:
+                                    auth_guard.chunk_accepted()
                                 server_off = patch_res.headers.get("Upload-Offset")
                                 if server_off is not None:
                                     offset = int(server_off)
                                 else:
-                                    actual_off = _tus_offset(worker_session, upload_location)
+                                    actual_off = _server_offset()
                                     if actual_off is None:
                                         return {"key": filename, "success": False, "error": "Server dropped offset and HEAD failed"}
                                     offset = actual_off
@@ -6026,7 +6223,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                             elif patch_res.status_code in FATAL_SIZE_STATUSES:
                                 return {"key": filename, "success": False, "error": f"HTTP {patch_res.status_code} (File Too Large/Bad Type)"}
                             elif patch_res.status_code == 409:
-                                server_off = _tus_offset(worker_session, upload_location)
+                                server_off = _server_offset()
                                 if server_off is not None and server_off != offset:
                                     offset   = server_off
                                     resynced = True
@@ -6041,7 +6238,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                                     renderer.update_chapter_status(filename, f"Retrying chunk (HTTP {patch_res.status_code}, attempt {patch_attempt + 1})...", None, current=offset, total=size)
                                     if not _interruptible_sleep(_compute_retry_delay(patch_res, patch_attempt), abort_event):
                                         return {"key": filename, "success": False, "error": _cancel_error()}
-                                    server_off = _tus_offset(worker_session, upload_location)
+                                    server_off = _server_offset()
                                     if server_off is not None and server_off > offset:
                                         offset   = server_off
                                         resynced = True
@@ -6056,7 +6253,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                                 renderer.update_chapter_status(filename, f"Net Err, Retrying... (attempt {patch_attempt + 1})", None, current=offset, total=size)
                                 if not _interruptible_sleep(_compute_retry_delay(None, patch_attempt), abort_event):
                                     return {"key": filename, "success": False, "error": _cancel_error()}
-                                server_off = _tus_offset(worker_session, upload_location)
+                                server_off = _server_offset()
                                 if server_off is not None and server_off > offset:
                                     offset   = server_off
                                     resynced = True
@@ -6569,6 +6766,11 @@ def _batch_complete_daemon():
                             )
                     if comp_res.status_code in (401, 403):
                         code, detail = _problem_code_detail(comp_res)
+                        if comp_attempt < MAX_COMPLETE_AUTH_RETRIES and (comp_res.status_code == 401 or code in (None, "", "auth_required")):
+                            # Often a passing edge refusal: dropping it would leave the uploaded batch unfinished.
+                            if not _interruptible_sleep(_compute_retry_delay(comp_res, comp_attempt), task.abort_event):
+                                break
+                            continue
                         logging.warning(
                             "Batch %s complete returned HTTP %d%s — dropping.",
                             task.batch_id,
@@ -6765,16 +6967,21 @@ def _match_uploaded_item(item, upload_type, num, language, group_ids, scanlator_
 VERIFY_POLL_SECONDS = 2.0
 
 
-def _check_public_duplicate(verify_session, base_check_url, upload_type, rec, current_user_id):
+def _check_public_duplicate(verify_session, base_check_url, upload_type, rec, current_user_id, guarded=None):
     """Checks paginated public chapters/volumes once for an HTTP 409 duplicate."""
     number_seen = False
+    guarded = guarded or (lambda send: send())
     try:
         for page in range(1, 51):
-            fc = verify_session.get(
-                f"{base_check_url}?page={page}&limit=100&_t={int(time.time())}",
-                timeout=10,
-            )
-            _raise_for_auth_response(fc)
+            def _send_page(page=page):
+                r = verify_session.get(
+                    f"{base_check_url}?page={page}&limit=100&_t={int(time.time())}",
+                    timeout=10,
+                )
+                _raise_for_auth_response(r)
+                return r
+
+            fc = guarded(_send_page)
             if fc.status_code != 200:
                 break
             raw_pub = fc.json()
@@ -6822,7 +7029,7 @@ def _check_public_duplicate(verify_session, base_check_url, upload_type, rec, cu
 def _run_batch_verification(
     req_session, renderer, pending_records, manga_id, upload_type,
     verify_timeout, current_user_id, is_group_upload, abort_event, mark_failed,
-    since=None,
+    since=None, auth_guard=None,
 ):
     """Batched post-/complete verification pass: shares ONE /api/uploads/mine
     request per polling round across all pending files, plus full-history and
@@ -6843,6 +7050,7 @@ def _run_batch_verification(
     if not pending:
         return
 
+    guarded = auth_guard.run if auth_guard is not None else (lambda send: send())
     verify_session = _build_shared_upload_session(req_session)
     base_check_url = (
         f"{BASE_URL}/api/manga/{manga_id}/volumes"
@@ -6867,31 +7075,31 @@ def _run_batch_verification(
 
             mine_items = None
             try:
-                data = fetch_uploads_page(
+                data = guarded(lambda: fetch_uploads_page(
                     verify_session,
                     page=1,
                     limit=100,
                     manga_id=manga_id,
                     upload_type=upload_type,
                     sort="date_desc",
-                )
+                ))
                 mine_items = data.get("uploads") or [] if isinstance(data, dict) else []
             except SessionExpiredError:
                 raise
-            except (requests.exceptions.RequestException, ValueError, TypeError) as e:
+            except (requests.exceptions.RequestException, ValueError, TypeError, ApiProblemError) as e:
                 logging.debug("batch verification /mine error: %s", e)
 
             has_dups = any(r.get("already_exists") for r in pending.values())
             if has_dups and history_items is None:
                 try:
-                    history_items = fetch_my_uploads(
+                    history_items = guarded(lambda: fetch_my_uploads(
                         verify_session,
                         manga_id=manga_id,
                         upload_type=upload_type,
                         limit=100,
                         max_pages=None,
                         sort="date_desc",
-                    )
+                    ))
                 except SessionExpiredError:
                     raise
                 except Exception as e:
@@ -6958,7 +7166,8 @@ def _run_batch_verification(
                     continue
                 public_checked.add(key)
                 outcome = _check_public_duplicate(
-                    verify_session, base_check_url, upload_type, rec, current_user_id
+                    verify_session, base_check_url, upload_type, rec, current_user_id,
+                    guarded=guarded,
                 )
                 if outcome is not None:
                     kind, text = outcome
@@ -7027,6 +7236,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
     abort_event      = threading.Event()
 
     shared_upload_session = _build_shared_upload_session(req_session)
+    auth_guard = AuthGuard(req_session, abort_event)
     pending_complete_events = []
     verified_candidates = []
     upload_start_ts = time.time()
@@ -7143,7 +7353,11 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                 if not chunk_group_ids and scanlator_name:
                     init_payload["scanlator_name"] = scanlator_name
                 try:
-                    batch_id, init_err = _init_batch(req_session, init_payload, abort_event)
+                    batch_id, init_err = auth_guard.run(
+                        lambda: _init_batch(req_session, init_payload, abort_event)
+                    )
+                except ApiProblemError as e:
+                    batch_id, init_err = None, str(e)
                 except SessionExpiredError as e:
                     session_expired = True
                     abort_event.set()
@@ -7151,6 +7365,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                         on_session_expired(
                             status_code=getattr(e, "status_code", None),
                             is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                            login_ok=bool(getattr(e, "login_ok", False)),
                             reason=str(e),
                         )
                     for f in live_chunk:
@@ -7170,7 +7385,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                 covers_to_set = []
 
                 def _submit_next():
-                    while len(futures) < thread_count and not pause_event.is_set() and not abort_event.is_set():
+                    while len(futures) < auth_guard.thread_limit(thread_count) and not pause_event.is_set() and not abort_event.is_set():
                         nxt = None
                         for p in pending:
                             fc = file_controls[p["filename"]]
@@ -7202,6 +7417,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             stitch_spreads, pause_event, current_hint(name),
                             file_controls[name], thread_count, on_offset,
                             defer_verification=(not skip_verification and verify_timeout > 0),
+                            auth_guard=auth_guard,
                         )
                         futures[future] = nxt
 
@@ -7219,6 +7435,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             on_session_expired(
                                 status_code=getattr(e, "status_code", None),
                                 is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                                login_ok=bool(getattr(e, "login_ok", False)),
                                 reason=str(e),
                             )
                         mark_failed(name, "Paused — authentication expired", "⏸️ Paused (Auth)")
@@ -7333,7 +7550,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                 _run_batch_verification(
                     req_session, renderer, verified_candidates, manga_id, upload_type,
                     verify_timeout, current_user_id, is_group_upload, abort_event, mark_failed,
-                    since=upload_start_ts,
+                    since=upload_start_ts, auth_guard=auth_guard,
                 )
             except SessionExpiredError as e:
                 session_expired = True
@@ -7342,6 +7559,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     on_session_expired(
                         status_code=getattr(e, "status_code", None),
                         is_cf_challenge=bool(getattr(e, "is_cf_challenge", False)),
+                        login_ok=bool(getattr(e, "login_ok", False)),
                         reason=str(e),
                     )
     except KeyboardInterrupt:
@@ -7888,9 +8106,10 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
         while True:
             last_auth_err = {}
 
-            def _on_auth_err(status_code=None, is_cf_challenge=False, reason=""):
+            def _on_auth_err(status_code=None, is_cf_challenge=False, login_ok=False, reason=""):
                 last_auth_err["status_code"] = status_code
                 last_auth_err["is_cf_challenge"] = is_cf_challenge
+                last_auth_err["login_ok"] = login_ok
                 last_auth_err["reason"] = reason
 
             hints = _verify_resume_hints(req_session, current_files_to_upload, tracker)
@@ -7920,7 +8139,8 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
             if session_expired:
                 status_code = last_auth_err.get("status_code")
                 is_cf = bool(last_auth_err.get("is_cf_challenge"))
-                if req_session.headers.get("Authorization"):
+                login_ok = bool(last_auth_err.get("login_ok"))
+                if req_session.headers.get("Authorization") and not login_ok:
                     if is_cf:
                         mark_session_token_status(req_session, "cf_challenge", "Cloudflare challenge mid-upload (HTTP 403)")
                     elif status_code in (401, 403):
@@ -7928,7 +8148,10 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
 
                 console.print()
                 console.rule("[bold red]Authentication Recovery[/bold red]")
-                if status_code == 401:
+                if login_ok:
+                    print_warning(f"UPLOAD PAUSED (HTTP {status_code}): MangaDot is refusing uploads, but your login is still valid. "
+                                  "Wait a few minutes before resuming; if it keeps happening, use fewer threads.")
+                elif status_code == 401:
                     print_warning("UPLOAD PAUSED (HTTP 401): Active Upload Token or session was rejected/revoked.")
                 elif status_code == 403 and is_cf:
                     print_warning("UPLOAD PAUSED (HTTP 403): Cloudflare served a challenge (Cf-Mitigated: challenge).")
@@ -7938,15 +8161,17 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
                               f"({len(tracker.remaining_files())} file(s) pending).")
                 time.sleep(1.5)
                 flush_input_buffer()
-                choice = ask_select("Authentication interrupted — what now?", [
+                choice = ask_select("Uploads refused: what now?" if login_ok else "Authentication interrupted — what now?", [
+                    *([questionary.Choice(title="Resume with the same login", value="same")] if login_ok else []),
                     questionary.Choice(title="Switch/add Upload Token or fall back to browser cookies & resume", value="reauth"),
                     questionary.Choice(title="Pause & exit — resume next run", value="pause"),
                 ])
                 if choice == "pause":
                     print_info(f"Paused {len(tracker.remaining_files())} file(s) — run the script again to resume.")
                     sys.exit(0)
-                current_browser, current_user_id = authenticate_session(req_session)
-                batch_config["current_user_id"] = current_user_id
+                if choice != "same":
+                    current_browser, current_user_id = authenticate_session(req_session)
+                    batch_config["current_user_id"] = current_user_id
                 current_files_to_upload = _still_pending(set(failed_chapters) | set(paused))
                 tracker.persist(force=True)
                 console.print()

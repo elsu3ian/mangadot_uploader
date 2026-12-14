@@ -290,6 +290,7 @@ class _UploadWorker(workers.AbortableWorker):
             self.batch_event.emit("session_expired", {
                 "status_code": getattr(e, "status_code", None),
                 "is_cf_challenge": bool(getattr(e, "is_cf_challenge", False)),
+                "login_ok": bool(getattr(e, "login_ok", False)),
                 "reason": str(e),
             })
         except Exception as e:
@@ -1573,7 +1574,11 @@ class UploadProgressScreen(QWidget):
         elif event == "session_expired":
             self._session_expired_info = dict(kwargs or {})
             code = self._session_expired_info.get("status_code")
-            if code == 401:
+            if self._session_expired_info.get("login_ok"):
+                self.status_label.setText(
+                    "MangaDot keeps refusing uploads, but your login is still valid. Pausing cleanly."
+                )
+            elif code == 401:
                 self.status_label.setText(
                     "Authentication failed (HTTP 401: token/session invalid) \u2014 pausing cleanly."
                 )
@@ -1822,9 +1827,12 @@ class UploadProgressScreen(QWidget):
         info = self._session_expired_info or {}
         status_code = info.get("status_code")
         is_cf = bool(info.get("is_cf_challenge"))
+        login_ok = bool(info.get("login_ok"))
 
         was_bearer = bool(self.session and self.session.headers.get("Authorization"))
-        if was_bearer:
+        if login_ok:
+            pass  # the login was just confirmed: leave its saved status alone
+        elif was_bearer:
             if is_cf:
                 tokens.mark_session_token_status(
                     self.session, "cf_challenge",
@@ -1845,6 +1853,7 @@ class UploadProgressScreen(QWidget):
             self.session,
             status_code=status_code,
             is_cf_challenge=is_cf,
+            login_ok=login_ok,
             parent=self,
         )
         if dlg.exec() != QDialog.Accepted or not dlg.recovered_auth:
@@ -2531,11 +2540,12 @@ class UploadProgressScreen(QWidget):
 class _MidUploadAuthRecoveryDialog(QDialog):
     """Recovery dialog shown when mid-upload requests hit HTTP 401 or HTTP 403 CF."""
 
-    def __init__(self, session, status_code=None, is_cf_challenge=False, parent=None):
+    def __init__(self, session, status_code=None, is_cf_challenge=False, parent=None, login_ok=False):
         super().__init__(parent)
         self.session = session
         self.status_code = status_code
         self.is_cf_challenge = bool(is_cf_challenge)
+        self.login_ok = bool(login_ok)
         self.recovered_auth = None
         self._op_thread = None
         self._op_worker = None
@@ -2550,7 +2560,13 @@ class _MidUploadAuthRecoveryDialog(QDialog):
         outer.setContentsMargins(20, 18, 20, 16)
         outer.setSpacing(12)
 
-        if self.status_code == 401:
+        if self.login_ok:
+            sub = (
+                f"MangaDot is refusing uploads (HTTP {self.status_code}), but your login is still valid, "
+                "so you don't need a new token. Your progress is saved. Wait a few minutes, then resume "
+                "with the same login. If it keeps happening, use fewer threads."
+            )
+        elif self.status_code == 401:
             sub = (
                 "MangaDot rejected authentication with HTTP 401 (token/session invalid or revoked). "
                 "Your upload offsets were preserved byte-exact."
@@ -2566,7 +2582,7 @@ class _MidUploadAuthRecoveryDialog(QDialog):
                 "Select or add an Upload Token, or use the In-App Browser."
             )
 
-        outer.addWidget(heading("Mid-upload auth recovery", sub))
+        outer.addWidget(heading("Uploads refused by MangaDot" if self.login_ok else "Mid-upload auth recovery", sub))
 
         self.status_label = QLabel("Choose a recovery method below to resume.")
         self.status_label.setWordWrap(True)

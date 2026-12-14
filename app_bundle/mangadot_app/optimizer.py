@@ -199,6 +199,26 @@ def optimize_cbz(filepath, lossy=False, jpeg_quality=85, png_level=9, webp_quali
 
     return _finalize_optimized_cbz(input_path, new_entries, original_size, replace)
 
+PINGO_FILES_PER_RUN = 500
+
+
+def _run_pingo(pingo_path, options, filenames, cwd):
+    """Runs pingo over filenames (relative to cwd) in groups, because Windows caps
+    a command line at 32767 characters. Returns an error string, or None.
+
+    pingo exits with 1 even on success, so only other codes (a crash) are failures."""
+    for i in range(0, len(filenames), PINGO_FILES_PER_RUN):
+        cmd = [os.path.abspath(pingo_path), *options, *filenames[i:i + PINGO_FILES_PER_RUN]]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                                  timeout=600, check=False, cwd=str(cwd))
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return f"pingo failed to run: {str(e)[:200]}"
+        if proc.returncode not in (0, 1):
+            return f"pingo crashed (exit code {proc.returncode})"
+    return None
+
+
 def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_quality=85, webp_quality=85):
     input_path = Path(filepath)
 
@@ -213,39 +233,40 @@ def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_qu
 
     with tempfile.TemporaryDirectory(prefix="mangadot_pingo_") as tmp_dir:
         tmp_dir_path = Path(tmp_dir)
-        image_files = []
+        # Pages are written under short generated names, never the archive's own:
+        # a member called '../x' or 'C:/x' can't escape the temp dir, and long or
+        # Windows-illegal names can't break pingo.
+        pages = {}
         for name, data in originals.items():
-            if name.endswith('/'): continue
-            dest = tmp_dir_path / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-            if os.path.splitext(name)[1].lower() in OPTIMIZE_IMAGE_EXTS:
-                image_files.append(dest)
+            ext = os.path.splitext(name)[1].lower()
+            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS:
+                continue
+            pages[name] = f"{len(pages):05d}{ext}"
+            (tmp_dir_path / pages[name]).write_bytes(data)
 
-        if not image_files:
+        if not pages:
             return {"filename": input_path.name, "skipped": True, "original_size": original_size, "optimized_size": original_size}
 
-        cmd = [pingo_path]
         if lossy:
-            cmd += [f"-jpeg={100 - jpeg_quality}", f"-webp={100 - webp_quality}"]
+            options = [f"-jpeg={100 - jpeg_quality}", f"-webp={100 - webp_quality}"]
         else:
-            cmd += ["-s8", "-lossless"]
-        cmd += [str(p) for p in image_files]
-
-        try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
-        except (subprocess.TimeoutExpired, OSError) as e:
-            return {"filename": input_path.name, "error": f"pingo failed to run: {e}"}
+            options = ["-s8", "-lossless"]
+        pingo_error = _run_pingo(pingo_path, options, list(pages.values()), tmp_dir_path)
+        if pingo_error:
+            return {"filename": input_path.name, "error": pingo_error}
 
         new_entries = {}
         changed_any = False
         for name, data in originals.items():
-            if name.endswith('/'): continue
-            path_on_disk = tmp_dir_path / name
-            try:
-                new_data = path_on_disk.read_bytes()
-            except OSError:
-                new_data = data
+            if name.endswith('/'):
+                continue
+            new_data = data
+            if name in pages:
+                try:
+                    # "or data": never swap a page for an empty file.
+                    new_data = (tmp_dir_path / pages[name]).read_bytes() or data
+                except OSError:
+                    pass
             new_entries[name] = new_data
             if new_data != data:
                 changed_any = True
@@ -265,9 +286,9 @@ def handle_chained_unoptimized_files(directory, results, replace):
             if r.get("skipped") or r.get("error"):
                 src = os.path.join(directory, r["filename"])
                 dst = os.path.join(output_dir, r["filename"])
-            if os.path.exists(src) and not os.path.exists(dst):
-                try:
-                    shutil.copy2(src, dst)
-                except OSError:
-                    pass
+                if os.path.exists(src) and not os.path.exists(dst):
+                    try:
+                        shutil.copy2(src, dst)
+                    except OSError:
+                        pass
     return output_dir
