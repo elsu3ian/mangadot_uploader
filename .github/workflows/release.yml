@@ -51,6 +51,9 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    # Holds UPDATE_SIGNING_KEY. Limited to v* tags in the repository settings, so
+    # a workflow on a branch cannot read the key.
+    environment: release
     timeout-minutes: 10
     permissions:
       contents: write

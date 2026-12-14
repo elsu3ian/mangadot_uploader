@@ -184,9 +184,13 @@ Installed copies only accept updates signed with your key. Until a public key is
 2. `python tools/release.py keygen --out "%USERPROFILE%\mangadot-signing-key.pem"`. This saves the private key outside the project and prints the public key.
 3. Put the printed `UPDATE_PUBLIC_KEYS` line in `app_bundle/mangadot_app/version.py` and commit it.
 4. Back up the private key somewhere safe and offline. If you lose it, installed copies can no longer update themselves and everyone needs a manual download. If someone else gets it, they can sign updates too.
-5. Choose how to sign:
-   - **On your PC (safer):** do nothing else. The key never leaves your computer, and each release waits as a draft until you sign it.
-   - **On GitHub (automatic):** add the whole content of the key file as a repository secret named `UPDATE_SIGNING_KEY` (Settings -> Secrets and variables -> Actions). Anyone who can push to the repository or change its workflows can then get releases signed.
+5. Give the key to GitHub, so releases are signed automatically. In the repository settings:
+   - Environments -> New environment, named `release`.
+   - Deployment branches and tags -> Selected branches and tags -> add a rule with ref type **Tag** and the pattern `v*`. Only release tags can then use the key.
+   - Environment secrets -> add `UPDATE_SIGNING_KEY` with the whole content of the key file, including the BEGIN and END lines. Do not add it as a repository secret, which every branch could read.
+   - Optional: turn on Required reviewers and add yourself, to approve each release before it is signed.
+
+   Anyone who can push a `v*` tag can now get a release signed, so use two-factor login and be careful who gets write access. To sign on your own PC instead, leave the secret out: each release then waits as a draft (step 5 below).
 
 ### Every release
 
@@ -194,7 +198,7 @@ Installed copies only accept updates signed with your key. Until a public key is
 2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`. Users see this text under What's new.
 3. Commit, then run `python tools/release.py check --tag vX.Y.Z`.
 4. `git push`, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. Do not create the release on the GitHub website; the workflow does that.
-5. Only when you sign on your PC: when the workflow is done, finish the draft release (with the [GitHub CLI](https://cli.github.com)):
+5. Only without the secret, when you sign on your PC: when the workflow is done, finish the draft release (with the [GitHub CLI](https://cli.github.com)):
    ```bat
    gh release download vX.Y.Z --dir dist
    python tools/release.py sign --dir dist --key "%USERPROFILE%\mangadot-signing-key.pem"
