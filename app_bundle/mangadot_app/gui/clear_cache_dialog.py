@@ -97,7 +97,9 @@ class ClearCacheDialog(QDialog):
             return
         if not self._confirmed(chosen):
             return
-        browser_in_use = web_login_dialog.clear_loaded_profile(sign_out=storage.LOGINS in chosen)
+        browser_in_use = False
+        if storage.TEMPORARY in chosen or storage.LOGINS in chosen:
+            browser_in_use = web_login_dialog.clear_loaded_profile(sign_out=storage.LOGINS in chosen)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             failed = [part for part in chosen if not storage.clear(part, browser_in_use)]
@@ -111,5 +113,7 @@ class ClearCacheDialog(QDialog):
             names = ", ".join(label for part, label, _detail in storage.PARTS if part in failed)
             self.status.setText(f"Some files are in use and could not be removed ({names}). "
                                 "Close the uploader, open it again and retry.")
+        elif storage.LOGINS in chosen:
+            self.status.setText("Cleared. An uploader window that is already signed in stays so until you close it.")
         else:
             self.status.setText("Cleared.")

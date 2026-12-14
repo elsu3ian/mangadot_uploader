@@ -75,11 +75,14 @@ def _is_mangadot_domain(domain: str) -> bool:
 
 
 def _on_cookie_added(cookie) -> None:
+    global _SIGNED_OUT
     dom = cookie.domain()
     if not _is_mangadot_domain(dom):
         return
     name = bytes(cookie.name()).decode("utf-8", errors="replace")
     val = bytes(cookie.value()).decode("utf-8", errors="replace")
+    if name == "__Secure-mangadot_session":
+        _SIGNED_OUT = False
     _COOKIE_MAP[(dom, name)] = {
         "name": name,
         "value": val,

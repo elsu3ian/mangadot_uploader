@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from mangadot_app import config, reminders, storage, tokens, updates
-from mangadot_app.gui import theme, web_login_dialog
+from mangadot_app.gui import theme, update_ui, web_login_dialog
 from mangadot_app.gui.clear_cache_dialog import ClearCacheDialog
 from mangadot_app.gui.settings_dialog import StartupSettingsDialog
 
@@ -24,6 +24,10 @@ class ClearCacheTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        # Settings applies the saved theme to the whole app
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(theme.apply_theme, None, theme.get_theme_id())
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -31,6 +35,10 @@ class ClearCacheTest(unittest.TestCase):
         p = patch.object(config, "CACHE_DIR", self.cache)
         p.start()
         self.addCleanup(p.stop)
+        for path in (config._effective_state_db_path("config"), config._effective_state_db_path("paused"),
+                     config._effective_history_db_path()[0], *config._effective_history_db_path()[1],
+                     reminders.default_path(), tokens._token_store_coords()[2], config.web_profile_dir()):
+            self.assertTrue(Path(path).is_relative_to(self.root), path)     # never the real data
         self.junk = [self.write(n) for n in (
             "cache/crash.log", "cache/api_requests.log", "cache/api_requests.log.1", "cache/logs/failed_manga_1_x.txt",
             "cache/profile_images/me_avatar_1.img", "cache/profile_images/image_manifest.db",
@@ -149,6 +157,22 @@ class ClearCacheTest(unittest.TestCase):
             profile.cookieStore().deleteAllCookies.assert_called_once()
             self.assertFalse(web_login_dialog.has_saved_web_session())
 
+    def test_the_button_in_settings(self):
+        reason = ["An upload is running."]
+        updater = update_ui.UpdateController(self.app, busy_reason=lambda: reason[0])
+        self.addCleanup(updater.deleteLater)
+        settings = StartupSettingsDialog(stay_open_on_accept=True)
+        settings.attach_updates(updater)
+        with patch.object(web_login_dialog, "clear_loaded_profile", return_value=False), \
+                patch.object(ClearCacheDialog, "exec", lambda dialog: dialog.clear_button.click()):
+            settings.clear_cache_button.click()
+            self.assertEqual(len(self.present()), len(storage.PARTS))
+            self.assertNotEqual(settings.clear_cache_status.text(), "Cleared.")
+            reason[0] = ""
+            settings.clear_cache_button.click()
+        self.assertEqual(self.present(), set(self.legacy))
+        self.assertEqual(settings.clear_cache_status.text(), "Cleared.")
+
     def test_nothing_is_cleared_during_an_upload(self):
         dialog = self.dialog(busy=lambda: "An upload is running.")
         dialog.clear_button.click()
@@ -157,9 +181,6 @@ class ClearCacheTest(unittest.TestCase):
         self.assertEqual(len(self.present()), len(storage.PARTS))
 
     def test_settings_window_does_not_save_the_old_values_again(self):
-        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
-        self.addCleanup(self.app.setPalette, self.app.palette())
-        self.addCleanup(theme.apply_theme, None, theme.get_theme_id())
         settings = StartupSettingsDialog(stay_open_on_accept=True)
         self.assertEqual(settings.theme_combo.currentData(), "nord")
         settings.skip_profile_checkbox.setChecked(True)
