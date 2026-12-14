@@ -62,7 +62,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 - **My Uploads Hub & Upload Reminders**: Two-tab `My uploads` view (accessible anytime from the sidebar or Startup Settings -> Upload History):
   - **Uploaded series**: Syncs your library and site approval/pending/rejected stats via `/api/uploads/mine/series` with a live rotating sync icon, debounced search, and 100-row pagination.
   - **Reminders**: Schedule daily, interval, or weekday upload reminders with source links and Windows tray notifications when due.
-- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), image cache manifest (`image_manifest.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files.
+- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), image cache manifest (`image_manifest.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files. **Clear cache** in Settings -> Network & App removes temporary files, and the history, reminders, settings or logins you tick.
 
 ### CLI-Specific Features
 - **Rich Terminal Dashboard**: Live multi-bar progress display, animated spinners, real-time speed/ETA meters, and optional inline cover art via `chafa`.
@@ -89,7 +89,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 The GUI looks for a new version at most once a day and shows a banner when there is one. **Update and restart** downloads it, checks that it was signed by this project, closes the uploader, replaces the program files and opens it again. If the new version does not start, the previous one is put back.
 
 - Only program files are replaced. `runtime/`, `.venv/`, `chapters/`, your own files and `%LOCALAPPDATA%\MangaDotUploader` are left alone. The previous version's files are kept in `.update\backup`, and `.update\helper.log` says what happened.
-- **Check for updates**, **What's new** and the switch for the daily check are in Settings -> Network & App. The check sends no token, cookie or account data, and uses the proxy you entered.
+- **What's new** in the sidebar shows the newest release and the full changelog. **Check for updates** and the switch for the daily check are in Settings -> Network & App. The check sends no token, cookie or account data, and uses the proxy you entered.
 - Git checkouts (use `git pull`) and `.exe` builds only get the notice and a link.
 - Version 3.0.0 and older have no updater: download the next version by hand once.
 

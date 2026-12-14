@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from .. import config as config_mod
 from .. import debugging
+from .. import storage
 from .. import tokens
 from .. import updates
 from .. import util
@@ -341,6 +342,18 @@ class StartupSettingsDialog(QDialog):
         self.reset_window_status = hint_label("")
         win_row.addWidget(self.reset_window_status, 1)
         app_layout.addLayout(win_row)
+
+        cache_row = QHBoxLayout()
+        cache_row.setSpacing(10)
+        self.clear_cache_button = action_button(
+            "Clear cache", "secondary", "delete",
+            "Remove temporary files, and if you want also your history, settings or logins"
+        )
+        self.clear_cache_button.clicked.connect(self._on_clear_cache)
+        cache_row.addWidget(self.clear_cache_button)
+        self.clear_cache_status = hint_label("Choose what to remove: pictures, logs, history, logins and more.")
+        cache_row.addWidget(self.clear_cache_status, 1)
+        app_layout.addLayout(cache_row)
 
         layout.addWidget(app_group)
 
@@ -706,6 +719,30 @@ class StartupSettingsDialog(QDialog):
         config_mod.clear_window_geometry()
         self.window_size_reset_requested.emit()
         self.reset_window_status.setText("Window size reset to screen default.")
+
+    def _on_clear_cache(self):
+        from .clear_cache_dialog import ClearCacheDialog
+        source = self._updates
+        dialog = ClearCacheDialog(self, busy=source.busy if source is not None else None)
+        dialog.exec()
+        if dialog.cleared:
+            self._after_clearing(dialog.cleared)
+
+    def _after_clearing(self, cleared):
+        """This window still shows, and on Continue would save again, what was just removed."""
+        if storage.SETTINGS in cleared:
+            self.skip_profile_checkbox.setChecked(config_mod.get_skip_profile_screen())
+            self.auto_refresh_web_checkbox.setChecked(config_mod.get_auto_refresh_web_session())
+            self.update_check_checkbox.setChecked(updates.checks_enabled())
+            self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(config_mod.get_theme())))
+        if storage.LOGINS in cleared:
+            self._invalidate_cached_token_session()
+            self._reload_tokens_ui()
+        if storage.REMINDERS in cleared:
+            notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
+            if notifier is not None:
+                notifier.refresh_count()
+        self.clear_cache_status.setText("Cleared.")
 
     def _toggle_optimizer_options(self, *_args):
         enabled = not self.radio_disabled.isChecked()

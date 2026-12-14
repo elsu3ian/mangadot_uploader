@@ -500,6 +500,15 @@ def release_notes(since=None) -> str:
     return "\n\n".join(wanted)
 
 
+def full_changelog() -> str:
+    """Every released version, newest first."""
+    try:
+        text = changelog_path().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return "\n\n".join(body for _number, body in changelog_sections(text))
+
+
 def claim_whats_new():
     """The previous version ('' when unknown) once after an update, else None.
 

@@ -38,6 +38,7 @@ LOGIN_URL = f"{auth.BASE_URL}/login"
 HOME_URL = f"{auth.BASE_URL}/"
 
 _SHARED_PROFILE = None
+_SIGNED_OUT = False         # the saved cookies were cleared, but their (empty) file is still there
 _SHARED_PROFILE_DIR = None
 _COOKIE_MAP = {}
 _COOKIE_SIGNALS_WIRED = False
@@ -139,10 +140,27 @@ def shutdown_shared_web_profile() -> None:
             pass
 
 
+def clear_loaded_profile(sign_out=False) -> bool:
+    """Empties the browser cache, and with `sign_out` the cookies, of the profile
+    this app has open. False when none is open: its files can then be deleted."""
+    global _SIGNED_OUT
+    prof = _SHARED_PROFILE
+    if prof is None or not _is_valid(prof):
+        return False
+    prof.clearHttpCache()
+    if sign_out:
+        prof.cookieStore().deleteAllCookies()
+        _COOKIE_MAP.clear()
+        _SIGNED_OUT = True
+    return True
+
+
 def has_saved_web_session() -> bool:
     """True when the persistent WebEngine profile appears to hold cookies."""
     if any(name == "__Secure-mangadot_session" for _, name in _COOKIE_MAP):
         return True
+    if _SIGNED_OUT:
+        return False
     pdir = config_mod.web_profile_dir()
     return any((pdir / rel).is_file() for rel in ("Cookies", "Default/Cookies"))
 

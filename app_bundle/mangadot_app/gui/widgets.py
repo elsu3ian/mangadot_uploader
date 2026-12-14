@@ -677,11 +677,12 @@ class StepStrip(QFrame):
     and a footer with Upload History and the signed-in account.
 
     API kept from the old top strip: set_current(index), setVisible().
-    history_requested is emitted by the footer's Upload History button."""
+    history_requested and whats_new_requested come from the footer's buttons."""
     STEPS = ["Sign in", "Manga", "Attribution", "Review", "Upload", "Done"]
     HINTS = ["Your MangaDot account", "Folder and series", "Group or scanlator", "Titles and numbers",
              "Sending chapters", "Summary"]
     history_requested = Signal()
+    whats_new_requested = Signal()
     WIDE, COMPACT = 236, 72
 
     def __init__(self, parent=None):
@@ -746,18 +747,15 @@ class StepStrip(QFrame):
                 self._connectors.append(conn)
         outer.addStretch(1)
 
+        self.whats_new_button = self._footer_button("What's new", "info", "The newest release and the changelog")
+        self.whats_new_button.clicked.connect(self.whats_new_requested)
+        outer.addWidget(self.whats_new_button)
+
         # My uploads (series history + reminders), with a count of due reminders
         self._history_row = QHBoxLayout()
         self._history_row.setContentsMargins(0, 0, 0, 0)
         self._history_row.setSpacing(4)
-        self.history_button = QPushButton("My uploads")
-        self.history_button.setProperty("variant", "flat")
-        self.history_button.setCursor(Qt.PointingHandCursor)
-        self.history_button.setToolTip("Your uploaded series and upload reminders")
-        ic = glyph_icon("library", Color.TEXT_SECONDARY, 16)
-        if not ic.isNull():
-            self.history_button.setIcon(ic)
-        self.history_button.setStyleSheet("text-align: left; padding-left: 12px;")
+        self.history_button = self._footer_button("My uploads", "library", "Your uploaded series and upload reminders")
         self.history_button.clicked.connect(self.history_requested)
         self._history_row.addWidget(self.history_button, 1)
         self.due_badge = QLabel("")
@@ -779,6 +777,18 @@ class StepStrip(QFrame):
         self.account.hide()
         outer.addWidget(self.account)
         self.set_current(0)
+
+    @staticmethod
+    def _footer_button(text, glyph, tooltip):
+        button = QPushButton(text)
+        button.setProperty("variant", "flat")
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip(tooltip)
+        ic = glyph_icon(glyph, Color.TEXT_SECONDARY, 16)
+        if not ic.isNull():
+            button.setIcon(ic)
+        button.setStyleSheet("text-align: left; padding-left: 12px;")
+        return button
 
     def apply_theme_colors(self):
         self.set_current(getattr(self, "_current_index", 0))
@@ -816,10 +826,11 @@ class StepStrip(QFrame):
         for row, label, hint in self._rows:
             label.setVisible(not compact)
             hint.setVisible(not compact)
-        self.history_button.setText("" if compact else "My uploads")
-        self.history_button.setStyleSheet(
-            "text-align: center; padding: 4px;" if compact else "text-align: left; padding-left: 12px;"
-        )
+        for button, text in ((self.whats_new_button, "What's new"), (self.history_button, "My uploads")):
+            button.setText("" if compact else text)
+            button.setStyleSheet(
+                "text-align: center; padding: 4px;" if compact else "text-align: left; padding-left: 12px;"
+            )
         self._history_row.setSpacing(2 if compact else 4)
         self.due_badge.setStyleSheet(
             f"background-color: {Color.WARNING}; color: #1a1300; border-radius: 9px;"

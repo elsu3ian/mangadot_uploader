@@ -96,6 +96,10 @@ class UpdateController(QObject):
         self._worker = None
         self._proxy = (None, False)
 
+    def busy(self):
+        """Why nothing may be interrupted or cleared right now, '' when it may."""
+        return self._busy_reason()
+
     # -- checking ------------------------------------------------------------
     def start(self):
         """The check at startup. Someone who uses a proxy types it in Settings
@@ -343,7 +347,7 @@ class UpdateBanner(QFrame):
 
     def _show_notes(self):
         info = self._source.info
-        WhatsNewDialog(info.notes, f"What's new in {info.version}", info.page_url, self.window()).exec()
+        _news_about(info, self.window()).exec()
 
 
 class _NotesView(QTextBrowser):
@@ -359,8 +363,16 @@ class _NotesView(QTextBrowser):
 
 
 class WhatsNewDialog(QDialog):
-    def __init__(self, notes, title, page_url=None, parent=None):
+    """The notes of one release. "Full changelog" shows all versions in the same window."""
+
+    def __init__(self, notes, title, page_url=None, parent=None, subtitle="MangaDot Uploader release notes",
+                 unreleased_here=""):
+        """`unreleased_here`: notes of a version the installed changelog does not know yet."""
         super().__init__(parent)
+        self._notes = notes or "The release notes are on the release page."
+        self._title = title
+        self._changelog = "\n\n".join(filter(None, (unreleased_here, updates.full_changelog())))
+        self._showing_all = False
         self.setWindowTitle("MangaDot Uploader - What's new")
         page_url = page_url or f"{version.RELEASES_URL}/tag/v{version.__version__}"
         outer = QVBoxLayout(self)
@@ -370,18 +382,20 @@ class WhatsNewDialog(QDialog):
         layout = QVBoxLayout(backdrop)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
-        layout.addWidget(heading(title, "MangaDot Uploader release notes", glyph="info"))
+        header = heading(title, subtitle, glyph="info")
+        self.title_label = header.findChild(QLabel)
+        layout.addWidget(header)
         self.view = _NotesView()
-        self.view.document().setMarkdown(
-            notes or "The release notes are on the release page.",
-            QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML,
-        )
-        self.view.moveCursor(QTextCursor.Start)
+        self._show_text(self._notes)
         layout.addWidget(self.view, 1)
         row = QHBoxLayout()
         row.setSpacing(10)
         release_button = action_button("Open release page", "flat", "open")
         release_button.clicked.connect(lambda: open_web_page(page_url))
+        self.changelog_button = action_button("Full changelog", "secondary", "list")
+        self.changelog_button.setAutoDefault(False)
+        self.changelog_button.clicked.connect(self._toggle_changelog)
+        row.addWidget(self.changelog_button)
         row.addWidget(release_button)
         row.addStretch(1)
         close_button = action_button("Close", "primary")
@@ -389,9 +403,21 @@ class WhatsNewDialog(QDialog):
         close_button.clicked.connect(self.accept)
         row.addWidget(close_button)
         layout.addLayout(row)
+        self.changelog_button.setVisible(bool(self._changelog))
         self.apply_theme_colors()
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(min(760, int(screen.width() * 0.9)), min(620, int(screen.height() * 0.85)))
+
+    def _show_text(self, markdown):
+        self.view.document().setMarkdown(
+            markdown, QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML)
+        self.view.moveCursor(QTextCursor.Start)
+
+    def _toggle_changelog(self):
+        self._showing_all = not self._showing_all
+        self._show_text(self._changelog if self._showing_all else self._notes)
+        self.title_label.setText("Changelog" if self._showing_all else self._title)
+        self.changelog_button.setText("Only this release" if self._showing_all else "Full changelog")
 
     def apply_theme_colors(self):
         self.view.setStyleSheet(
@@ -399,10 +425,29 @@ class WhatsNewDialog(QDialog):
             f" border-radius: {theme.RADIUS_MD}px; padding: 10px; color: {Color.TEXT_PRIMARY}; }}")
 
 
-def show_whats_new(parent=None, since=None):
+def _news_about(info, parent):
+    """The notes of a version that is not installed yet."""
+    notes = info.notes
+    if notes and not updates.changelog_sections(notes):
+        notes = f"## {info.version}\n\n{notes}"
+    return WhatsNewDialog(info.notes, f"What's new in {info.version}", info.page_url, parent,
+                          subtitle=f"New version available. You have {version.__version__}.", unreleased_here=notes)
+
+
+def show_whats_new(parent=None):
+    """The newest release: the available update when one is known, else this version."""
+    source = controller()
+    info = (source.info if source is not None else None) or updates.cached_update()
+    if info is not None and info.notes and updates.is_newer(info.version, version.__version__):
+        _news_about(info, parent).exec()
+    else:
+        show_this_version(parent)
+
+
+def show_this_version(parent=None, since=None):
     """This version's notes, plus those of any version skipped on the way from `since`."""
     title = f"What's new in {version.__version__}"
-    WhatsNewDialog(updates.release_notes(since), title, parent=parent).exec()
+    WhatsNewDialog(updates.release_notes(since), title, parent=parent, subtitle=f"You have version {version.__version__}.").exec()
 
 
 def show_startup_news(parent=None):
@@ -420,4 +465,4 @@ def show_startup_news(parent=None):
         box.setInformativeText(f"Details are in {updates.install_root() / updates.WORK_DIR / 'helper.log'}")
         box.exec()
     elif previous is not None:
-        show_whats_new(parent, since=previous or None)
+        show_this_version(parent, since=previous or None)

@@ -15,6 +15,7 @@ import main
 from mangadot_app import config as config_mod
 from mangadot_app import updates, version
 from mangadot_app.gui import update_ui
+from mangadot_app.gui.widgets import StepStrip
 from mangadot_app.gui.settings_dialog import StartupSettingsDialog
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 
@@ -203,6 +204,39 @@ class UpdateUiTest(unittest.TestCase):
         for url in ("file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "http://x", "https://ok/"):
             update_ui.open_web_page(url)
         self.assertEqual(self.opened, ["https://ok/"])
+
+    def test_whats_new_shows_the_newest_release_and_the_changelog(self):
+        shown = []
+        sidebar = StepStrip()
+        sidebar.whats_new_requested.connect(lambda: update_ui.show_whats_new())
+        layout = sidebar.layout()
+        self.assertEqual(layout.indexOf(sidebar.whats_new_button) + 1, layout.indexOf(sidebar._history_row))
+
+        def look(dialog):
+            texts = [(dialog.title_label.text(), dialog.view.toPlainText().split("\n"))]
+            for _ in range(2):
+                dialog.changelog_button.click()
+                texts.append((dialog.title_label.text(), dialog.view.toPlainText().split("\n")))
+            self.assertEqual(texts[0], texts[2])
+            shown.append(texts[:2])
+
+        with patch.object(update_ui.WhatsNewDialog, "exec", look), \
+                patch.object(updates, "release_notes", return_value="- Installed"), \
+                patch.object(updates, "full_changelog", return_value="- All of it"), \
+                patch.object(update_ui, "controller", return_value=None):
+            sidebar.whats_new_button.click()
+            newer = updates.UpdateInfo("99.0.0", notes="- Newest", verified=True)
+            with patch.object(updates, "cached_update", return_value=newer):
+                sidebar.whats_new_button.click()
+        self.assertEqual(shown, [
+            [(f"What's new in {version.__version__}", ["Installed"]), ("Changelog", ["All of it"])],
+            [("What's new in 99.0.0", ["Newest"]), ("Changelog", ["99.0.0", "Newest", "All of it"])],
+        ])
+
+        sidebar.set_compact(True)
+        self.assertEqual(sidebar.whats_new_button.text(), "")
+        sidebar.set_compact(False)
+        self.assertEqual(sidebar.whats_new_button.text(), "What's new")
 
     def test_startup_news(self):
         shown = []

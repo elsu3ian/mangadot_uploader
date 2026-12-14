@@ -296,6 +296,7 @@ class MainWindow(QMainWindow):
         # left: the step sidebar (logo, steps, Upload History, account)
         self.step_strip = StepStrip()
         self.step_strip.history_requested.connect(self._open_upload_history)
+        self.step_strip.whats_new_requested.connect(self._show_whats_new)
         notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
         if notifier is not None:                       # due-reminder count on the sidebar
             notifier.due_count_changed.connect(self.step_strip.set_due_count)
@@ -426,6 +427,10 @@ class MainWindow(QMainWindow):
             if timer is not None:
                 timer.start()
         super().changeEvent(event)
+
+    def _show_whats_new(self):
+        from mangadot_app.gui.update_ui import show_whats_new
+        show_whats_new(self)
 
     def _open_upload_history(self):
         """Show the My uploads page (reminders + upload history) in place of
