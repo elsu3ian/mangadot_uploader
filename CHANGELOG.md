@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [3.1.0] - 2026-12-16
 
 ### Added
 - **In-App Updates (GUI):** The uploader checks GitHub for a new version once a day and shows a banner. Click Update and restart and it downloads the new version, checks the signature, swaps the files and opens again. If the new version doesn't start, the old one comes back.
@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - **Choices Not Saved (GUI):** The manga picker forgot Upload as, chapter naming mode, custom regex, the bracket option, verify timeout and Skip verification. They are saved now, as soon as you change them. A language guessed from a folder name doesn't replace your own choice, and each series in a queue keeps its own type and language.
 - **Stitch Double-Page Spreads (GUI):** The checkbox on the review screen is saved now. Before, saving it failed with an error.
 - **Title Picker (GUI):** If you apply a title to only some files, the row now shows the new title and how many files changed. Sometimes it kept showing the old one.
+- **Title Column (GUI):** On the upload screen, the Title column disappeared in a normal-size window. It stays visible now.
 
 ## [3.0.0] - 2026-12-03
 

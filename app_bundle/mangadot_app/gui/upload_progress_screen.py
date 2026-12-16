@@ -314,6 +314,42 @@ class _UploadWorker(workers.AbortableWorker):
         return self.files
 
 
+class _FilesTable(QTableWidget):
+    """Filename and Title share the room the other columns leave. A stretching
+    Title got none of it in a normal-size window and disappeared."""
+
+    MIN_WIDTH = 100
+    GOOD_TITLE_WIDTH = 180
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.filename_width = 260       # what the user dragged it to, or this
+        self._fitting = False
+        self.horizontalHeader().sectionResized.connect(self._on_section_resized)
+
+    def _on_section_resized(self, column, _old, new):
+        if column == COL_FILENAME and not self._fitting:
+            self.filename_width = new
+            self.fit_columns()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_columns()
+
+    def fit_columns(self):
+        if self.columnCount() <= COL_ACTIONS or self._fitting:
+            return
+        room = self.viewport().width() - sum(self.columnWidth(c) for c in range(COL_STATUS, COL_ACTIONS + 1))
+        most = max(self.MIN_WIDTH, room - min(self.GOOD_TITLE_WIDTH, room // 2))
+        filename = min(max(self.filename_width, self.MIN_WIDTH), most)
+        self._fitting = True
+        try:
+            self.setColumnWidth(COL_FILENAME, filename)
+            self.setColumnWidth(COL_TITLE, max(self.MIN_WIDTH, room - filename))
+        finally:
+            self._fitting = False
+
+
 class UploadProgressScreen(QWidget):
     upload_finished = Signal(set, float)
     queue_paused = Signal(set, float)
@@ -652,7 +688,7 @@ class UploadProgressScreen(QWidget):
 
         files_layout.addLayout(selection_row)
 
-        self.table = QTableWidget()
+        self.table = _FilesTable()
         self.table.setMinimumHeight(40)
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels(["Filename", "Title", "Status", "Progress", "Speed", "ETA", ""])
@@ -675,18 +711,18 @@ class UploadProgressScreen(QWidget):
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(COL_FILENAME, QHeaderView.Interactive)
-        header.setSectionResizeMode(COL_TITLE, QHeaderView.Stretch)
+        header.setSectionResizeMode(COL_TITLE, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_STATUS, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_PROGRESS, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_SPEED, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_ETA, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_ACTIONS, QHeaderView.Fixed)
-        self.table.setColumnWidth(COL_FILENAME, 260)
         self.table.setColumnWidth(COL_PROGRESS, 140)
         self.table.setColumnWidth(COL_STATUS, 228)
         self.table.setColumnWidth(COL_SPEED, 100)
         self.table.setColumnWidth(COL_ETA, 70)
         self.table.setColumnWidth(COL_ACTIONS, 76)
+        self.table.fit_columns()
         header.setSectionsMovable(True)
         header.setHighlightSections(False)
 
