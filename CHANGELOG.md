@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.1.0] - 2026-12-16
+## [3.1.0] - 2026-12-18
 
 ### Added
 - **In-App Updates (GUI):** The uploader checks GitHub for a new version once a day and shows a banner. Click Update and restart and it downloads the new version, checks the signature, swaps the files and opens again. If the new version doesn't start, the old one comes back.
