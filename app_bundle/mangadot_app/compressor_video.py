@@ -368,7 +368,9 @@ def _filters(path, info, opts, work, stop):
 _CPU = {"h264": "libx264", "h265": "libx265", "av1": "libsvtav1"}
 _PRESETS = {"libx264": ("fast", "slower", "veryslow"), "libx265": ("fast", "slow", "slower"), "libsvtav1": ("10", "6", "4")}
 # For a given size the size of the picture matters far more than the preset.
-_FIT_PRESETS = {"libx264": ("veryfast", "medium", "slower"), "libx265": ("veryfast", "fast", "slow"), "libsvtav1": ("11", "8", "5")}
+_FIT_PRESETS = {"libx264": ("medium", "medium", "slower"), "libx265": ("veryfast", "fast", "slow"), "libsvtav1": ("9", "8", "5")}
+# Picture sizes are tried with a faster preset. It needs that many more bits to choose the same.
+_TRY_PRESETS = {"libx264": ("veryfast", 1.35), "libx265": ("superfast", 1.3)}
 _GPU = {"h264": ("h264_nvenc", "h264_qsv", "h264_amf"), "h265": ("hevc_nvenc", "hevc_qsv", "hevc_amf"),
         "av1": ("av1_nvenc", "av1_qsv", "av1_amf")}
 # The lowest and highest CRF worth trying for "looks the same", and what quality 100 and 0 stand for.
@@ -411,13 +413,12 @@ class _Encoder:
     def two_passes(self):
         return self.name in ("libx264", "libx265")
 
-    def args(self, crf=None, bps=None, step=0, quick=False):
+    def args(self, crf=None, bps=None, step=0, preset=None):
         """For one quality (crf) or one bit rate (bps). step 1 and 2 are the two passes.
-        `quick` is for a first guess of the quality."""
+        `preset` is for tries that have to be quick."""
         name, out = self.name, ["-c:v", self.name]
         if name in _PRESETS:
-            out += ["-preset", "medium" if quick and name == "libx264" else
-                    (_PRESETS if bps is None else _FIT_PRESETS)[name][self.effort]]
+            out += ["-preset", preset or (_PRESETS if bps is None else _FIT_PRESETS)[name][self.effort]]
         ten_bits = self.codec != "h264"
         if name == "libx264":
             out += ["-pix_fmt", "yuv420p"] + (["-tune", "animation"] if self.screen else [])
@@ -431,8 +432,8 @@ class _Encoder:
         else:
             out += ["-pix_fmt", "p010le" if ten_bits else "nv12"]
         if name.endswith("nvenc"):
-            out += ["-preset", ("p3", "p6", "p7")[self.effort], "-tune", "hq", "-rc", "vbr", "-spatial-aq", "1"]
-            out += ["-cq", crf, "-b:v", "0"] if bps is None else ["-multipass", "fullres"]
+            out += ["-preset", ("p3", "p5", "p7")[self.effort], "-tune", "hq", "-rc", "vbr"]
+            out += ["-cq", crf, "-b:v", "0"] if bps is None else ["-multipass", "qres"]
         elif name.endswith("qsv"):
             out += ["-preset", ("fast", "slow", "veryslow")[self.effort]]
             out += ["-global_quality", crf] if bps is None else []
@@ -444,7 +445,9 @@ class _Encoder:
         if bps is not None:
             out += ["-b:v", int(bps)]
             if name != "libsvtav1":
-                out += ["-maxrate", int(bps * 2), "-bufsize", int(bps * 4)]
+                # A NVIDIA card misses the size by up to 20% if it may go higher for a while.
+                most = 1 if name.endswith("nvenc") else 2
+                out += ["-maxrate", int(bps * most), "-bufsize", int(bps * most * 2)]
         if step and name == "libx264":
             out += ["-pass", step, "-passlogfile", "passes"]
             if step == 1 and self.name == "libx264":    # a full first pass looks better and hits the size better
@@ -458,65 +461,75 @@ def _video_filter(chain):
     return ["-vf", ",".join(chain)] if chain else []
 
 
+# Frames are matched by number: mkv rounds the times, and then a frame would meet its neighbour.
+_IN_STEP = "settb=1/25,setpts=N,format=yuv420p"
+
+
 def _measure(made, reference, work, stop, every=1):
     """How close two videos look, 0 to 100, judged by every so many-th frame."""
-    return _measure_all([made], reference, work, stop, every)[0]
-
-
-def _measure_all(made, reference, work, stop, every=1, size=None):
-    """The same for several videos at once. Those with fewer pixels are enlarged to `size`
-    first, as a player does."""
-    enlarge = f"scale={size[0]}:{size[1]}:flags=bicubic," if size else ""
-    # Matched by number: mkv rounds the times, and then a frame would meet its neighbour.
-    count = "settb=1/25,setpts=N"
-    inputs = list(itertools.chain.from_iterable(("-i", name) for name in (*made, reference)))
-    n = len(made)
-
-    def graph(judge):
-        copies = "".join(f"[r{i}]" for i in range(n))
-        return f"[{n}:v]{count},format=yuv420p,split={n}{copies};" + ";".join(
-            f"[{i}:v]{enlarge}{count},format=yuv420p[m{i}];[m{i}][r{i}]{judge}[o{i}]" for i in range(n))
-
-    outputs = list(itertools.chain.from_iterable(("-map", f"[o{i}]", "-f", "null", "-") for i in range(n)))
-
-    def scores(name, pattern, said):
-        """In the order of the graph, whichever was ready first."""
-        found = re.findall(rf"Parsed_{name}_(\d+) @ [^\]]*\] (?:\[\w+\] )?{pattern}", said)
-        return [float(score) for _place, score in sorted((int(place), score) for place, score in found)]
+    graph = f"[0:v]{_IN_STEP}[a];[1:v]{_IN_STEP}[b];[a][b]"
     if _has("filters", "libvmaf"):
-        threads = max(1, ((os.cpu_count() or 2) - 1) // n)
-        found = scores("libvmaf", r"VMAF score: ([\d.]+)",
-                       _run([*inputs, "-lavfi", graph(f"libvmaf=n_threads={threads}:n_subsample={every}"), *outputs], work, stop=stop))
-        if len(found) == n:
-            return found
-    found = scores("ssim", r"SSIM .*?All:([\d.]+)", _run([*inputs, "-lavfi", graph("ssim"), *outputs], work, stop=stop))
-    if len(found) != n:
+        threads = max(1, (os.cpu_count() or 2) - 1)
+        said = _run(["-i", made, "-i", reference, "-lavfi", f"{graph}libvmaf=n_threads={threads}:n_subsample={every}", "-f", "null", "-"],
+                    work, stop=stop)
+        if found := re.search(r"VMAF score: ([\d.]+)", said):
+            return float(found[1])
+    said = _run(["-i", made, "-i", reference, "-lavfi", f"{graph}ssim", "-f", "null", "-"], work, stop=stop)
+    found = re.search(r"SSIM .*?All:([\d.]+)", said)
+    if not found:
         raise VideoError("This ffmpeg can't compare videos. Install the full build of ffmpeg.")
     # A rough match: SSIM 0.98 looks about like VMAF 95.
-    return [max(0.0, 100 - (1 - score) * 250) for score in found]
+    return max(0.0, 100 - (1 - float(found[1])) * 250)
+
+
+@lru_cache(maxsize=None)
+def _can_judge(exe):
+    """Whether _judge works: it needs ffmpeg 7 or newer, with VMAF."""
+    said = subprocess.run([exe, "-version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+                          **_HIDDEN).stdout.decode("utf-8", "replace")
+    found = re.search(r"libavcodec\s+(\d+)", said)
+    return bool(found) and int(found[1]) >= 61 and _has("filters", "libvmaf")
+
+
+def _judge(inputs, picture, tries, size, work, every, seconds=0, progress=None, stop=None):
+    """Encodes a video in several ways and scores each, all in one run of ffmpeg. That takes
+    about half the time of doing it one by one. `picture` is a filter graph that ends in [v],
+    `tries` are (filters, output arguments, name)."""
+    n = len(tries)
+    graph = f"{picture};[v]split={2 * n}" + "".join(f"[c{i}][r{i}]" for i in range(n))
+    outputs, decoders, scores, sinks = [], [], [], []
+    for i, (looks, how, name) in enumerate(tries):
+        graph += f";[c{i}]{','.join(looks) or 'null'}[t{i}]"
+        # Several encoders at once: with few threads each they need much less memory.
+        outputs += ["-map", f"[t{i}]", *how, *(["-threads", 4] if n > 1 else []), name]
+        decoders += ["-dec", f"{i}:0"]
+        # One with fewer pixels is enlarged first, as a player does.
+        scores.append(f"[dec:{i}]scale={size[0]}:{size[1]}:flags=bicubic,{_IN_STEP}[d{i}];[r{i}]{_IN_STEP}[e{i}];"
+                      f"[d{i}][e{i}]libvmaf=n_threads={max(1, (os.cpu_count() or 2) // n)}:n_subsample={every}[o{i}]")
+        sinks += ["-map", f"[o{i}]", "-f", "null", "-"]
+    said = _run_once([*inputs, "-filter_complex", graph, *outputs, *decoders, "-filter_complex", ";".join(scores), *sinks],
+                     work, seconds, progress, stop)
+    # In the order of the graph, whichever was ready first.
+    found = sorted((int(place), float(score)) for place, score in re.findall(r"Parsed_libvmaf_(\d+) @ [^\n]*VMAF score: ([\d.]+)", said))
+    if len(found) != n:
+        raise VideoError("ffmpeg gave no score.")
+    return [score for _place, score in found]
 
 
 # Videos up to about 12 seconds of 720p, or 5 of 1080p, are tried as a whole.
 _pixels_of_a_try = 1280 * 720 * 30 * 12
 
 
-def _samples(name, count, each, path, start, seconds, chain, work, stop, tries=()):
-    """A lossless video of a few moments, `count` times `each` seconds. `tries` are made from
-    it on the way: (filters, encoder arguments, name)."""
+def _pieces(count, each, path, start, seconds, chain):
+    """A few moments of a video, `count` times `each` seconds, as inputs and a filter graph
+    that ends in [v]."""
     inputs = []
     for i in range(count):
         at = start + max(0.0, seconds - each) * (i + 0.5) / count if count > 1 else start
         inputs += ["-ss", f"{at:.3f}", "-t", f"{each:.3f}", "-i", path]
     chain = ",".join([*chain, "setpts=PTS-STARTPTS"])
     parts = "".join(f"[{i}:v:0]{chain}[v{i}];" for i in range(count))
-    joined = "".join(f"[v{i}]" for i in range(count))
-    split = f";[v]split={len(tries) + 1}[s]" + "".join(f"[c{i}]" for i in range(len(tries)))
-    split += "".join(f";[c{i}]{','.join(looks) or 'null'}[t{i}]" for i, (looks, _how, _name) in enumerate(tries))
-    # Several encoders at once: with few threads each they need much less memory.
-    others = list(itertools.chain.from_iterable(("-map", f"[t{i}]", *how, "-threads", "4", out) for i, (_looks, how, out) in enumerate(tries)))
-    _run([*inputs, "-filter_complex", f"{parts}{joined}concat=n={count}:v=1:a=0[v]{split}", *others, "-map", "[s]", "-c:v", "libx264", "-preset",
-          "ultrafast", "-qp", "0", name], work, stop=stop)
-    return name
+    return inputs, parts + "".join(f"[v{i}]" for i in range(count)) + f"concat=n={count}:v=1:a=0[v]"
 
 
 class _Search:
@@ -674,12 +687,12 @@ def _process(path, work, opts, progress, stop):
     head = [*span, "-i", path, "-map", f"0:{info.picture}"]
     tail = [*sound, *subtitles, "-map_chapters", "-1" if is_cut else "0", *meta]
 
-    def sample(tries):
-        count, each = (3, 2.0) if seconds > 20 else (2, 2.0) if seconds > 6 else (1, min(4.0, seconds))
-        _samples("probe.mkv", count, each, path, start, seconds, chain, work, stop, tries)
-        return count * each
-
+    judge = _can_judge(_tool("ffmpeg"))
     if budget:
+        sample = None
+        if judge:
+            count, each = (3, 1.5) if seconds > 20 else (2, 1.5) if seconds > 5 else (1, min(3.0, seconds))
+            sample = *_pieces(count, each, path, start, seconds, chain), count * each
         how = _fit(encoder, head, chain, tail, sound_bps, info, size, seconds, budget, sample, made, work, progress, stop)
     else:
         if opts.mode == "quality" or opts.mode == "lossless":           # lossless: a GIF that becomes a video
@@ -691,32 +704,47 @@ def _process(path, work, opts, progress, stop):
             wanted, tries = _VMAF[opts.look], {}
             whole = seconds <= _pixels_of_a_try / (size[0] * size[1] * info.fps)
             search = _Search(encoder, wanted)
-            if encoder.name in _PRESETS and seconds > 4:        # a quick look at where to start
+            if judge and encoder.name in _PRESETS and seconds > 4:      # a quick look at where to start
                 names = {crf: f"try{crf}.mkv" for crf in search.first_look()}
+                quick = "medium" if encoder.name == "libx264" else None
                 with contextlib.suppress(VideoError):
-                    _samples("probe.mkv", 3, 0.7, path, start, seconds, chain, work, stop,
-                             [([], encoder.args(crf=crf, quick=True), name) for crf, name in names.items()])
-                    search.learn(dict(zip(names, _measure_all(list(names.values()), "probe.mkv", work, stop, 2))))
-                for name in ("probe.mkv", *names.values()):
+                    scores = _judge(*_pieces(3, 0.7, path, start, seconds, chain),
+                                    [([], encoder.args(crf=crf, preset=quick), name) for crf, name in names.items()], size, work, 2, stop=stop)
+                    search.learn(dict(zip(names, scores)))
+                for name in names.values():
                     (work / name).unlink(missing_ok=True)
             progress(0.05)
-            if not whole:
-                reference = _samples("sample.mkv", 6, 1.5, path, start, seconds, chain, work, stop)
-            elif chain or is_cut:
-                reference = _samples("sample.mkv", 1, seconds, path, start, seconds, chain, work, stop)
-            else:
-                reference = path
+
+            def lossless():
+                """What the tries are compared with, when that isn't the video itself."""
+                if not (work / "sample.mkv").exists():
+                    inputs, picture = _pieces(*((1, seconds) if whole else (6, 1.5)), path, start, seconds, chain)
+                    _run([*inputs, "-filter_complex", picture, "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
+                          "sample.mkv"], work, stop=stop)
+                return "sample.mkv"
 
             def attempt(crf):
                 """A short video is made as a whole each time, so the best try is the result."""
-                n = len(tries)
+                nonlocal judge
+                n, score = len(tries), None
                 name = f"try{n}{container}"
-                if whole:
-                    _run([*head, *_video_filter(chain), *encoder.args(crf=crf), *tail, name], work, seconds,
-                         lambda share: progress(min(0.95, 0.05 + (n + share) / 3.3)), stop)
-                else:
-                    _run(["-i", reference, "-an", *encoder.args(crf=crf), name], work, stop=stop)
-                score = _measure(name, reference, work, stop, 3)
+                how = [*encoder.args(crf=crf), *tail] if whole else [*encoder.args(crf=crf), "-an"]
+
+                def share(done):
+                    progress(min(0.95, 0.05 + (n + done) / 3.3))
+
+                if judge:
+                    source = [*span, "-i", path] if whole else ["-i", lossless()]
+                    picture = f"[0:{info.picture}]{','.join(chain) or 'null'}[v]" if whole else "[0:v]null[v]"
+                    try:
+                        score, = _judge(source, picture, [([], how, name)], size, work, 3, seconds if whole else 9, share, stop)
+                    except VideoError as e:                 # most likely the memory: one thing after the other then
+                        logger.info("couldn't encode and score at once: %s", e)
+                        judge = False
+                if score is None:
+                    source = [*head, *_video_filter(chain)] if whole else ["-i", lossless()]
+                    _run([*source, *how, name], work, seconds if whole else 9, share, stop)
+                    score = _measure(name, lossless() if chain or is_cut or not whole else path, work, stop, 3)
                 tries[crf] = work / name, score
                 if score < wanted or not whole:         # only the best one stays on the drive
                     (work / name).unlink()
@@ -759,16 +787,19 @@ def _best_size(encoder, sample, size, bps, work, stop):
     lot from video to video, so it is tried on a few seconds. None when that isn't possible."""
     shares = [share for share in (1.0, 2 / 3, 0.5) if min(size) * share >= 96]
     names = [f"try{i}.mkv" for i in range(len(shares))]
+    inputs, picture, length = sample
+    # The sample's first picture weighs more than in the whole video.
+    preset, more = _TRY_PRESETS.get(encoder.name, (None, 1.1))
+    bps *= more
     try:
-        length = sample([([f"scale={_even(size[0] * share)}:{_even(size[1] * share)}:flags=lanczos"] if share < 1 else [],
-                          encoder.args(bps=bps), name) for share, name in zip(shares, names)])
-        scores = _measure_all(names, "probe.mkv", work, stop, 3, size)
+        scores = _judge(inputs, picture, [([f"scale={_even(size[0] * share)}:{_even(size[1] * share)}:flags=lanczos"] if share < 1 else [],
+                                           encoder.args(bps=bps, preset=preset), name) for share, name in zip(shares, names)], size, work, 4, stop=stop)
         used = [(Path(work) / name).stat().st_size * 8 / length for name in names]
     except VideoError as e:                             # it only helps to choose, the video can do without
         logger.info("couldn't try picture sizes: %s", e)
         return None
     finally:
-        for name in ("probe.mkv", *names):
+        for name in names:
             (Path(work) / name).unlink(missing_ok=True)
     # They never use exactly the same bits: what is missing to a perfect score grows by
     # about 0.8 (as a logarithm) when the bits are halved.
@@ -782,23 +813,24 @@ def _fit(encoder, head, chain, tail, sound_bps, info, size, seconds, budget, sam
     if bps < 8_000:
         raise VideoError("The target size is too small for this video.")
     fps = min(info.fps, 60)
-    # Bits for each pixel that look good. Down to half of that the full size still wins, and
-    # below it a full size picture falls apart. Measured on several kinds of video.
-    enough = {"h264": 0.04, "h265": 0.024, "av1": 0.009}[encoder.codec]
+    # Bits for each pixel that no kind of video falls apart with. Some look better with fewer
+    # bits and more pixels, but only a try can tell which. Measured on several kinds of video.
+    enough = {"h264": 0.048, "h265": 0.031, "av1": 0.011}[encoder.codec]
     if encoder.name not in _PRESETS:                    # graphics cards need a bit more
         enough *= 1.25
     shrink = (bps / (size[0] * size[1] * fps * enough)) ** 0.5
     how = f"{CODECS[encoder.codec]} to fit"
-    if encoder.effort and 0.5 < shrink < 1.15:         # too close to call without a try
-        # The sample's first picture weighs more than in the whole video.
-        shrink = _best_size(encoder, sample, size, bps * 1.1, work, stop) or shrink
-    if shrink < 0.5 ** 0.5:
+    if sample and encoder.effort and 0.45 < shrink < 1.05:        # too close to call without a try
+        shrink = _best_size(encoder, sample, size, bps, work, stop) or shrink
+    if shrink < 0.95:
         shrink = max(shrink, min(1.0, 96 / min(size)))
         small = _even(size[0] * shrink), _even(size[1] * shrink)
         chain = [*chain, f"scale={small[0]}:{small[1]}:flags=lanczos,setsar=1"]
         how += f", {small[0]}x{small[1]}"
     bps = min(bps, max(info.video_bps * 1.5, 50_000)) if info.video_bps else bps
     looks, best = _video_filter(chain), made.with_name(f"best{made.suffix}")
+    if encoder.name == "libsvtav1":                     # spends about this much too much, mostly at the start
+        bps /= 1 + 1.8 / seconds
     for attempt in range(5):
         share = progress if attempt == 0 else lambda _share: None
         if encoder.two_passes:
@@ -811,7 +843,7 @@ def _fit(encoder, head, chain, tail, sound_bps, info, size, seconds, budget, sam
         got = made.stat().st_size
         if got <= budget:
             os.replace(made, best)
-            if encoder.two_passes or got > budget * 0.94 or attempt or bps > info.video_bps > 0:
+            if encoder.two_passes or got > budget * 0.9 or attempt or bps > info.video_bps > 0:
                 break
             bps *= budget / got * 0.97                  # there is room left: once more, a bit larger
         elif best.exists():

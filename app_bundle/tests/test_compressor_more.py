@@ -312,24 +312,24 @@ class VideoSearchTest(unittest.TestCase):
                         self.assertLessEqual(len(search.tried), 3)
 
     def test_the_size_that_looks_best(self):
-        encoder = SimpleNamespace(args=lambda bps: ["-b:v", bps])
+        encoder = SimpleNamespace(name="h264_nvenc", args=lambda bps, preset: ["-b:v", bps])
         for scores, sizes, wanted in (((82, 85, 84), (1000, 1000, 1000), 2 / 3), ((95, 85, 84), (1000, 1000, 1000), 1.0),
                                       ((86, 85, 80), (2000, 1000, 1000), 2 / 3)):       # the first one used twice the bits
-            with self.subTest(scores=scores), tempfile.TemporaryDirectory() as work, \
-                    patch.object(v, "_measure_all", lambda *_a, scores=scores: list(scores)):
-                def sample(tries, work=work, sizes=sizes):
+            with self.subTest(scores=scores), tempfile.TemporaryDirectory() as work:
+                def judge(_inputs, _picture, tries, *_rest, work=work, sizes=sizes, scores=scores, **_kw):
                     for (_looks, _how, name), size in zip(tries, sizes):
                         (Path(work) / name).write_bytes(bytes(size))
-                    return 4.0
-                self.assertEqual(v._best_size(encoder, sample, (1280, 720), 2000, work, None), wanted)
+                    return list(scores)
+                with patch.object(v, "_judge", judge):
+                    self.assertEqual(v._best_size(encoder, ([], "", 4.0), (1280, 720), 2000, work, None), wanted)
                 self.assertEqual(list(Path(work).iterdir()), [])
 
     def test_a_video_without_a_size_trial_still_gets_made(self):
-        def sample(_tries):
+        def judge(*_args, **_kw):
             raise v._NoMemory("full")
-        encoder = SimpleNamespace(args=lambda bps: [])
-        with tempfile.TemporaryDirectory() as work:
-            self.assertIsNone(v._best_size(encoder, sample, (1280, 720), 2000, work, None))
+        encoder = SimpleNamespace(name="libx264", args=lambda bps, preset: [])
+        with tempfile.TemporaryDirectory() as work, patch.object(v, "_judge", judge):
+            self.assertIsNone(v._best_size(encoder, ([], "", 4.0), (1280, 720), 2000, work, None))
 
     def test_it_tries_again_with_less_memory(self):
         calls = []
@@ -379,6 +379,36 @@ class VideoTest(unittest.TestCase):
                 result = self.make(mode="target", target_bytes=120_000, video=c.VideoOptions(codec=codec))
                 self.assertLessEqual(result.output.stat().st_size, 120_000)
         self.assertIn("too small", c.process_file(self.film, c.Options(mode="target", target_bytes=2000), self.tmp / "out").error)
+
+    def test_a_target_size_with_a_trial(self):
+        """A picture size is tried, and without a trial the picture shrinks to be safe."""
+        for judge in (v._can_judge(v._tool("ffmpeg")), False):
+            with self.subTest(judge=judge), patch.object(v, "_can_judge", lambda _exe, judge=judge: judge), \
+                    patch.object(v, "_judge", wraps=v._judge) as tried:
+                result = c.process_file(self.film, c.Options(mode="target", target_bytes=32_000), self.tmp / "out")
+                self.assertEqual(result.error, "")
+                self.assertLessEqual(result.output.stat().st_size, 32_000)
+                self.assertAlmostEqual(v.look(result.output).seconds, 3, delta=0.2)
+                self.assertEqual(tried.call_count, int(judge))
+                if not judge:
+                    self.assertLess(v.look(result.output).width, 320)
+
+    @unittest.skipUnless(v.available() and v._can_judge(v._tool("ffmpeg")), "needs ffmpeg 7 with VMAF")
+    def test_scores_from_one_run_are_the_same(self):
+        with tempfile.TemporaryDirectory() as work:
+            how = ["-c:v", "libx264", "-preset", "veryfast", "-crf"]
+            scores = v._judge(["-i", self.film], "[0:v]null[v]", [([], [*how, crf, "-an"], f"{crf}.mkv") for crf in (18, 34, 26)],
+                              (320, 240), work, 1)
+            self.assertGreater(scores[0], scores[2])
+            self.assertGreater(scores[2], scores[1])
+            for crf, score in zip((18, 34, 26), scores):
+                self.assertAlmostEqual(v._measure(f"{crf}.mkv", self.film, work, None), score, delta=0.05)
+
+    def test_look_without_judging_in_one_run(self):
+        with patch.object(v, "_can_judge", lambda _exe: False):
+            for options in ({}, {"video": c.VideoOptions(start=0.5, end=2.5)}):
+                result = self.make(mode="visual", **options)
+                self.assertIn("looks the same", result.how)
 
     def test_edits_and_sound(self):
         result = self.make(mode="quality", crop=(0, 0, 0.5, 1), rotate=90, video=c.VideoOptions(start=1, end=2, audio="mute"))
