@@ -294,7 +294,7 @@ class TestBatchCompleteProtocol(unittest.TestCase):
         self.assertEqual(call_order, ["complete", "verify_mine"])
         self.assertEqual(mock_poll.call_count, 1)  # Single /mine request shared for both files
         self.assertEqual(mock_poll.call_args.kwargs.get("sort"), "date_desc")
-        self.assertTrue(all(call.args[18] is True for call in mock_tus.call_args_list))
+        self.assertTrue(all(call.kwargs["skip_verification"] is True for call in mock_tus.call_args_list))
         self.assertEqual(failed, [files[1]["filename"]])
         self.assertIn("Bad pages", reasons[files[1]["filename"]])
 

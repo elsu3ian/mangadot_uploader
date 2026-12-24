@@ -7,6 +7,7 @@
 #     "questionary>=2.1.1",
 #     "rich>=15.0.0",
 #     "websocket-client>=1.9.0",
+#     "Pillow>=12.3.0",
 # ]
 # ///
 """
@@ -124,6 +125,17 @@ COMMAND LINE FLAGS:
   uv run mangadot.py                      : Runs the script via uv using its PEP 723 inline metadata — no pip/venv setup needed; all flags above work identically.
   uv run mangadot.py --refresh-uv-cache   : Clears uv's cached environment for this script and exits, forcing the next run to re-resolve dependencies.
 
+MANGADOT COMPRESSION (on by default, shared with the GUI's switch in Settings -> Optimizer):
+  Every page is compressed with MangaDot's own settings before it is sent (WebP, quality 82,
+  lossless for black and white). A page or chapter that wouldn't get smaller is sent as it is,
+  and your files are never changed.
+  py -3.12 mangadot.py --no-mangadot-compression    : Turn it off for the CLI. Remembered; --mangadot-compression turns it on again.
+
+IMAGE COMPRESSOR (no login, for any image, comic or folder):
+  py -3.12 mangadot.py --compress <paths...>        : Identical pixels, as small as possible, into a 'compressed' folder.
+  py -3.12 mangadot.py --compress <path> --format avif --quality 80 : Convert. Also --visual, --target 20MB, --max-width 1600...
+  py -3.12 mangadot.py --compress --help            : All of its options.
+
 CBZ OPTIMIZER (lossless by default; requires: pip install Pillow mozjpeg-lossless-optimization):
   py -3.12 mangadot.py --optimize-only              : Prompts for a folder, losslessly shrinks every .cbz/.zip inside it, then exits.
   py -3.12 mangadot.py --optimize-only <path>       : Same, but skips the folder prompt.
@@ -219,6 +231,7 @@ REQUIRED_PACKAGES = {
     "questionary":      "2.1.1",
     "rich":             "15.0.0",
     "websocket-client": "1.9.0",
+    "Pillow":           "12.3.0",
 }
 OPTIMIZER_PACKAGES = {
     "Pillow":                        "12.3.0",
@@ -3732,8 +3745,8 @@ def _join_update_lock():
         print("  An update is being installed right now. Start the CLI again in a moment.")
         sys.exit(0)
 
-def _app_update_checks_enabled():
-    """The "Check for new versions" switch in the GUI's Settings (on by default)."""
+def _gui_setting(key, default):
+    """An on/off switch from the GUI's Settings, which the CLI only reads."""
     try:
         conn = sqlite3.connect(f"{Path(TOKENS_PATH).resolve().as_uri()}?mode=ro", uri=True, timeout=2)
         try:
@@ -3741,9 +3754,39 @@ def _app_update_checks_enabled():
                 "SELECT value_json FROM kv_store WHERE namespace = 'config' AND key = '__doc__'").fetchone()
         finally:
             conn.close()
-        return bool(json.loads(row[0]).get("update_check_enabled", True)) if row else True
+        return bool(json.loads(row[0]).get(key, default)) if row else default
     except Exception:
-        return True
+        return default
+
+def _app_update_checks_enabled():
+    """The "Check for new versions" switch in the GUI's Settings (on by default)."""
+    return _gui_setting("update_check_enabled", True)
+
+_COMPRESSOR_MODULE = None
+
+def _load_compressor():
+    """The image compressor shared with the GUI, or None for a lone mangadot.py."""
+    global _COMPRESSOR_MODULE
+    if _COMPRESSOR_MODULE is None:
+        path = Path(__file__).resolve().parent / "app_bundle" / "mangadot_app" / "compressor.py"
+        if not path.is_file():
+            return None
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_mangadot_compressor", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _COMPRESSOR_MODULE = module
+    return _COMPRESSOR_MODULE
+
+def _upload_copies_dir():
+    return Path(TOKENS_PATH).parent / "upload_copies"
+
+def _mangadot_compression_on():
+    """--mangadot-compression / --no-mangadot-compression when it was ever used,
+    otherwise the GUI's switch. On by default."""
+    chosen = load_config().get("mangadot_compression")
+    return bool(chosen) if chosen is not None else _gui_setting("mangadot_compression", True)
 
 def _notify_new_version(proxy=None, proxy_no_verify=False):
     """One line when a newer MangaDot Uploader is out. Asks GitHub at most once a
@@ -4003,9 +4046,25 @@ def _ensure_optimizer_deps(require_mozjpeg=False):
 
     return _PILLOW_MODULE, _MOZJPEG_MODULE
 
+def _is_animated(data):
+    """Animated WebP or PNG. Re-saving one would keep only its first frame."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return b"ANIM" in data[12:64]
+    return data[:8] == b"\x89PNG\r\n\x1a\n" and b"acTL" in data[:max(data.find(b"IDAT"), 0)]
+
 def _optimize_image_bytes(Image, mozjpeg, name, data, lossy, jpeg_quality, png_level, webp_quality):
     import io
     ext = os.path.splitext(name)[1].lower()
+    if _is_animated(data):
+        return data, False
+    engine = _load_compressor()
+    if engine is not None and not lossy:
+        try:
+            result = engine.process_image(data, name, engine.Options(fmt="keep"))
+            return result.data, result.changed
+        except Exception:
+            logging.debug("optimizer: failed to optimize %r, leaving unchanged", name, exc_info=True)
+            return data, False
 
     try:
         if ext in ('.jpg', '.jpeg'):
@@ -4105,7 +4164,7 @@ def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_qu
         pages = {}
         for name, data in originals.items():
             ext = os.path.splitext(name)[1].lower()
-            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS:
+            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS or _is_animated(data):
                 continue
             pages[name] = f"{len(pages):05d}{ext}"
             (tmp_dir_path / pages[name]).write_bytes(data)
@@ -6081,7 +6140,7 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
     server confirms a new offset, so the caller can persist it and resume
     byte-exact after a crash, Ctrl+C, closed terminal or session expiry."""
     filename = file_info["filename"]
-    filepath = file_info["filepath"]
+    filepath = file_info.get("send_path") or file_info["filepath"]     # see upload_with_copy in compressor.py
     size     = file_info["size"]
 
     if size > MAX_ARCHIVE_BYTES:
@@ -6441,6 +6500,27 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
 # ==============================================================================
 # 🎮 LIVE TERMINAL CONTROLS (pause / resume / cancel while uploading)
 # ==============================================================================
+
+def _upload_one(compressor, compress, session, renderer, file_info, *args, abort_event, pause_event,
+                file_control, resume_hint, on_offset, **kwargs):
+    """upload_file_tus_worker, with MangaDot's compression in front of it."""
+    name = file_info["filename"]
+
+    def send(info, hint, offset_changed):
+        return upload_file_tus_worker(session, renderer, info, *args, abort_event=abort_event,
+                                      pause_event=pause_event, file_control=file_control,
+                                      resume_hint=hint, on_offset=offset_changed, **kwargs)
+
+    if compressor is None:
+        if "#sent=" in str((resume_hint or {}).get("upload_location")):
+            resume_hint = None          # started with a compressed copy we can't look up
+        return send(file_info, resume_hint, on_offset)
+    return compressor.upload_with_copy(
+        file_info, _upload_copies_dir(), send, enabled=compress, resume_hint=resume_hint, on_offset=on_offset,
+        progress=lambda done, total: renderer.update_chapter_status(name, f"Compressing {done}/{total}", None),
+        stop=lambda: (abort_event.is_set() or pause_event.is_set()
+                      or file_control.is_cancelled() or file_control.is_paused()),
+        cancelled=file_control.is_cancelled)
 
 class LiveControls:
     """Reads single keystrokes while an upload batch runs, so the terminal gets
@@ -7291,6 +7371,14 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
     by_number  = {i + 1: f for i, f in enumerate(files_to_upload)}
     file_controls = {name: FileControl() for name in file_keys}
 
+    compressor, compress = _load_compressor(), _mangadot_compression_on()
+    if compress and (compressor is None or not compressor.available()):
+        print_warning("Uploading without MangaDot's compression: "
+                      + ("the app_bundle folder is missing next to mangadot.py." if compressor is None
+                         else "Pillow is not installed (pip install Pillow)."))
+    if compressor is not None:
+        compressor.remove_old_copies(_upload_copies_dir())
+
     renderer = UIRenderer(file_keys, row_numbers=row_number,
                           footer_fn=(controls.footer if controls is not None else None))
     renderer.start()
@@ -7478,13 +7566,13 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             "language": f_lang,
                         }
                         future = executor.submit(
-                            upload_file_tus_worker, req_session, renderer, nxt, manga_id,
-                            f_groups, upload_type, batch_id, f_lang, f_scan, abort_event,
-                            verify_timeout, current_user_id,
-                            is_group_upload, has_specific,
-                            shared_upload_session, True,
-                            stitch_spreads, pause_event, current_hint(name),
-                            file_controls[name], thread_count, on_offset,
+                            _upload_one, compressor, compress, req_session, renderer, nxt, manga_id,
+                            f_groups, upload_type, batch_id, f_lang, f_scan, abort_event=abort_event,
+                            verify_timeout=verify_timeout, current_user_id=current_user_id,
+                            is_group_upload=is_group_upload, has_file_specific_group=has_specific,
+                            upload_session=shared_upload_session, skip_verification=True,
+                            stitch_spreads=stitch_spreads, pause_event=pause_event, resume_hint=current_hint(name),
+                            file_control=file_controls[name], thread_count=thread_count, on_offset=on_offset,
                             defer_verification=(not skip_verification and verify_timeout > 0),
                             auth_guard=auth_guard,
                         )
@@ -7547,7 +7635,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                                 "has_file_specific_group": bool(meta.get("has_file_specific_group")),
                                 "scanlator_name": meta.get("scanlator_name"),
                                 "language": meta.get("language") or language,
-                                "size": f_info.get("size", 1),
+                                "size": result.get("sent_size") or f_info.get("size", 1),
                                 "already_exists": bool(result.get("already_exists")),
                             })
                         if upload_type == "volume" and auto_volume_cover and not result.get("already_exists"):
@@ -8399,6 +8487,14 @@ def build_arg_parser():
                               "dependency in the PEP 723 block to its newest version satisfying the "
                               "declared floor. Handled before any other startup logic, so it works even "
                               "if dependencies aren't installed yet.")
+    parser.add_argument("--mangadot-compression", dest="mangadot_compression", action="store_true", default=None,
+                         help="Compress every page with MangaDot's own settings before uploading (on by default). "
+                              "Pages that wouldn't get smaller are sent as they are. Remembered across runs.")
+    parser.add_argument("--no-mangadot-compression", dest="mangadot_compression", action="store_false",
+                         help="Upload chapters exactly as they are. Remembered across runs.")
+    parser.add_argument("--compress", nargs=argparse.REMAINDER, default=None, metavar="PATHS",
+                         help="Compress or convert images, comics and folders, then exit. No login needed. "
+                              "Must come first; see --compress --help for its own options.")
     parser.add_argument("--stitch-spreads", dest="stitch_spreads", action="store_true", default=None,
                          help="Attach stitch_spreads to TUS metadata to automatically stitch two-page spreads on MangaDot.")
     parser.add_argument("--no-stitch-spreads", dest="stitch_spreads", action="store_false",
@@ -8415,6 +8511,14 @@ def build_arg_parser():
 
 def main():
     args = build_arg_parser().parse_args()
+    if args.compress is not None:
+        compressor = _load_compressor()
+        if compressor is None:
+            print_error("--compress needs the app_bundle folder next to mangadot.py.")
+            sys.exit(1)
+        sys.exit(compressor.main(args.compress, prog="mangadot.py --compress"))
+    if args.mangadot_compression is not None:
+        _remember_setting_force("mangadot_compression", args.mangadot_compression)
     verify_timeout = args.verify_timeout
 
     saved_config     = load_config()

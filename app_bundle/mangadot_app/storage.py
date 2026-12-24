@@ -19,7 +19,7 @@ TEMPORARY, PAUSED, HISTORY, REMINDERS, SETTINGS, LOGINS = (
 
 PARTS = (
     (TEMPORARY, "Temporary files", "Profile pictures, logs and the in-app browser's cache. Made again when needed."),
-    (PAUSED, "Paused upload", "The unfinished upload you are asked to resume."),
+    (PAUSED, "Paused upload", "The unfinished upload you are asked to resume, and its compressed chapters."),
     (HISTORY, "Upload history", "Your uploaded series, and which chapters are already uploaded."),
     (REMINDERS, "Upload reminders", "All reminders on My uploads. The Universal Scraper shares this list."),
     (SETTINGS, "Settings", "Theme, upload choices, window size and remembered folders."),
@@ -67,6 +67,9 @@ def size(part):
         paths = _files(*_LOG_PATTERNS, *_IMAGE_PATTERNS) + _browser_cache_folders()
     elif part == HISTORY:
         paths = _files("upload_history.db*", "upload_history_db.json")
+    elif part == PAUSED:
+        copies = Path(config_mod.upload_copies_dir())
+        return (_size_of(copies) or None) if copies.is_dir() else None
     else:
         return None
     return sum(_size_of(p) for p in paths)
@@ -127,7 +130,7 @@ def _clear_temporary(browser_in_use) -> bool:
 
 def _clear_paused(_browser_in_use) -> bool:
     config_mod.clear_paused_upload()
-    return _remove_files("paused_upload.json")
+    return all([_remove_files("paused_upload.json"), _remove_folder(Path(config_mod.upload_copies_dir()))])
 
 
 def _clear_history(_browser_in_use) -> bool:

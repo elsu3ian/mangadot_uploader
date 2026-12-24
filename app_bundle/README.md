@@ -30,11 +30,11 @@ python -m unittest discover -s tests -t .
 The update tests also need `pip install cryptography`. For headless/CI environments, set `QT_QPA_PLATFORM=offscreen` and `PYTHONUTF8=1`. The tests use a temporary app-data folder, so your own settings are not touched.
 
 ## Architecture (`mangadot_app/`)
-- **Core modules:** `auth.py`, `batch_job.py`, `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `optimizer.py`, `parser.py`, `reminders.py`, `storage.py` (Clear cache), `tokens.py`, `uploader.py`, `util.py`.
+- **Core modules:** `auth.py`, `batch_job.py`, `compressor.py` (image compressor and MangaDot compression, shared with the CLI), `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `optimizer.py`, `parser.py`, `reminders.py`, `storage.py` (Clear cache), `tokens.py`, `uploader.py`, `util.py`.
 - **Updates:** `version.py` (the version, and the public key updates must be signed with), `updates.py` (check, download, verify, unpack), `ed25519.py` (signature check without extra packages), `update_helper.py` (the separate process that swaps the files while the app is closed, with rollback), `gui/update_ui.py` (banner and What's new).
 - **GUI screens & widgets (`mangadot_app/gui/`):**
   - `theme.py` (glass QSS + 14 live themes + Unicode font registration), `widgets.py` (`Card`, `FlowLayout`, `SeriesSwitcherBar`, `StatCard`, `rotating_glyph_frames`, etc.)
-  - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Upload & Optimizer, Network & Debugging + direct `My uploads` launch), `clear_cache_dialog.py`
+  - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Upload & Optimizer, Network & Debugging + direct `My uploads` launch), `clear_cache_dialog.py`, `compressor_window.py` (also opens alone with `main.py --compressor`)
   - `login_screen.py` & `web_login_dialog.py` (Upload Token primary auth + In-App `QtWebEngine` login & silent session refresh)
   - `picker_screen.py` & `multi_step_hosts.py` (single/multi-series folder browsing & drag-and-drop, MangaBaka creation, multi-series wizard hosts)
   - `group_config_dialog.py`, `folder_language_dialog.py`, `subset_picker_screen.py`, `title_review_screen.py`

@@ -276,6 +276,20 @@ def set_skip_profile_screen(enabled: bool):
         save_config(cfg)
 
 
+def get_mangadot_compression() -> bool:
+    """MangaDot's own page compression, applied to every upload. On by default."""
+    return bool(load_config().get("mangadot_compression", True))
+
+
+def set_mangadot_compression(enabled: bool):
+    remember_setting_force("mangadot_compression", bool(enabled))
+
+
+def upload_copies_dir() -> Path:
+    """Compressed copies of the archives being uploaded (see compressor.py)."""
+    return Path(CACHE_DIR) / "upload_copies"
+
+
 def web_profile_dir() -> Path:
     return Path(CACHE_DIR).parent / "web_profile"
 

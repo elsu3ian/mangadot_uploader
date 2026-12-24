@@ -1670,7 +1670,8 @@ def _wire_app_lifecycle(app, settings, notifier=None):
     def _on_settings_closed_without_confirm():
         # Cancel, or the window's close button, when no main window
         # remains open - nothing left to do, so quit.
-        if not app._open_windows:
+        compressor_window = getattr(app, "_compressor_window", None)
+        if not app._open_windows and not (compressor_window is not None and compressor_window.isVisible()):
             app.quit()
 
     settings.finished.connect(_on_settings_closed_without_confirm)
@@ -1680,7 +1681,11 @@ def _wire_updates(app, settings):
     """Creates the update controller and connects it to Settings and to the open windows."""
     from mangadot_app.gui.update_ui import UpdateController
 
+    from mangadot_app.gui.compressor_window import compressor_is_running
+
     def _busy_reason():
+        if compressor_is_running():
+            return "The image compressor is running. Update when it has finished."
         return next((reason for w in list(app._open_windows) if (reason := w.busy_reason())), "")
 
     def _quit_for_update():
@@ -1719,6 +1724,13 @@ def main():
     app.setStyle("Fusion")
     app.setFont(theme.base_font())
     theme.apply_theme(app)
+
+    if "--compressor" in sys.argv[1:]:          # only the image compressor, no login
+        from mangadot_app.gui import workers
+        from mangadot_app.gui.compressor_window import open_compressor
+        app.aboutToQuit.connect(lambda: workers.wait_all_active(5000))
+        open_compressor([a for a in sys.argv[1:] if not a.startswith("--")])
+        sys.exit(app.exec())
 
     # Upload reminders: checked every minute while the app is open, on every
     # screen. Clicking a notification opens My uploads in the newest window.

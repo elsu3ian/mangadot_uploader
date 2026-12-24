@@ -20,6 +20,7 @@ from .widgets import (
     glyph_tile, ResponsiveRow, StatusPill
 )
 from . import theme, thread_is_running, workers
+from .compressor_window import open_compressor
 from .theme import Color
 from .update_ui import UpdateBanner, controller, show_whats_new
 
@@ -389,6 +390,21 @@ class StartupSettingsDialog(QDialog):
         layout.setContentsMargins(4, 8, 4, 4)
         layout.setSpacing(8)
 
+        mangadot_group = QGroupBox("MANGADOT COMPRESSION")
+        mangadot_layout = QVBoxLayout(mangadot_group)
+        mangadot_layout.setSpacing(4)
+        mangadot_layout.setContentsMargins(0, 0, 0, 0)
+        self.mangadot_compression_cb = QCheckBox("Compress chapters the way MangaDot does before uploading")
+        self.mangadot_compression_cb.setStyleSheet(self._dark_input_style)
+        self.mangadot_compression_cb.setChecked(config_mod.get_mangadot_compression())
+        self.mangadot_compression_cb.toggled.connect(config_mod.set_mangadot_compression)
+        mangadot_layout.addWidget(self.mangadot_compression_cb)
+        hint = hint_label("WebP at quality 82, lossless for black and white pages. A page that wouldn't get smaller "
+                          "is uploaded as it is, and your files are never changed. For cbz and zip.")
+        hint.setContentsMargins(26, 0, 0, 0)
+        mangadot_layout.addWidget(hint)
+        layout.addWidget(mangadot_group)
+
         opt_group = QGroupBox("CBZ OPTIMIZER")
         opt_layout = QVBoxLayout(opt_group)
         opt_layout.setSpacing(8)
@@ -465,6 +481,14 @@ class StartupSettingsDialog(QDialog):
 
         opt_layout.addWidget(self.options_container)
         layout.addWidget(opt_group)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(hint_label("Image compressor: shrink or convert any image, comic or folder, without uploading."), 1)
+        self.compressor_button = action_button("Open", "secondary", "image")
+        self.compressor_button.clicked.connect(lambda: open_compressor())
+        row.addWidget(self.compressor_button)
+        layout.addLayout(row)
         layout.addStretch(1)
 
         self._toggle_optimizer_options(self.radio_disabled, True)
@@ -795,6 +819,7 @@ class StartupSettingsDialog(QDialog):
             self.proxy_input, self.no_verify_checkbox, self.debug_checkbox,
             self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo,
             self.update_check_checkbox,
+            self.mangadot_compression_cb,
             self.radio_disabled, self.radio_chained, self.radio_standalone,
             self.pingo_cb, self.replace_cb, self.lossy_cb,
             self.jpeg_spin, self.webp_spin, self.threads_spin,

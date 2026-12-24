@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **MangaDot Compression (GUI & CLI):** Every cbz and zip chapter now goes through MangaDot's own image settings before it is uploaded: WebP at quality 82, lossless for black and white pages, metadata removed. A page that wouldn't get smaller is uploaded as it is, and if the whole chapter doesn't get smaller the original file is sent. Your files are never changed.
+  - It is on by default. Turn it off in Settings -> CBZ Optimizer, or with `--no-mangadot-compression` in the CLI.
+  - Paused and interrupted uploads continue with the same compressed file.
+  - The temporary copies count as "Paused upload" in Clear cache.
+- **Image Compressor (GUI & CLI):** Shrink or convert any image, comic or folder without uploading or logging in. Open it from Settings -> CBZ Optimizer, with `Image Compressor.bat`, or with `python mangadot.py --compress <files or folders>`.
+  - Four modes: lossless, looks the same, your own quality, or fit a file size.
+  - Saves as WebP, AVIF, JPEG or PNG, or tries them and keeps the smallest. JPEG XL and HEIC work too if `pillow-jxl-plugin` or `pillow-heif` is installed.
+  - Can also limit the width and height, turn pages, cut off plain borders and reduce the shades of black and white pages.
+  - Compare shows before and after with a line you can drag.
+  - Results go to a `compressed` folder. Nothing is overwritten.
+
+### Changed
+- **Lossless Optimizer (GUI & CLI):** Uses the new compressor, so PNG and WebP pages can come out smaller than before.
+
+### Fixed
+- **Animated Pages (GUI & CLI):** The optimizer cut animated WebP and PNG pages down to one frame. They are left alone now.
+
 ## [3.1.0] - 2026-12-18
 
 ### Added

@@ -785,6 +785,7 @@ class UploadProgressScreen(QWidget):
         # rows counted as fully uploaded, and grows/shrinks per-file as
         # _on_file_progress reports (see _update_overall_progress).
         self._total_bytes_all_files = sum(f.get("size") or 0 for f in all_rows)
+        self._bytes_to_send = {f["filename"]: f.get("size") or 0 for f in all_rows}
         self._bytes_so_far_by_filename = {
             f["filename"]: (f.get("size") or 0) for f in already_done_files
         }
@@ -1288,6 +1289,10 @@ class UploadProgressScreen(QWidget):
         if total is None:
             file_info = self._file_info_by_filename.get(filename)
             total = file_info.get("size") if file_info else None
+        elif total and total != self._bytes_to_send.get(filename, total):
+            # MangaDot's compression made this one smaller than the file on disk.
+            self._total_bytes_all_files += total - self._bytes_to_send[filename]
+            self._bytes_to_send[filename] = total
         if current is None and total:
             current = fraction * total
         if kind == "success":

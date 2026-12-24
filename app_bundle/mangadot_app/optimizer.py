@@ -10,6 +10,8 @@ import logging
 from pathlib import Path
 import io
 
+from . import compressor
+
 class OptimizerError(Exception):
     pass
 
@@ -78,21 +80,34 @@ def ensure_optimizer_deps(require_mozjpeg=False):
 
     return _PILLOW_MODULE, _MOZJPEG_MODULE
 
+def _is_animated(data):
+    """Animated WebP or PNG. Re-saving one would keep only its first frame."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return b"ANIM" in data[12:64]
+    return data[:8] == b"\x89PNG\r\n\x1a\n" and b"acTL" in data[:max(data.find(b"IDAT"), 0)]
+
+
 def _optimize_image_bytes(Image, mozjpeg, name, data, lossy, jpeg_quality, png_level, webp_quality):
     ext = os.path.splitext(name)[1].lower()
+    if _is_animated(data):
+        return data, False
+    if not lossy:
+        try:
+            result = compressor.process_image(data, name, compressor.Options(fmt="keep"))
+            return result.data, result.changed
+        except compressor.CompressorError:
+            logging.debug("optimizer: failed to optimize %r, leaving unchanged", name, exc_info=True)
+            return data, False
 
     try:
         if ext in ('.jpg', '.jpeg'):
-            if not lossy:
-                new_bytes = mozjpeg.optimize(data)
-            else:
-                with Image.open(io.BytesIO(data)) as im:
-                    im.load()
-                    if im.mode not in ('RGB', 'L'):
-                        im = im.convert('RGB')
-                    out = io.BytesIO()
-                    im.save(out, format='JPEG', quality=jpeg_quality, optimize=True, progressive=True)
-                    new_bytes = out.getvalue()
+            with Image.open(io.BytesIO(data)) as im:
+                im.load()
+                if im.mode not in ('RGB', 'L'):
+                    im = im.convert('RGB')
+                out = io.BytesIO()
+                im.save(out, format='JPEG', quality=jpeg_quality, optimize=True, progressive=True)
+                new_bytes = out.getvalue()
         elif ext == '.png':
             with Image.open(io.BytesIO(data)) as im:
                 im.load()
@@ -103,10 +118,7 @@ def _optimize_image_bytes(Image, mozjpeg, name, data, lossy, jpeg_quality, png_l
             with Image.open(io.BytesIO(data)) as im:
                 im.load()
                 out = io.BytesIO()
-                if not lossy:
-                    im.save(out, format='WEBP', lossless=True, method=6, quality=100)
-                else:
-                    im.save(out, format='WEBP', quality=webp_quality, method=6)
+                im.save(out, format='WEBP', quality=webp_quality, method=6)
                 new_bytes = out.getvalue()
         elif ext == '.bmp':
             with Image.open(io.BytesIO(data)) as im:
@@ -239,7 +251,7 @@ def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_qu
         pages = {}
         for name, data in originals.items():
             ext = os.path.splitext(name)[1].lower()
-            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS:
+            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS or _is_animated(data):
                 continue
             pages[name] = f"{len(pages):05d}{ext}"
             (tmp_dir_path / pages[name]).write_bytes(data)

@@ -20,6 +20,7 @@ from requests.adapters import HTTPAdapter
 from urllib.parse import urljoin
 
 from . import parser as parser_mod
+from . import compressor
 from . import util
 from . import config as config_mod
 from . import net
@@ -587,6 +588,31 @@ def _upload_volume_cover_with_retry(req_session, manga_id, f_info, attempts=3, d
     return False, err
 
 
+def _upload_one(req_session, file_info, *args, compress, resume_hint, on_offset, abort_event,
+                pause_event, file_control, progress_callback, **kwargs):
+    """upload_file_tus, with MangaDot's compression in front of it."""
+    name = file_info["filename"]
+
+    def cancelled():
+        return file_control is not None and file_control.is_cancelled()
+
+    def stop():
+        return (cancelled() or abort_event.is_set() or (pause_event is not None and pause_event.is_set())
+                or (file_control is not None and file_control.is_paused()))
+
+    def compressing(done, total):
+        progress_callback(name, f"Compressing {done}/{total}", 0.0)
+
+    def send(info, hint, offset_changed):
+        return upload_file_tus(req_session, info, *args, resume_hint=hint, on_offset=offset_changed,
+                               abort_event=abort_event, pause_event=pause_event, file_control=file_control,
+                               progress_callback=progress_callback, **kwargs)
+
+    return compressor.upload_with_copy(
+        file_info, config_mod.upload_copies_dir(), send, enabled=compress, resume_hint=resume_hint,
+        on_offset=on_offset, progress=compressing, stop=stop, cancelled=cancelled)
+
+
 class _NoOpProgress:
     def __call__(self, filename, status, fraction, **kwargs):
         pass
@@ -644,7 +670,7 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
     through for files that actually checked out."""
     progress_callback = progress_callback or _NoOpProgress()
     filename = file_info["filename"]
-    filepath = file_info["filepath"]
+    filepath = file_info.get("send_path") or file_info["filepath"]     # see compressor.upload_with_copy
     size     = file_info["size"]
 
     if size > parser_mod.MAX_ARCHIVE_BYTES:
@@ -1543,6 +1569,9 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
             failed_chapters.append(name)
         failure_reasons[name] = reason
 
+    compress = config_mod.get_mangadot_compression()
+    compressor.remove_old_copies(config_mod.upload_copies_dir())
+
     def control_for(f):
         norm_path = f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])
         return file_controls.get(norm_path)
@@ -1702,15 +1731,17 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                         }
 
                         future = executor.submit(
-                            upload_file_tus, req_session, f, manga_id,
+                            _upload_one, req_session, f, manga_id,
                             resolved_group_ids,
-                            upload_type, batch_id, resolved_language, resolved_scanlator, abort_event,
-                            verify_timeout, current_user_id,
-                            is_group_upload, has_file_specific_group,
-                            shared_upload_session, progress_callback,
-                            pause_event, resume_hint, fc,
-                            True, thread_count,
-                            stitch_spreads, on_offset=on_file_offset,
+                            upload_type, batch_id, resolved_language, resolved_scanlator,
+                            abort_event=abort_event,
+                            verify_timeout=verify_timeout, current_user_id=current_user_id,
+                            is_group_upload=is_group_upload, has_file_specific_group=has_file_specific_group,
+                            upload_session=shared_upload_session, progress_callback=progress_callback,
+                            pause_event=pause_event, resume_hint=resume_hint, file_control=fc,
+                            skip_verification=True, thread_count=thread_count,
+                            stitch_spreads=stitch_spreads, on_offset=on_file_offset,
+                            compress=compress,
                             defer_verification=(not skip_verification and verify_timeout > 0),
                             auth_guard=auth_guard,
                         )
@@ -1727,7 +1758,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                                 f_info, result.get('upload_location'), result.get('offset', 0),
                                 result.get('fully_uploaded', False),
                             )
-                            progress_callback(result['key'], "⏸️ Paused", result.get('offset', 0) / max(f_info.get('size', 1), 1))
+                            progress_callback(result['key'], "⏸️ Paused", result.get('offset', 0) / max(result.get('sent_size') or f_info.get('size', 1), 1))
                         elif result['success']:
                             chunk_had_success = True
                             if result.get('warning'):
@@ -1741,11 +1772,11 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                                     "has_file_specific_group": bool(meta.get("has_file_specific_group")),
                                     "scanlator_name": meta.get("scanlator_name"),
                                     "language": meta.get("language") or language,
-                                    "size": f_info.get("size", 1),
+                                    "size": result.get("sent_size") or f_info.get("size", 1),
                                     "already_exists": bool(result.get("already_exists")),
                                 })
                             elif not result.get('warning') and not result.get("already_exists"):
-                                size_val = f_info.get("size", 1)
+                                size_val = result.get("sent_size") or f_info.get("size", 1)
                                 progress_callback(f_info["filename"], "✅ Uploaded", 1.0, current=size_val, total=size_val, speed=0.0, eta=0.0)
                             if upload_type == "volume" and auto_volume_cover and not result.get("already_exists"):
                                 # Done after the chunk's uploads finish (not here, which
