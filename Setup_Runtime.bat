@@ -1,15 +1,19 @@
 @echo off
+:: Run it to set everything up by hand. The launchers call it with --runtime when
+:: something is missing: then it only uses the "runtime" folder and doesn't wait for a key.
 setlocal enabledelayedexpansion
 title MangaDot Runtime & Dependency Setup
 cd /d "%~dp0"
 
 echo ============================================================
-echo   MangaDot Uploader - Runtime & Dependency Provisioner
+echo   MangaDot Uploader - Runtime and Dependency Setup
 echo ============================================================
 echo.
 
 set "RUNTIME_DIR=%~dp0runtime"
 set "VENV_DIR=%~dp0.venv"
+set "WAIT=pause"
+if /i "%~1"=="--runtime" set "WAIT="
 
 :: Check if already set up
 if exist "%RUNTIME_DIR%\python.exe" (
@@ -17,6 +21,8 @@ if exist "%RUNTIME_DIR%\python.exe" (
     set "TARGET_PY=%RUNTIME_DIR%\python.exe"
     goto :install_deps
 )
+
+if not defined WAIT goto :download
 
 if exist "%VENV_DIR%\Scripts\python.exe" (
     echo [*] Found existing virtual environment in '.venv\'.
@@ -60,6 +66,7 @@ if not "%SYS_PY%"=="" (
 
 :: Step 2: Download portable Python embeddable package (~11 MB)
 echo [*] No compatible Python found on system.
+:download
 echo [*] Downloading official Python 3.12 64-bit portable runtime (11 MB)...
 if not exist "%RUNTIME_DIR%" mkdir "%RUNTIME_DIR%"
 set "EMBED_ZIP=%TEMP%\python-3.12.8-embed-amd64.zip"
@@ -76,7 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 if not exist "%RUNTIME_DIR%\python.exe" (
     echo [ERROR] Failed to download or extract portable Python.
     echo Please check your internet connection or install Python manually.
-    pause
+    %WAIT%
     exit /b 1
 )
 
@@ -109,13 +116,13 @@ echo [*] Target Python: %TARGET_PY%
 echo [*] Upgrading pip...
 "%TARGET_PY%" -m pip install --upgrade pip --no-warn-script-location
 
-echo [*] Installing MangaDot requirements (GUI & CLI)...
+echo [*] Installing MangaDot requirements (GUI and CLI)...
 "%TARGET_PY%" -m pip install -r requirements.txt -r app_bundle\requirements.txt --no-warn-script-location
 
 if errorlevel 1 (
     echo.
     echo [ERROR] Some dependencies failed to install.
-    pause
+    %WAIT%
     exit /b 1
 )
 
@@ -128,4 +135,4 @@ echo     - 'Start MangaDot GUI.bat' (Desktop GUI)
 echo     - 'Run MangaDot Uploader.bat' (Terminal CLI)
 echo ============================================================
 echo.
-pause
+%WAIT%

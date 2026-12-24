@@ -5,19 +5,31 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- **MangaDot Compression (GUI & CLI):** Every cbz and zip chapter now goes through MangaDot's own image settings before it is uploaded: WebP at quality 82, lossless for black and white pages, metadata removed. Pages that are already WebP or AVIF are only compressed losslessly, so they never lose quality a second time. A page that wouldn't get smaller is uploaded as it is, and if the whole chapter doesn't get smaller the original file is sent. Your files are never changed.
-  - It is on by default. Turn it off in Settings -> CBZ Optimizer, or with `--no-mangadot-compression` in the CLI.
+- **MangaDot Compression (GUI & CLI):** Every chapter now goes through MangaDot's own image settings before it is uploaded: WebP at quality 82, lossless for black and white pages, metadata removed. Pages that are already WebP or AVIF are only compressed losslessly, so they never lose quality a second time. A page that wouldn't get smaller is uploaded as it is, and if the whole chapter doesn't get smaller the original file is sent. Your files are never changed.
+  - It is on by default. Turn it off in Settings -> Compression, or with `--no-mangadot-compression` in the CLI.
+  - Works with cbz and zip, and with cbr, rar, cb7 and 7z if 7-Zip is installed. Those four are sent as cbz.
   - Paused and interrupted uploads continue with the same compressed file.
   - The temporary copies count as "Paused upload" in Clear cache.
-- **Image Compressor (GUI & CLI):** Shrink or convert any image, comic or folder without uploading or logging in. Open it from Settings -> CBZ Optimizer, with `Image Compressor.bat`, or with `python mangadot.py --compress <files or folders>`.
+- **Image Compressor (GUI & CLI):** Shrink or convert any image, comic or folder without uploading or logging in. Open it from Settings -> Compression, with `Image Compressor.bat`, or with `python mangadot.py --compress <files or folders>`.
   - Four modes: lossless, looks the same, your own quality, or fit a file size.
   - Saves as WebP, AVIF, JPEG or PNG, or tries them and keeps the smallest. JPEG XL and HEIC work too if `pillow-jxl-plugin` or `pillow-heif` is installed.
-  - Can also limit the width and height, turn pages, cut off plain borders and reduce the shades of black and white pages.
-  - Compare shows before and after with a line you can drag.
-  - Results go to a `compressed` folder. Nothing is overwritten.
+  - Can also crop, turn, mirror or stretch pictures, limit the width and height, cut off plain borders and reduce the shades of black and white pages.
+  - Smart resize shrinks scans that were enlarged to the size their own detail needs, and leaves sharp pages as they are.
+  - Compare shows before and after with a line you can drag, and can mark every changed pixel. It also compares any two files you select.
+  - The list shows small pictures of the files and what was saved. You can pause, paste with Ctrl+V, remove files with Delete and drag results out.
+  - History shows how much you have saved in total and on each day.
+  - Turns folders of images into cbz files.
+  - Results go to a `compressed` folder. Replacing the originals is possible too: it is off by default, asks first and moves the originals to the Recycle Bin.
+  - `Image Compressor.bat` opens it as an app of its own, without the uploader.
 
 ### Changed
-- **Lossless Optimizer (GUI & CLI):** Uses the new compressor, so PNG and WebP pages can come out smaller than before.
+- **Automatic Setup (GUI & CLI):** The launchers check your PC for Python and every package. If anything is missing they install it all into the `runtime` folder without asking, and leave your PC's own Python alone.
+- **One Compression Tab (GUI):** Replaces the CBZ Optimizer tab in Settings. The compressor does what the optimizer did, for more kinds of files.
+- **CLI Optimizer:** `--optimize` and `--optimize-only` use the new compressor, so PNG and WebP pages can come out smaller than before.
+- **Compressor Output (GUI & CLI):** A `compressed` folder is never taken for a scanlator group.
+
+### Removed
+- **Pingo (GUI & CLI):** The built-in compressor makes files as small or smaller, so `pingo.exe` is gone and the download is 2.9 MB smaller. `--pingo` is still accepted and uses the built-in compressor.
 
 ### Fixed
 - **Animated Pages (GUI & CLI):** The optimizer cut animated WebP and PNG pages down to one frame. They are left alone now.

@@ -1,11 +1,19 @@
 """MangaDot Uploader - GUI entry point."""
+import sys
+
 if __name__ == "__main__":
+    # A small helper process that shrinks PNG pages (see compressor.py), not the app.
+    if sys.argv[1:] == ["--png-helper"]:
+        from mangadot_app.compressor import png_helper
+        sys.exit(png_helper())
     # Before PySide6 is loaded: an update may be replacing it right now.
     from mangadot_app import update_helper
     update_helper.guard_startup()
+    if "--compressor" in sys.argv[1:]:      # only the image compressor, no login
+        import compressor_app
+        sys.exit(compressor_app.main())
 
 import os
-import sys
 import time
 import logging
 import traceback
@@ -17,7 +25,7 @@ import shiboken6
 from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal, QEvent, qInstallMessageHandler, QtMsgType
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QMessageBox, QWidget, QHBoxLayout,
-    QVBoxLayout, QFileDialog, QSpacerItem, QSizePolicy, QDialog
+    QVBoxLayout, QSpacerItem, QSizePolicy, QDialog
 )
 
 from mangadot_app.gui import theme
@@ -32,7 +40,6 @@ from mangadot_app.gui.title_review_screen import TitleReviewScreen
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 from mangadot_app.gui.settings_dialog import StartupSettingsDialog
 from mangadot_app.gui.update_ui import UpdateBanner
-from mangadot_app.gui.optimizer_progress_screen import OptimizerProgressScreen
 from mangadot_app.gui.summary_screen import SummaryScreen
 from mangadot_app.gui.multi_step_hosts import (
     MultiAttributionScreen, MultiSubsetScreen, MultiReviewScreen,
@@ -107,7 +114,7 @@ def _install_crash_handler():
     threading.excepthook instead (Python 3.8+) - PySide6's QThread.run()
     is invoked via Python's threading machinery under the hood, so both
     hooks are needed to actually catch "the crash happened in a
-    background upload/optimizer/profile-fetch thread" cases, which is
+    background upload/profile-fetch thread" cases, which is
     exactly the shape most of this app's crashes are likely to take.
     """
     import threading
@@ -247,7 +254,6 @@ class MainWindow(QMainWindow):
         self.upload_progress_screen = None
         self.group_config_screen = None
         self.picker_screen = None
-        self.optimizer_screen = None
         self.subset_picker_screen = None
         self.summary_screen = None
         self.title_review_screen = None
@@ -266,7 +272,6 @@ class MainWindow(QMainWindow):
         self._multi_summary_threads = []
         self._multi_summary_workers = []
         self._multi_jobs = []
-        self._opt_queue = []
         self._target_key = None
         self._last_per_file_group_map = {}
         self._last_per_file_scanlator_map = {}
@@ -335,10 +340,6 @@ class MainWindow(QMainWindow):
             self.step_strip.set_account("Dry run \u2014 nothing is uploaded", warn=True)
             self._advance_to_manga_picker()
             
-        elif self.settings.opt_mode == "standalone":
-            self._show_step_strip = False
-            self.step_strip.setVisible(False)
-            self._start_standalone_optimizer()
         else:
             self._show_step_strip = True
             self.step_strip.setVisible(True)
@@ -471,7 +472,7 @@ class MainWindow(QMainWindow):
 
     _TRACKED_SCREEN_ATTRS = (
         "login_screen", "upload_progress_screen", "group_config_screen",
-        "picker_screen", "optimizer_screen", "subset_picker_screen",
+        "picker_screen", "subset_picker_screen",
         "summary_screen", "title_review_screen", "profile_card", "my_uploads_page",
         "multi_attribution_screen", "multi_subset_screen", "multi_review_screen",
         "multi_upload_screen", "multi_summary_screen",
@@ -486,7 +487,7 @@ class MainWindow(QMainWindow):
         exiting anyway, no need to touch the stack) and
         _restart_from_settings (remove_from_stack=True - previously that
         method deleted every screen via deleteLater() without ever
-        calling stop_background_work() first, so a live upload/optimizer
+        calling stop_background_work() first, so a live upload
         thread with signal connections back into its (now being deleted)
         screen could later try to deliver a signal to a partially/fully
         deleted QObject).
@@ -534,10 +535,6 @@ class MainWindow(QMainWindow):
             threads = [screen._thread, *screen._inline_resume_threads]
             if screen._upload_running or any(t is not None and thread_is_running(t) for t in threads):
                 return "An upload is running. Update when it has finished."
-        optimizer = self.optimizer_screen
-        if optimizer is not None and shiboken6.isValid(optimizer):
-            if optimizer._thread is not None and thread_is_running(optimizer._thread):
-                return "The optimizer is running. Update when it has finished."
         return ""
 
     def closeEvent(self, event):
@@ -576,7 +573,6 @@ class MainWindow(QMainWindow):
             self.upload_progress_screen = None
             self.group_config_screen = None
             self.picker_screen = None
-            self.optimizer_screen = None
             self.subset_picker_screen = None
             self.summary_screen = None
             self.title_review_screen = None
@@ -586,7 +582,6 @@ class MainWindow(QMainWindow):
             self.multi_upload_screen = None
             self.multi_summary_screen = None
             self._multi_jobs = []
-            self._opt_queue = []
             self.login_screen = None
             self.profile_card = None
             self.my_uploads_page = None
@@ -604,10 +599,6 @@ class MainWindow(QMainWindow):
                 self.user_id = "0"
                 self.step_strip.set_account("Dry run \u2014 nothing is uploaded", warn=True)
                 self._advance_to_manga_picker()
-            elif self.settings.opt_mode == "standalone":
-                self._show_step_strip = False
-                self.step_strip.setVisible(False)
-                self._start_standalone_optimizer()
             else:
                 self._show_step_strip = True
                 self.step_strip.setVisible(True)
@@ -616,24 +607,6 @@ class MainWindow(QMainWindow):
             self.show()
         else:
             self.close()
-
-    # ------------------------------------------------------ standalone optimizer
-    def _start_standalone_optimizer(self):
-        cfg = config_mod.load_config()
-        start_dir = cfg.get("library", "")
-        directory = QFileDialog.getExistingDirectory(self, "Select Folder to Optimize", start_dir)
-
-        if not directory:
-            self.close()
-            return
-
-        config_mod.remember_library(directory)
-        self.optimizer_screen = OptimizerProgressScreen(directory, self.settings)
-        if getattr(self.optimizer_screen, "_declined", False):
-            self._start_standalone_optimizer()
-            return
-        self.optimizer_screen.optimization_finished.connect(lambda _: self.close())
-        self._show(self.optimizer_screen)
 
     # -------------------------------------------------------------------- login
     def _start_login(self):
@@ -908,11 +881,10 @@ class MainWindow(QMainWindow):
         self._multi_summary_threads = []
         self._multi_summary_workers = []
         self._multi_jobs = []
-        self._opt_queue = []
 
         cycle_attrs = (
             "picker_screen", "group_config_screen", "subset_picker_screen",
-            "title_review_screen", "upload_progress_screen", "optimizer_screen",
+            "title_review_screen", "upload_progress_screen",
             "summary_screen",
             "multi_attribution_screen", "multi_subset_screen", "multi_review_screen",
             "multi_upload_screen", "multi_summary_screen",
@@ -959,27 +931,6 @@ class MainWindow(QMainWindow):
         self._group_config = group_config
         self._group_label = group_config.get("group_name", "-")
 
-        if (self.settings.opt_mode == "chained" and not self._is_dry_run
-                and parser_mod.find_group_subfolders(self._folder)):
-            QMessageBox.information(
-                self, "Optimization skipped",
-                "This folder has group subfolders. The optimizer only processes archives directly "
-                "inside the selected folder, so it was skipped for this upload. You can run the "
-                "standalone optimizer on each group folder first if you want them optimized."
-            )
-            self._scan_and_pick_subset()
-        elif self.settings.opt_mode == "chained" and not self._is_dry_run:
-            self.optimizer_screen = OptimizerProgressScreen(self._folder, self.settings)
-            if getattr(self.optimizer_screen, "_declined", False):
-                self._show(self.group_config_screen)
-                return
-            self.optimizer_screen.optimization_finished.connect(self._on_optimization_finished)
-            self._show(self.optimizer_screen)
-        else:
-            self._scan_and_pick_subset()
-
-    def _on_optimization_finished(self, new_folder):
-        self._folder = new_folder
         self._scan_and_pick_subset()
 
     # ------------------------------------------------------------------ scan
@@ -1422,40 +1373,7 @@ class MainWindow(QMainWindow):
 
     def _on_multi_attribution_finished(self, jobs):
         self._multi_jobs = list(jobs)
-        if self.settings.opt_mode == "chained" and not self._is_dry_run:
-            skipped_group = [j for j in self._multi_jobs if parser_mod.find_group_subfolders(j.folder)]
-            eligible = [j for j in self._multi_jobs if not parser_mod.find_group_subfolders(j.folder)]
-            if skipped_group:
-                names = ", ".join(j.target_label for j in skipped_group[:6])
-                QMessageBox.information(
-                    self, "Optimization skipped for some series",
-                    f"The chained optimizer only processes archives directly inside a folder, "
-                    f"so series with group subfolders were skipped: {names}"
-                )
-            if eligible:
-                self._opt_queue = list(eligible)
-                self._run_next_multi_optimizer()
-                return
         self._scan_and_pick_subset_multi()
-
-    def _run_next_multi_optimizer(self):
-        if not self._opt_queue:
-            self._scan_and_pick_subset_multi()
-            return
-        job = self._opt_queue[0]
-        self.optimizer_screen = OptimizerProgressScreen(job.folder, self.settings)
-        if getattr(self.optimizer_screen, "_declined", False):
-            self._opt_queue = []
-            self._show(self.multi_attribution_screen)
-            return
-        self.optimizer_screen.optimization_finished.connect(self._on_multi_opt_step_finished)
-        self._show(self.optimizer_screen)
-
-    def _on_multi_opt_step_finished(self, new_folder):
-        if self._opt_queue:
-            job = self._opt_queue.pop(0)
-            job.folder = new_folder
-        self._run_next_multi_optimizer()
 
     def _scan_and_pick_subset_multi(self):
         valid_jobs = []
@@ -1590,7 +1508,7 @@ def _hide_child_consoles():
     """Frozen (PyInstaller --windowed) Windows builds only.
 
     A windowed exe has no console of its own, so every console program it
-    spawns (pingo.exe, tasklist, taskkill, wmic, powershell, ...) gets a
+    spawns (7z.exe, tasklist, taskkill, wmic, powershell, ...) gets a
     brand-new console window that flashes on screen. Rather than touching
     every subprocess call site, default CREATE_NO_WINDOW onto any Popen
     that doesn't already pass its own creationflags. The browser launches
@@ -1725,13 +1643,6 @@ def main():
     app.setFont(theme.base_font())
     theme.apply_theme(app)
 
-    if "--compressor" in sys.argv[1:]:          # only the image compressor, no login
-        from mangadot_app.gui import workers
-        from mangadot_app.gui.compressor_window import open_compressor
-        app.aboutToQuit.connect(lambda: workers.wait_all_active(5000))
-        open_compressor([a for a in sys.argv[1:] if not a.startswith("--")])
-        sys.exit(app.exec())
-
     # Upload reminders: checked every minute while the app is open, on every
     # screen. Clicking a notification opens My uploads in the newest window.
     from mangadot_app.gui.reminder_notifier import ReminderNotifier
@@ -1752,7 +1663,7 @@ def main():
 
     # Settings dialog stays on screen after Continue instead of closing -
     # it only auto-minimizes once the main uploader window actually has
-    # focus, so it's still there (with proxy/optimizer choices intact) if
+    # focus, so it's still there (with proxy choices intact) if
     # the user wants to reuse it, e.g. to launch a second instance for a
     # second manga.
     settings = StartupSettingsDialog(stay_open_on_accept=True)

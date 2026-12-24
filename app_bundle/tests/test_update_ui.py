@@ -279,18 +279,6 @@ class BusyTest(unittest.TestCase):
         screen._upload_running = True
         self.assertIn("upload", self.window.busy_reason())
 
-    def test_optimizer(self):
-        thread = main.QThread()
-        self.window.optimizer_screen = screen = main.QWidget()
-        screen._thread = thread
-        self.assertEqual(self.window.busy_reason(), "")
-        thread.start()
-        try:
-            self.assertIn("optimizer", self.window.busy_reason())
-        finally:
-            thread.quit()
-            thread.wait()
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,7 +89,7 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
             self.assertEqual(dlg.tabs.count(), 3)
             self.assertIn("Account", dlg.tabs.tabText(0))
             self.assertIn("Network", dlg.tabs.tabText(1))
-            self.assertIn("CBZ Optimizer", dlg.tabs.tabText(2))
+            self.assertIn("Compression", dlg.tabs.tabText(2))
 
             # Skip profile toggle persists on accept
             dlg.skip_profile_checkbox.setChecked(True)

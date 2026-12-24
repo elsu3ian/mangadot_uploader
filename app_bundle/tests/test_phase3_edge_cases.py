@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QApplication, QDialog
 
 import main
 from mangadot_app.gui.group_config_dialog import GroupConfigScreen, _GroupSearchWorker
-from mangadot_app.gui.optimizer_progress_screen import OptimizerProgressScreen, _OptimizationWorker
 from mangadot_app.gui.picker_screen import _CreateFromMangaBakaDialog
 from mangadot_app.gui.summary_screen import SummaryScreen
 from mangadot_app.gui.title_review_screen import TitleReviewScreen
@@ -107,44 +106,6 @@ class Phase3EdgeCasesTest(unittest.TestCase):
         gw.finished.connect(lambda *args: gw_out.append(args))
         gw.run()
         self.assertEqual(gw_out, [("Alpha", [], None)])
-
-    def test_optimizer_init_error_emits_row_and_reports_failure(self):
-        from mangadot_app import optimizer
-
-        worker = _OptimizationWorker("C:\\does_not_matter", "standalone", False, False, False, 85, 80, 1)
-        done_rows = []
-        finished_args = []
-        worker.file_done.connect(done_rows.append)
-        worker.finished.connect(lambda d, res, e: finished_args.append((d, res, e)))
-        with patch("mangadot_app.gui.optimizer_progress_screen.optimizer.ensure_optimizer_deps",
-                   side_effect=optimizer.OptimizerError("missing binary")):
-            worker.run()
-        self.assertEqual(len(done_rows), 1)
-        self.assertEqual(done_rows[0]["error"], "missing binary")
-        self.assertEqual(len(finished_args), 1)
-
-        opt_settings = type(
-            "S",
-            (),
-            {
-                "opt_mode": "standalone",
-                "opt_pingo": False,
-                "opt_replace": False,
-                "opt_lossy": False,
-                "opt_jpeg_q": 85,
-                "opt_webp_q": 80,
-                "opt_threads": 1,
-            },
-        )()
-        with patch("mangadot_app.gui.optimizer_progress_screen._OptimizationWorker.run", lambda self: None):
-            screen = OptimizerProgressScreen("C:\\does_not_matter", opt_settings)
-        try:
-            screen._on_file_done(done_rows[0])
-            screen._on_finished("", done_rows, 0.0)
-            self.assertIn("Optimization failed: missing binary", screen.status_label.text())
-        finally:
-            screen.stop_background_work()
-            screen.close()
 
     def test_folder_reset_refinalizes_auto_detection(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,0 +1,461 @@
+"""The compressor's other windows: before and after, crop, and history."""
+import datetime
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QMessageBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .. import compressor, compressor_history
+from ..util import fmt_size
+from . import theme
+from .theme import Color
+from .widgets import Backdrop, StatCard, action_button, hint_label, section_label
+
+
+class CompareView(QWidget):
+    """Two pictures on top of each other with a line to drag between them."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(420, 320)
+        self.setMouseTracking(True)
+        self._before = self._after = QImage()
+        self._split, self._zoom, self._shift, self._grab = 0.5, 1.0, QPointF(0, 0), None
+
+    def set_images(self, before, after, keep_view=False):
+        self._before, self._after = before, after
+        if not keep_view:
+            self._zoom, self._shift = 1.0, QPointF(0, 0)
+        self.update()
+
+    def _picture_rect(self):
+        size = self._before.size()
+        if size.isEmpty():
+            return QRectF()
+        fit = min(self.width() / size.width(), self.height() / size.height(), 1.0) * self._zoom
+        width, height = size.width() * fit, size.height() * fit
+        return QRectF((self.width() - width) / 2 + self._shift.x(), (self.height() - height) / 2 + self._shift.y(),
+                      width, height)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(Color.BG_APP))
+        rect = self._picture_rect()
+        if rect.isEmpty():
+            return
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, rect.width() < self._before.width() * 2)
+        line = self.width() * self._split
+        for image, left, right in ((self._before, 0, line), (self._after, line, self.width())):
+            painter.setClipRect(QRectF(left, 0, right - left, self.height()))
+            painter.drawImage(rect, image)
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor(Color.ACCENT), 2))
+        painter.drawLine(QPointF(line, 0), QPointF(line, self.height()))
+        painter.setBrush(QColor(Color.ACCENT))
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.drawEllipse(QPointF(line, self.height() / 2), 7, 7)
+        for text, x in (("Before", 10), ("After", self.width() - 62)):
+            box = QRectF(x, 10, 52, 22)
+            painter.fillRect(box, QColor(0, 0, 0, 170))
+            painter.setPen(QColor("white"))
+            painter.drawText(box, Qt.AlignCenter, text)
+
+    def wheelEvent(self, event):
+        old = self._zoom
+        self._zoom = max(1.0, min(16.0, old * (1.25 if event.angleDelta().y() > 0 else 0.8)))
+        centre = QPointF(self.width() / 2, self.height() / 2)
+        spot = event.position() - centre
+        self._shift = spot - (spot - self._shift) * (self._zoom / old) if self._zoom > 1.0 else QPointF(0, 0)
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._move_line(event.position().x())
+        else:
+            self._grab = event.position() - self._shift
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton:
+            self._move_line(event.position().x())
+        elif event.buttons() and self._grab is not None and self._zoom > 1.0:
+            self._shift = event.position() - self._grab
+            self.update()
+
+    def _move_line(self, x):
+        self._split = max(0.0, min(1.0, x / max(1, self.width())))
+        self.update()
+
+
+def _to_qimage(im):
+    im = im.convert("RGBA")
+    return QImage(im.tobytes(), im.width, im.height, im.width * 4, QImage.Format_RGBA8888).copy()
+
+
+def _dialog_body(dialog):
+    outer = QVBoxLayout(dialog)
+    outer.setContentsMargins(0, 0, 0, 0)
+    backdrop = Backdrop()
+    outer.addWidget(backdrop)
+    layout = QVBoxLayout(backdrop)
+    layout.setContentsMargins(14, 14, 14, 12)
+    layout.setSpacing(10)
+    dialog.setStyleSheet(theme.dark_input_style())
+    return layout
+
+
+class _PagedDialog(QDialog):
+    """A dialog with back and next buttons for the pages of a comic."""
+
+    def __init__(self, title, parent):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+        room = self.screen().availableGeometry()
+        self.resize(min(980, room.width() - 60), min(760, room.height() - 80))
+        # A rar or 7z is unpacked here once, for as long as the dialog is open.
+        self._work = tempfile.TemporaryDirectory(prefix="mangadot_view_", ignore_cleanup_errors=True)
+        self.finished.connect(lambda _code: self._work.cleanup())
+        self._page = 0
+        self.back_button = action_button("", "secondary", "back", "Previous page")
+        self.back_button.clicked.connect(lambda: self.show_page(self._page - 1))
+        self.next_button = action_button("", "secondary", "forward", "Next page")
+        self.next_button.clicked.connect(lambda: self.show_page(self._page + 1))
+
+    def _open(self, path, name):
+        work = Path(self._work.name) / name
+        work.mkdir()
+        return compressor.comic_as_zip(path, work)
+
+    def _turn_to(self, page, count):
+        self._page = max(0, min(count - 1, page))
+        self.back_button.setEnabled(self._page > 0)
+        self.next_button.setEnabled(self._page < count - 1)
+        self.back_button.setVisible(count > 1)
+        self.next_button.setVisible(count > 1)
+
+
+class CompareDialog(_PagedDialog):
+    """`result` needs a source and an output: any two pictures or comics."""
+
+    def __init__(self, result, parent=None):
+        super().__init__(f"Before and after: {result.source.name}", parent)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._source, self._output = self._open(result.source, "before"), self._open(result.output, "after")
+            self._before, self._after = compressor.list_pages(self._source), compressor.list_pages(self._output)
+        finally:
+            QApplication.restoreOverrideCursor()
+        layout = _dialog_body(self)
+        self.view = CompareView()
+        layout.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        self.info = hint_label("")
+        self.changes_check = QCheckBox("Show what changed")
+        self.changes_check.setToolTip("Marks every changed pixel in red (D)")
+        self.changes_check.toggled.connect(self._draw)
+        row.addWidget(self.back_button)
+        row.addWidget(self.next_button)
+        row.addWidget(self.info, 1)
+        row.addWidget(self.changes_check)
+        layout.addLayout(row)
+        self._pictures = None
+        self.show_page(0)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_D and self.changes_check.isEnabled():
+            self.changes_check.toggle()
+        elif event.key() in (Qt.Key_Left, Qt.Key_Right):
+            self.show_page(self._page + (1 if event.key() == Qt.Key_Right else -1))
+        else:
+            super().keyPressEvent(event)
+
+    def show_page(self, page):
+        count = min(len(self._before), len(self._after))
+        if not count:
+            self.info.setText("There are no pages to show.")
+            return
+        self._turn_to(page, count)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            before, size_before = compressor.load_page(self._source, self._before[self._page])
+            after, size_after = compressor.load_page(self._output, self._after[self._page])
+            same_size = before.size == after.size
+            alike = f" · {compressor.similarity(before, after):.1f}% alike" if same_size else \
+                f" · {before.width} x {before.height} → {after.width} x {after.height}"
+        except compressor.CompressorError as e:
+            self.info.setText(str(e))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._pictures = before, after
+        self.changes_check.setEnabled(same_size)
+        self._draw(fresh=True)
+        where = f"Page {self._page + 1} of {count} · " if count > 1 else ""
+        self.info.setText(f"{where}{fmt_size(size_before)} → {fmt_size(size_after)}{alike}\n"
+                          "Drag the line to compare, scroll to zoom, drag with the right button to move.")
+
+    def _draw(self, *_args, fresh=False):
+        if self._pictures is None:
+            return
+        before, after = self._pictures
+        if self.changes_check.isChecked() and self.changes_check.isEnabled():
+            after = compressor.change_map(before, after)
+        self.view.set_images(_to_qimage(before), _to_qimage(after), keep_view=not fresh)
+
+
+class CropView(QWidget):
+    """A picture with a rectangle to drag. `crop` is (left, top, right, bottom), 0 to 1."""
+
+    EDGE = 12
+    SMALLEST = 0.05
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(420, 320)
+        self.setMouseTracking(True)
+        self._image, self.crop, self._grab = QImage(), (0.0, 0.0, 1.0, 1.0), None
+        self.changed = lambda: None
+
+    def set_image(self, image):
+        self._image = image
+        self.update()
+
+    def set_crop(self, crop):
+        self.crop = tuple(crop) or (0.0, 0.0, 1.0, 1.0)
+        self.update()
+        self.changed()
+
+    def _picture(self):
+        size = self._image.size()
+        if size.isEmpty():
+            return QRectF()
+        margin = 14
+        fit = min((self.width() - 2 * margin) / size.width(), (self.height() - 2 * margin) / size.height())
+        width, height = size.width() * fit, size.height() * fit
+        return QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height)
+
+    def _box(self):
+        rect, (left, top, right, bottom) = self._picture(), self.crop
+        return QRectF(rect.x() + left * rect.width(), rect.y() + top * rect.height(),
+                      (right - left) * rect.width(), (bottom - top) * rect.height())
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(Color.BG_APP))
+        rect, box = self._picture(), self._box()
+        if rect.isEmpty():
+            return
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawImage(rect, self._image)
+        shade = QColor(0, 0, 0, 165)
+        painter.fillRect(QRectF(rect.left(), rect.top(), rect.width(), box.top() - rect.top()), shade)
+        painter.fillRect(QRectF(rect.left(), box.bottom(), rect.width(), rect.bottom() - box.bottom()), shade)
+        painter.fillRect(QRectF(rect.left(), box.top(), box.left() - rect.left(), box.height()), shade)
+        painter.fillRect(QRectF(box.right(), box.top(), rect.right() - box.right(), box.height()), shade)
+        painter.setPen(QPen(QColor(Color.ACCENT), 2))
+        painter.drawRect(box)
+        painter.setBrush(QColor(Color.ACCENT))
+        for x in (box.left(), box.center().x(), box.right()):
+            for y in (box.top(), box.center().y(), box.bottom()):
+                if QPointF(x, y) != box.center():
+                    painter.drawRect(QRectF(x - 4, y - 4, 8, 8))
+
+    def _sides_at(self, spot):
+        box, near = self._box(), self.EDGE
+        if not box.adjusted(-near, -near, near, near).contains(spot):
+            return ""
+        sides = "".join(name for name, distance in (
+            ("l", spot.x() - box.left()), ("r", spot.x() - box.right()),
+            ("t", spot.y() - box.top()), ("b", spot.y() - box.bottom())) if abs(distance) <= near)
+        return sides or "move"
+
+    def mousePressEvent(self, event):
+        sides = self._sides_at(event.position())
+        if sides and event.button() == Qt.LeftButton:
+            self._grab = sides, event.position(), self.crop
+
+    def mouseReleaseEvent(self, _event):
+        self._grab = None
+
+    def mouseMoveEvent(self, event):
+        rect = self._picture()
+        if self._grab is None or rect.isEmpty():
+            sides = self._sides_at(event.position())
+            self.setCursor(Qt.SizeAllCursor if sides == "move" else Qt.ArrowCursor if not sides else
+                           Qt.SizeHorCursor if sides in ("l", "r") else Qt.SizeVerCursor if sides in ("t", "b") else
+                           Qt.SizeFDiagCursor if sides in ("lt", "rb") else Qt.SizeBDiagCursor)
+            return
+        sides, start, (left, top, right, bottom) = self._grab
+        x = (event.position().x() - start.x()) / rect.width()
+        y = (event.position().y() - start.y()) / rect.height()
+        if sides == "move":
+            x, y = max(-left, min(1 - right, x)), max(-top, min(1 - bottom, y))
+            left, right, top, bottom = left + x, right + x, top + y, bottom + y
+        if "l" in sides:
+            left = max(0.0, min(right - self.SMALLEST, left + x))
+        if "r" in sides:
+            right = min(1.0, max(left + self.SMALLEST, right + x))
+        if sides != "move" and "t" in sides:
+            top = max(0.0, min(bottom - self.SMALLEST, top + y))
+        if "b" in sides:
+            bottom = min(1.0, max(top + self.SMALLEST, bottom + y))
+        self.set_crop((left, top, right, bottom))
+
+
+class CropDialog(_PagedDialog):
+    """Sets the part of a picture to keep. A comic is cropped the same way on every page."""
+
+    def __init__(self, path, crop=(), parent=None):
+        super().__init__(f"Crop: {Path(path).name}", parent)
+        self._path = self._open(path, "comic")
+        self._pages = compressor.list_pages(self._path)
+        layout = _dialog_body(self)
+        self.view = CropView()
+        layout.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        self.info = hint_label("")
+        self.all_check = QCheckBox("Use it for every file in the list")
+        reset = action_button("Reset", "flat")
+        reset.clicked.connect(lambda: self.view.set_crop(()))
+        cancel = action_button("Cancel", "secondary")
+        cancel.clicked.connect(self.reject)
+        done = action_button("Crop", "primary", "check")
+        done.clicked.connect(self.accept)
+        for widget in (self.back_button, self.next_button):
+            row.addWidget(widget)
+        row.addWidget(self.info, 1)
+        for widget in (self.all_check, reset, cancel, done):
+            row.addWidget(widget)
+        layout.addLayout(row)
+        self._size = (0, 0)
+        self.view.changed = self._show_size
+        self.view.set_crop(crop)
+        self.show_page(0)
+
+    def show_page(self, page):
+        if not self._pages:
+            self.info.setText("There are no pages to show.")
+            return
+        self._turn_to(page, len(self._pages))
+        try:
+            picture, _size = compressor.load_page(self._path, self._pages[self._page])
+        except compressor.CompressorError as e:
+            self.info.setText(str(e))
+            return
+        self._size = picture.size
+        self.view.set_image(_to_qimage(picture))
+        self._show_size()
+
+    def _show_size(self):
+        left, top, right, bottom = self.view.crop
+        width, height = self._size
+        pages = f"Page {self._page + 1} of {len(self._pages)}, all are cropped alike\n" if len(self._pages) > 1 else ""
+        self.info.setText(f"{pages}{width} x {height} → {round((right - left) * width)} x {round((bottom - top) * height)}")
+
+    def crop(self):
+        """() when the whole picture is kept."""
+        crop = tuple(round(v, 4) for v in self.view.crop)
+        return () if crop == (0, 0, 1, 1) else crop
+
+
+class _DayChart(QWidget):
+    """Saved bytes a day, for the last 30 days."""
+
+    DAYS = 30
+
+    def __init__(self, entries, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(130)
+        self.setMouseTracking(True)
+        today = datetime.date.today()
+        self._days = [today - datetime.timedelta(days=self.DAYS - 1 - i) for i in range(self.DAYS)]
+        saved = dict.fromkeys(self._days, 0)
+        for entry in entries:
+            day = datetime.date.fromtimestamp(entry["time"])
+            if day in saved:
+                saved[day] += entry["before"] - entry["after"]
+        self._saved = [saved[day] for day in self._days]
+
+    def _bar(self, i):
+        slot, room = self.width() / self.DAYS, self.height() - 22
+        height = max(2.0, room * self._saved[i] / max(1, *self._saved))
+        return QRectF(i * slot + slot * 0.15, room - height, slot * 0.7, height)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        for i, saved in enumerate(self._saved):
+            painter.setBrush(QColor(Color.ACCENT) if saved else theme.accent_qcolor(45))
+            painter.drawRoundedRect(self._bar(i), 3, 3)
+        painter.setPen(QColor(Color.TEXT_MUTED))
+        line = QRectF(0, self.height() - 18, self.width(), 18)
+        painter.drawText(line, Qt.AlignLeft | Qt.AlignVCenter, f"{self._days[0]:%d %b}")
+        painter.drawText(line, Qt.AlignRight | Qt.AlignVCenter, "Today")
+
+    def mouseMoveEvent(self, event):
+        i = max(0, min(self.DAYS - 1, int(event.position().x() * self.DAYS / max(1, self.width()))))
+        self.setToolTip(f"{self._days[i]:%d %B}: {fmt_size(self._saved[i])} saved")
+
+
+class HistoryDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Compressor history")
+        room = self.screen().availableGeometry()
+        self.resize(min(820, room.width() - 60), min(640, room.height() - 80))
+        entries = compressor_history.load()
+        before, after = sum(e["before"] for e in entries), sum(e["after"] for e in entries)
+        layout = _dialog_body(self)
+        cards = QHBoxLayout()
+        for value, label, kind, glyph in (
+                (f"{len(entries):,}", "Files", "neutral", "image"),
+                (fmt_size(before - after), "Saved in total", "accent", "save"),
+                (f"{100 * (before - after) / before:.0f}%" if before else "0%", "Smaller", "success", "check")):
+            cards.addWidget(StatCard(value, label, kind, glyph=glyph, clickable=False), 1)
+        layout.addLayout(cards)
+        layout.addWidget(section_label("Saved in the last 30 days"))
+        layout.addWidget(_DayChart(entries))
+        self.table = QTableWidget(len(entries), 5)
+        self.table.setHorizontalHeaderLabels(["Date", "File", "Before", "After", "Saved"])
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        header = self.table.horizontalHeader()
+        for col in range(5):
+            header.setSectionResizeMode(col, QHeaderView.Stretch if col == 1 else QHeaderView.ResizeToContents)
+        for row, e in enumerate(reversed(entries)):
+            when = datetime.datetime.fromtimestamp(e["time"])
+            cells = (f"{when:%d %b %Y}", e["name"], fmt_size(e["before"]), fmt_size(e["after"]),
+                     f"{100 * (e['before'] - e['after']) / max(1, e['before']):.0f}%")
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col > 1:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if col == 1:
+                    item.setToolTip(str(Path(e.get("folder", "")) / e["name"]))
+                self.table.setItem(row, col, item)
+        layout.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        row.addWidget(hint_label("Each file counts once, at the most it was ever saved. This list stays on your PC."), 1)
+        clear = action_button("Clear history", "flat", "delete")
+        clear.setEnabled(bool(entries))
+        clear.clicked.connect(self._clear)
+        row.addWidget(clear)
+        close = action_button("Close", "secondary")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        layout.addLayout(row)
+
+    def _clear(self):
+        if QMessageBox.question(self, "Clear history", "Remove every entry from this list? Your files aren't touched.") \
+                == QMessageBox.Yes:
+            compressor_history.clear()
+            self.accept()

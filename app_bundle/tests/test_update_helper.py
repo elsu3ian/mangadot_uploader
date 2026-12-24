@@ -225,6 +225,9 @@ class LauncherTest(unittest.TestCase):
             launcher = root / bat
             launcher.parent.mkdir(parents=True)
             launcher.write_bytes(source.read_bytes())
+            finder = root / "app_bundle" / "find_python.bat"        # finds this Python, without looking for packages
+            finder.parent.mkdir(exist_ok=True)
+            finder.write_text(f'@set PY="{sys.executable}"\n@exit /b 0\n')
             stub = root / app
             stub.parent.mkdir(exist_ok=True)
             stub.write_text(
@@ -246,6 +249,72 @@ class LauncherTest(unittest.TestCase):
 
     def test_cli(self):
         self.check("Run MangaDot Uploader.bat", "mangadot.py")
+
+    def test_compressor(self):
+        self.check("Image Compressor.bat", "app_bundle/compressor_app.py")
+
+
+@unittest.skipUnless(sys.platform == "win32", "batch files")
+class FindPythonTest(unittest.TestCase):
+    """Which Python the launchers use, and when they install one. The fake Pythons
+    are .bat files that have all packages or don't; nothing is downloaded."""
+
+    def run_finder(self, app="gui", pc=None, runtime=None, venv=None, setup_works=True):
+        """Each Python is None (not there) or the packages it lacks. Returns (PY, was anything installed)."""
+        source = Path(__file__).resolve().parents[1] / "find_python.bat"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp) / "My (Uploader)"
+            (root / "app_bundle").mkdir(parents=True)
+            text = source.read_bytes().decode()
+            # A .bat can't be called python.exe, so the copy under test looks for python.bat.
+            text = text.replace("python.exe", "python.bat").replace("exist %%P %%P", "exist %%P call %%P")
+            text = text.replace("py -3.12 -c", "call py -3.12 -c").replace("PY python -c", "PY call python -c")
+            (root / "app_bundle" / "find_python.bat").write_bytes(text.encode())
+
+            def fake(path, lacks):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tests = "".join(f'@echo %* | findstr /c:" {name}" >nul && exit /b 1\n' for name in lacks)
+                path.write_text(tests + "@exit /b 0\n")
+
+            for path, lacks in ((root / "pc" / "py.bat", pc), (root / "runtime" / "python.bat", runtime),
+                                (root / ".venv" / "Scripts" / "python.bat", venv)):
+                if lacks is not None:
+                    fake(path, lacks)
+            fake(root / "new" / "python.bat", ())
+            copy = 'if not exist "%~dp0runtime" mkdir "%~dp0runtime"\ncopy /y "%~dp0new\\python.bat" "%~dp0runtime" >nul\n'
+            (root / "Setup_Runtime.bat").write_text(
+                '@echo off\necho %1>"%~dp0installed.txt"\n' + (copy if setup_works else "") + "exit /b\n")
+            (root / "go.bat").write_text(
+                f'@call "%~dp0app_bundle\\find_python.bat" {app} || exit /b 1\n@echo PY=%PY%\n')
+            env = {**os.environ, "PATH": f"{root / 'pc'};{os.environ['SystemRoot']}\\System32"}
+            done = subprocess.run(["cmd.exe", "/c", str(root / "go.bat")], stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=60, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+            found = [line[3:] for line in done.stdout.splitlines() if line.startswith("PY=")]
+            self.assertEqual(bool(found), done.returncode == 0, done.stdout + done.stderr)
+            name = found[0].replace('"', "") if found else None
+            if name and ".bat" in name:
+                name = str(Path(os.path.realpath(name)).relative_to(os.path.realpath(root)).parts[0])
+            setup = root / "installed.txt"
+            return name, setup.read_text().strip() if setup.exists() else ""
+
+    def test_a_complete_pc_installs_nothing(self):
+        for app in ("gui", "compressor", "cli"):
+            self.assertEqual(self.run_finder(app, pc=()), ("py -3.12", ""))
+        self.assertEqual(self.run_finder(pc=(), runtime=()), ("runtime", ""))
+        self.assertEqual(self.run_finder(pc=(), runtime=("PIL",)), ("py -3.12", ""))
+        self.assertEqual(self.run_finder(pc=("PIL",), venv=()), (".venv", ""))
+
+    def test_anything_missing_goes_into_runtime(self):
+        self.assertEqual(self.run_finder(), ("runtime", "--runtime"))               # no Python at all
+        for package in ("PySide6", "requests", "PIL", "oxipng"):
+            self.assertEqual(self.run_finder(pc=(package,)), ("runtime", "--runtime"), package)
+        self.assertEqual(self.run_finder("cli", pc=("rookiepy",)), ("runtime", "--runtime"))
+        self.assertEqual(self.run_finder("cli", pc=("PySide6", "oxipng")), ("py -3.12", ""))
+        self.assertEqual(self.run_finder("compressor", pc=("PySide6.QtWebEngineWidgets", "websocket")), ("py -3.12", ""))
+
+    def test_no_internet(self):
+        self.assertEqual(self.run_finder(pc=("oxipng",), setup_works=False), ("py -3.12", "--runtime"))
+        self.assertEqual(self.run_finder(pc=("PIL",), setup_works=False), (None, "--runtime"))
 
 
 if __name__ == "__main__":

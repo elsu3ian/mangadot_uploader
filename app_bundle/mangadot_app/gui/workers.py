@@ -6,8 +6,7 @@ QObject worker onto it, wire up the started/finished/quit/deleteLater
 signal chain, start it" pattern - group_config_dialog.py had a module-
 level version, picker_screen.py's _CreateFromMangaBakaDialog had its own
 bound-method version (plus separately duplicated pruning logic), and
-upload_progress_screen.py / optimizer_progress_screen.py / login_screen.py
-/ main.py all inlined it again with no shared helper at all.
+upload_progress_screen.py / login_screen.py / main.py all inlined it again with no shared helper at all.
 
 This module is the single place that pattern lives now:
 
@@ -22,7 +21,7 @@ This module is the single place that pattern lives now:
   QThread whose C++ object has already been deferred-deleted is treated
   as not-running instead of raising.
 - AbortableWorker: a QObject worker base for long-running batch jobs
-  (uploads, optimization passes) that need to be interruptible from the
+  (uploads, compressing) that need to be interruptible from the
   GUI thread, not just "fire and forget". Owns a threading.Event that
   stop_background_work() can set before calling QThread.quit()/wait() -
   without this, quit() only stops a worker's *event loop*, which does
@@ -203,7 +202,7 @@ class AbortableWorker(QObject):
     """Base class for a worker that runs one long blocking call which
     itself accepts an `abort_event` (a threading.Event) it checks
     periodically - e.g. uploader.process_uploads() or a batch of
-    optimizer.optimize_cbz() calls guarded between iterations.
+    compressor.process_file() calls guarded between iterations.
 
     QThread.quit() only stops a worker's event loop; it does nothing to
     interrupt a worker that's inside a single long Python call, which is

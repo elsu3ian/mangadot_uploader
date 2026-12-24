@@ -178,9 +178,8 @@ class _UploadWorker(workers.AbortableWorker):
         # Separate from self.abort_event (inherited from AbortableWorker):
         # abort means "stop and mark failed", pause means "stop cleanly
         # and remember exactly where we got to, so it can resume later".
-        # Not added to AbortableWorker itself since _OptimizationWorker
-        # (the other AbortableWorker subclass) has no resumable-pause
-        # concept - optimizing images isn't a resumable network transfer.
+        # Not added to AbortableWorker itself since the compressor's worker
+        # has no resumable-pause concept - it isn't a network transfer.
         self.pause_event = threading.Event()
         # One uploader.FileControl per file about to be uploaded, keyed
         # by norm_filepath - built up front (in the constructor, before

@@ -93,7 +93,7 @@ class ClearCacheDialog(QDialog):
     def _on_clear(self):
         chosen = self.selected()
         if self._busy():
-            self.status.setText("An upload or the optimizer is running. Clear the cache when it has finished.")
+            self.status.setText("An upload or the compressor is running. Clear the cache when it has finished.")
             return
         if not self._confirmed(chosen):
             return

@@ -73,6 +73,7 @@ class FolderClassificationTests(unittest.TestCase):
             _touch_cbz(root / "Asura Scans" / "ch001.cbz")
             _touch_cbz(root / "Flame Scans" / "ch002.cbz")
             _touch_cbz(root / "optimized" / "ch001.cbz")
+            _touch_cbz(root / "compressed" / "ch001.cbz")
             _touch_cbz(root / ".hidden" / "ch001.cbz")
 
             res = parser_mod.classify_folder_drop([str(root)])

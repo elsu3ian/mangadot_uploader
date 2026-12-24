@@ -9,7 +9,8 @@ Two jobs:
                       as it is, and so does the archive as a whole.
   process_file()      the standalone compressor and converter, driven by Options.
 
-Neither ever writes to the source file. Pillow is required. mozjpeg, oxipng,
+The source file is only ever replaced when process_file() is told to. Pillow is
+required, and 7-Zip for rar and 7z comics. mozjpeg, oxipng,
 pillow-heif and pillow-jxl-plugin are used when they are installed.
 """
 import argparse
@@ -18,9 +19,11 @@ import contextlib
 import io
 import itertools
 import logging
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -68,12 +71,23 @@ class Options:
     effort: str = "normal"          # fast | normal | max
     max_width: int = 0              # never enlarges; 0 = no limit
     max_height: int = 0
-    rotate: int = 0                 # clockwise: 0, 90, 180 or 270
+    crop: tuple = ()                # the part to keep: left, top, right, bottom from 0 to 1
     trim: bool = False              # cut plain borders off
+    rotate: int = 0                 # clockwise: 0, 90, 180 or 270
+    mirror: bool = False            # left to right
+    flip: bool = False              # top to bottom
+    shape: tuple = ()               # stretch to these proportions, such as (2, 3)
+    smart_resize: bool = False      # shrink to the size the picture's own detail needs
     bw_shades: int = 0              # 0 = keep all; 16, 8 or 4 grey levels on B&W pages
     keep_metadata: bool = False
     min_saving: int = 0             # percent a page must shrink by, or it stays as it is
     allow_bigger: bool = False      # converting: write the new format even if it is larger
+
+    @property
+    def edits(self) -> bool:
+        """Whether the picture itself is changed, not only how it is stored."""
+        return bool(self.crop or self.trim or self.rotate or self.mirror or self.flip or self.shape
+                    or self.smart_resize or self.max_width or self.max_height)
 
 
 @dataclass
@@ -82,6 +96,7 @@ class ImageResult:
     ext: str
     how: str                        # what was done, for people
     changed: bool
+    tried: tuple = ()               # (description, bytes) of everything that was made
 
 
 @dataclass
@@ -94,6 +109,7 @@ class FileResult:
     error: str = ""
     pages: int = 0
     pages_changed: int = 0
+    tried: tuple = ()               # see ImageResult; empty for comics
 
 
 # ------------------------------------------------------------------ libraries
@@ -292,9 +308,20 @@ def similarity(a, b) -> float:
 def _same_pixels(im, data) -> bool:
     try:
         with _pil().open(io.BytesIO(data)) as other:
-            return other.size == im.size and other.convert("RGBA").tobytes() == im.convert("RGBA").tobytes()
+            if other.size != im.size:
+                return False
+            mode = im.mode if im.mode == other.mode and im.mode in ("L", "RGB") else "RGBA"
+            other.load()
+            # convert() copies even when there is nothing to convert.
+            a, b = (p if p.mode == mode else p.convert(mode) for p in (im, other))
+            return a.tobytes() == b.tobytes()
     except Exception:
         return False
+
+
+def _same_file_pixels(data, other) -> bool:
+    with _pil().open(io.BytesIO(data)) as im:
+        return _same_pixels(im, other)
 
 
 # ------------------------------------------------------------------ encoders
@@ -302,7 +329,10 @@ def _same_pixels(im, data) -> bool:
 _WEBP_METHOD = {"fast": 2, "normal": 4, "max": 6}
 _AVIF_SPEED = {"fast": 8, "normal": 8, "max": 6}
 _JXL_EFFORT = {"fast": 3, "normal": 7, "max": 9}
-_OXIPNG_LEVEL = {"fast": 1, "normal": 3, "max": 6}
+# (method, quality) for lossless WebP, where quality is only how hard it tries. Measured:
+# above 80, method 4 takes much longer to save under 1%. On colour pages 50 is as small
+# as 80 in about half the time; on black and white ones 80 saves 4% more.
+_WEBP_LOSSLESS = {"fast": (4, 50), "normal": (4, 80), "max": (6, 100)}
 
 
 def _save(im, fmt, **kwargs) -> bytes:
@@ -320,12 +350,128 @@ def _repack_jpeg(data, keep_metadata, has_profile) -> bytes | None:
     return moz.optimize(data, copy=markers)
 
 
-def _repack_png(data, effort, keep_metadata=False) -> bytes | None:
+def _oxipng_run(data, effort, keep_metadata) -> bytes:
     oxi = _oxipng()
-    if oxi is None:
-        return None
     strip = oxi.StripChunks.none() if keep_metadata else oxi.StripChunks.safe()
-    return oxi.optimize_from_memory(data, level=_OXIPNG_LEVEL[effort], strip=strip)
+    if effort == "max":
+        return oxi.optimize_from_memory(data, level=6, strip=strip)
+    # No filter suits line art, Bigrams and Sub suit colour. The other filters
+    # take longer and win almost nothing.
+    return oxi.optimize_from_memory(
+        data, strip=strip, filter=[oxi.RowFilter.NoOp, oxi.RowFilter.Bigrams, oxi.RowFilter.Sub], fast_evaluation=True,
+        deflate=oxi.Deflaters.libdeflater(8 if effort == "fast" else 10))
+
+
+class _PngHelpers:
+    """Small processes that run oxipng. It keeps Python's lock while it works, so in
+    this process pages would wait for each other and the window would freeze.
+
+    A helper is this file (or the .exe) started with --png-helper. It reads jobs from
+    its stdin and ends when that closes, so none is left behind if the app dies."""
+
+    IDLE_SECONDS = 20
+
+    def __init__(self):
+        self._lock, self._idle, self._timer = threading.Lock(), [], None
+
+    @staticmethod
+    def _start():
+        frozen = getattr(sys, "frozen", False)
+        command = [sys.executable, HELPER_FLAG] if frozen else [sys.executable, os.path.abspath(__file__), HELPER_FLAG]
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env={**os.environ, "RAYON_NUM_THREADS": "2"}, **flags)
+
+    def run(self, data, effort, keep_metadata) -> bytes | None:
+        """The smaller PNG, or None when oxipng refuses it. Raises OSError when the
+        helper can't be used."""
+        with self._lock:
+            helper = self._idle.pop()[1] if self._idle else None
+        if helper is None or helper.poll() is not None:
+            helper = self._start()
+        try:
+            helper.stdin.write(_HELPER_HEADER.pack(len(data), effort.encode(), keep_metadata))
+            helper.stdin.write(data)
+            helper.stdin.flush()
+            size = _HELPER_SIZE.unpack(_read_exactly(helper.stdout, _HELPER_SIZE.size))[0]
+            result = _read_exactly(helper.stdout, size) if size else None
+        except BaseException:
+            helper.kill()
+            self._end(helper)
+            raise
+        with self._lock:
+            self._idle.append((time.monotonic(), helper))
+            if self._timer is None:
+                self._schedule()
+        return result
+
+    def _schedule(self):
+        self._timer = threading.Timer(self.IDLE_SECONDS, self._tidy)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _tidy(self):
+        with self._lock:
+            limit = time.monotonic() - self.IDLE_SECONDS + 1
+            old = [h for used, h in self._idle if used < limit]
+            self._idle = [(used, h) for used, h in self._idle if used >= limit]
+            self._timer = None
+            if self._idle:
+                self._schedule()
+        for helper in old:
+            self._end(helper)
+
+    @staticmethod
+    def _end(helper):
+        for pipe in (helper.stdin, helper.stdout):
+            with contextlib.suppress(OSError):
+                pipe.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            helper.wait(5)
+
+
+HELPER_FLAG = "--png-helper"
+_HELPER_HEADER = struct.Struct("<Q8s?")         # size, effort, keep metadata
+_HELPER_SIZE = struct.Struct("<Q")
+_png_helpers = _PngHelpers()
+
+
+def _read_exactly(stream, size) -> bytes:
+    data = stream.read(size)
+    if len(data) != size:
+        raise OSError("the PNG helper stopped")
+    return data
+
+
+def png_helper() -> int:
+    """What a helper process does: jobs in on stdin, results out on stdout."""
+    # A windowed .exe has no sys.stdin or sys.stdout, but the pipes are there.
+    jobs = sys.stdin.buffer if sys.stdin else open(0, "rb")
+    results = sys.stdout.buffer if sys.stdout else open(1, "wb")
+    while header := jobs.read(_HELPER_HEADER.size):
+        size, effort, keep_metadata = _HELPER_HEADER.unpack(header)
+        data = _read_exactly(jobs, size)
+        try:
+            result = _oxipng_run(data, effort.rstrip(b"\0").decode(), keep_metadata)
+        except Exception:
+            result = b""
+        results.write(_HELPER_SIZE.pack(len(result)))
+        results.write(result)
+        results.flush()
+    return 0
+
+
+def _repack_png(data, effort, keep_metadata=False) -> bytes | None:
+    if _oxipng() is None:
+        return None
+    try:
+        return _png_helpers.run(data, effort, keep_metadata)
+    except (OSError, struct.error):
+        logger.info("the PNG helper is not available, working without it", exc_info=True)
+    try:
+        return _oxipng_run(data, effort, keep_metadata)
+    except Exception:
+        return None
 
 
 def _encode_png(im, extra) -> bytes:
@@ -367,7 +513,8 @@ def _encode_png(im, extra) -> bytes:
 def _encode_lossless(im, fmt, extra, effort) -> bytes | None:
     """None when the format can't hold these pixels unchanged."""
     if fmt == "webp" and max(im.size) <= WEBP_MAX_SIDE:
-        return _save(im, "WEBP", lossless=True, quality=100, exact=True, method=_WEBP_METHOD[effort], **extra)
+        method, quality = _WEBP_LOSSLESS[effort if effort != "normal" or is_black_and_white(im) else "fast"]
+        return _save(im, "WEBP", lossless=True, exact=True, method=method, quality=quality, **extra)
     if fmt == "jxl":
         return _save(im, "JXL", lossless=True, effort=_JXL_EFFORT[effort], num_threads=1,
                      use_original_profile=True, **extra)
@@ -419,6 +566,16 @@ def _sample(im):
         left, top = (spot + row) % columns * tile, row * tile
         mosaic.paste(im.crop((left, top, left + tile, top + tile)), (i % 4 * tile, i // 4 * tile))
     return mosaic
+
+
+def _far_bigger(im, smallest) -> bool:
+    """A quick guess from a sample: would a lossless WebP be clearly larger than
+    `smallest` bytes? True for nearly every page that comes from a JPEG."""
+    sample = _sample(im)
+    if sample is im:
+        return False
+    encoded = _save(sample, "WEBP", lossless=True, method=0, quality=20)
+    return len(encoded) * im.width * im.height / (sample.width * sample.height) > smallest * 1.5
 
 
 class _Trial:
@@ -533,10 +690,38 @@ def _trim(im):
     return im.crop(box) if box else im
 
 
+# A page shrunk and enlarged again has to stay at least this similar().
+SMART_RESIZE_SCORE = 98.0
+
+
+def _smart_scale(im) -> float:
+    """How far the picture can shrink before detail is lost. Scans that were enlarged
+    once, and soft ones, hold less detail than their size suggests."""
+    Image = _pil()
+    if "A" in im.mode or im.mode not in ("L", "RGB"):
+        im = im.convert("RGB")
+
+    def keeps_detail(scale):
+        small = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.Resampling.LANCZOS)
+        return similarity(im, small.resize(im.size, Image.Resampling.BICUBIC)) >= SMART_RESIZE_SCORE
+
+    low, high = max(25, math.ceil(100 * min(1.0, 320 / min(im.size)))), 100
+    while high - low > 3:
+        middle = (low + high) // 2
+        low, high = (low, middle) if keeps_detail(middle / 100) else (middle, high)
+    return 1.0 if high >= 95 else high / 100
+
+
 def _edit(im, opts):
     """(picture, note). The note is empty when nothing had to change."""
     Image = _pil()
     notes = []
+    if opts.crop:
+        left, top, right, bottom = opts.crop
+        box = (round(left * im.width), round(top * im.height), round(right * im.width), round(bottom * im.height))
+        if box != (0, 0, *im.size) and box[2] > box[0] and box[3] > box[1]:
+            im = im.crop(box)
+            notes.append("cropped")
     if opts.rotate % 360:
         turn = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
                 270: Image.Transpose.ROTATE_90}[opts.rotate % 360]
@@ -547,7 +732,21 @@ def _edit(im, opts):
         if cut.size != im.size:
             im = cut
             notes.append("trimmed")
-    scale = min(1.0, opts.max_width / im.width if opts.max_width else 1.0,
+    if opts.mirror:
+        im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if opts.flip:
+        im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    if opts.mirror or opts.flip:
+        notes.append("mirrored")
+    if opts.shape:
+        wide, high = opts.shape
+        width = max(1, round((im.width * im.height * wide / high) ** 0.5))
+        size = (width, max(1, round(width * high / wide)))
+        if abs(im.width * high / (im.height * wide) - 1) > 0.005:
+            im = im.resize(size, Image.Resampling.LANCZOS)
+            notes.append(f"stretched to {wide:g}:{high:g}")
+    smart = _smart_scale(im) if opts.smart_resize else 1.0
+    scale = min(smart, opts.max_width / im.width if opts.max_width else 1.0,
                 opts.max_height / im.height if opts.max_height else 1.0)
     if scale < 1.0:
         im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.Resampling.LANCZOS)
@@ -590,7 +789,7 @@ def process_image(data: bytes, name: str, opts: Options) -> ImageResult:
     except Image.DecompressionBombError as e:
         raise CompressorError("The image is too large to open safely.") from e
     except Exception as e:
-        raise CompressorError(f"This image can't be read ({type(e).__name__}).") from e
+        raise CompressorError("This image can't be read. It may be damaged.") from e
 
     unchanged = ImageResult(data, ext, "Already as small as it gets", False)
     if original_mode in ("CMYK", "YCCK", "LAB") and _has_other_profile(icc):
@@ -636,6 +835,13 @@ def process_image(data: bytes, name: str, opts: Options) -> ImageResult:
     def add_png():
         # oxipng is slow and WebP usually wins, so it only runs when PNG is close.
         unedited = source == "png" and not edited
+        if unedited and not choices and _oxipng() is not None:      # it does all that _encode_png does
+            repacked = _repack_png(data, opts.effort, opts.keep_metadata)
+            if repacked and _same_pixels(im, repacked):
+                return add(repacked, "png", "Lossless PNG")
+        # WebP is always smaller unless a page has very few colours.
+        if choices and opts.effort != "max" and im.convert("RGB").getcolors(16) is None:
+            return
         encoded = _encode_png(im, extra)
         if choices and len(encoded) > min(len(c[0]) for c in choices) * (1.3 if opts.effort == "max" else 1.15):
             return
@@ -644,17 +850,21 @@ def process_image(data: bytes, name: str, opts: Options) -> ImageResult:
                 add(candidate, "png", "Lossless PNG")
 
     def add_lossless(for_formats):
-        for fmt in sorted(for_formats, key=lambda f: f == "png"):
+        # A JPEG's own format first: it tells how small the others have to be.
+        for fmt in sorted(for_formats, key=lambda f: (f == "png", f != "jpeg")):
             if fmt == "png":
                 add_png()
             elif fmt == "jpeg":
                 if source == "jpeg" and not edited:
                     repacked = _repack_jpeg(data, opts.keep_metadata or turned, "icc_profile" in extra)
-                    with Image.open(io.BytesIO(data)) as before:
-                        if repacked and _same_pixels(before, repacked):
-                            add(repacked, fmt, "Lossless JPEG")
+                    if repacked and (_same_pixels(im, repacked) if im.mode in ("L", "RGB") and not turned
+                                     else _same_file_pixels(data, repacked)):
+                        add(repacked, fmt, "Lossless JPEG")
             elif fmt == "webp" and source == "webp" and lossy_source and not edited:
                 continue                # its lossless copy is always bigger
+            elif (fmt == "webp" and lossy_source and choices and opts.effort != "max" and not edited
+                  and _far_bigger(im, min(len(c[0]) for c in choices))):
+                continue
             elif fmt == "jxl" and source == "jpeg" and not edited and not turned:
                 add(_jxl_from_jpeg(data, im, opts.effort), fmt, "Lossless JPEG XL")
             else:
@@ -708,7 +918,8 @@ def process_image(data: bytes, name: str, opts: Options) -> ImageResult:
         if len(encoded) >= len(data) or len(encoded) > len(data) * (100 - opts.min_saving) / 100:
             return unchanged
     keep_ext = ext if fmt == "jpeg" and ext in (".jpg", ".jpeg") else EXT_FOR[fmt]
-    return ImageResult(encoded, keep_ext, f"{how} ({note})" if note else how, True)
+    tried = tuple(sorted(((c[2], len(c[0])) for c in choices), key=lambda t: t[1]))
+    return ImageResult(encoded, keep_ext, f"{how} ({note})" if note else how, True, tried)
 
 
 def replace_how(result, how):
@@ -759,7 +970,7 @@ def _process_animation(im, data, ext, opts) -> ImageResult:
     is kept, or the file is left alone."""
     Image = _pil()
     alone = ImageResult(data, ext, "Animation left as it is", False)
-    if opts.fmt not in ("best", "webp") or opts.rotate or opts.trim or opts.max_width or opts.max_height:
+    if opts.fmt not in ("best", "webp") or opts.edits:
         return alone
     if im.width * im.height * im.n_frames > 400_000_000 or max(im.size) > WEBP_MAX_SIDE:
         return alone
@@ -952,21 +1163,40 @@ _COPY_AGE_LIMIT = 7 * 24 * 3600
 _LOCATION_TAG = re.compile(r"#sent=([0-9a-f]{32})\.(\d+)$")
 
 
+def _archive_kind(path) -> str:
+    """"zip", "packed" (rar or 7z, which need 7-Zip) or "" - by content, not by name."""
+    with open(path, "rb") as f:
+        head = f.read(6)
+    if head[:4] == b"PK\x03\x04":
+        return "zip"
+    return "packed" if head == b"7z\xbc\xaf\x27\x1c" or head == b"Rar!\x1a\x07" else ""
+
+
+def _copy_name(source) -> str:
+    """Copies are always zips, so a cbr or cb7 is sent under a cbz name."""
+    source = Path(source)
+    return source.name if source.suffix.lower() in (".cbz", ".zip") else source.stem + ".cbz"
+
+
 def make_upload_copy(source, folder, progress=None, stop=None) -> Path | None:
-    """A copy of the archive with MangaDot's compression, in its own folder under
-    `folder` and with the same file name. None means: upload the original (not a
-    zip, no saving, or any problem). Raises Stopped when stop() turns true."""
+    """A cbz copy of the comic with MangaDot's compression, in its own folder under
+    `folder`. None means: upload the original (no saving, a rar or 7z without
+    7-Zip, or any problem). Raises Stopped when stop() turns true."""
     source, folder = Path(source), Path(folder)
     if not available():
         return None
     home = folder / uuid.uuid4().hex
     try:
-        with open(source, "rb") as f:
-            if f.read(4) != b"PK\x03\x04":
-                return None
+        kind = _archive_kind(source)
+        if not kind or (kind == "packed" and _find_7z() is None):
+            return None
         home.mkdir(parents=True)
-        copy = home / source.name
-        _pages, changed = _rewrite_zip(source, copy, mangadot_page, progress, stop)
+        copy, zipped, work = home / _copy_name(source), source, home / "unpacked"
+        if kind == "packed":
+            work.mkdir()
+            zipped = _to_zip(source, work, stop)
+        _pages, changed = _rewrite_zip(zipped, copy, mangadot_page, progress, stop)
+        _remove_folder(work)
         if changed and copy.stat().st_size < source.stat().st_size:
             return copy
     except Stopped:
@@ -1013,7 +1243,7 @@ def copy_for_location(location, source, folder):
     tag = _LOCATION_TAG.search(location or "")
     if not tag:
         return True, None
-    copy = Path(folder) / tag.group(1) / Path(source).name
+    copy = Path(folder) / tag.group(1) / _copy_name(source)
     try:
         if copy.stat().st_size == int(tag.group(2)):
             return True, copy
@@ -1079,7 +1309,11 @@ def _find_7z():
     return None
 
 
-def _to_zip(source: Path, work: Path) -> Path:
+def has_7zip() -> bool:
+    return _find_7z() is not None
+
+
+def _to_zip(source: Path, work: Path, stop=None) -> Path:
     """A 7z or RAR comic repacked as a plain zip in the work folder."""
     exe = _find_7z()
     if exe is None:
@@ -1087,16 +1321,40 @@ def _to_zip(source: Path, work: Path) -> Path:
     out = work / "unpacked"
     out.mkdir()
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    done = subprocess.run([exe, "x", "-y", "-p", f"-o{out}", "--", str(source)], capture_output=True,
-                          stdin=subprocess.DEVNULL, timeout=1800, check=False, **flags)
-    if done.returncode != 0:
+    unpacking = subprocess.Popen([exe, "x", "-y", "-p", f"-o{out}", "--", str(source)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
+    try:
+        while True:
+            try:
+                code = unpacking.wait(0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if stop is not None and stop():
+                    raise Stopped from None
+    finally:
+        if unpacking.poll() is None:
+            unpacking.kill()
+            unpacking.wait()
+    if code != 0:
         raise CompressorError("7-Zip could not open this archive.")
-    packed = work / "repacked.zip"
-    with zipfile.ZipFile(packed, "w", strict_timestamps=False) as z:
-        for path in sorted(out.rglob("*")):
+    return _pack(out, sorted(out.rglob("*")), work / "repacked.zip", stop)
+
+
+def _pack(folder: Path, files, target: Path, stop=None) -> Path:
+    with zipfile.ZipFile(target, "w", strict_timestamps=False) as z:
+        for path in files:
+            if stop is not None and stop():
+                raise Stopped
             if path.is_file() and not path.is_symlink():
-                z.write(path, path.relative_to(out).as_posix())
-    return packed
+                z.write(path, path.relative_to(folder).as_posix())
+    return target
+
+
+def _folder_pages(folder) -> list[Path]:
+    """The images directly in a folder, with 2 before 10."""
+    def order(path):
+        return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", path.name.lower())]
+    return sorted((p for p in Path(folder).iterdir() if p.is_file() and _is_image(p.name)), key=order)
 
 
 def _free_name(folder: Path, stem: str, ext: str) -> Path:
@@ -1110,9 +1368,13 @@ def _free_name(folder: Path, stem: str, ext: str) -> Path:
 
 def _process_archive(source: Path, made: Path, opts, progress, stop, work):
     """Writes the compressed comic to `made`. Returns (pages, changed, note)."""
-    with open(source, "rb") as f:
-        is_zip = f.read(2) == b"PK"
-    zipped = source if is_zip else _to_zip(source, work)
+    if source.is_dir():
+        notes = [p for p in source.iterdir() if p.name.lower() == "comicinfo.xml"]
+        zipped = _pack(source, _folder_pages(source) + notes, work / "folder.zip", stop)
+    else:
+        with open(source, "rb") as f:
+            is_zip = f.read(2) == b"PK"
+        zipped = source if is_zip else _to_zip(source, work, stop)
     failed = []
 
     def with_options(page_opts):
@@ -1148,57 +1410,125 @@ def _process_archive(source: Path, made: Path, opts, progress, stop, work):
     return pages, changed, "", failed
 
 
-def process_file(source, opts: Options, out_dir=None, progress=None, stop=None) -> FileResult:
+def recycle(path: Path):
+    """Moves a file to the Recycle Bin (Windows) or the Trash. Raises OSError when it can't."""
+    path = Path(os.path.abspath(path))
+    if os.name != "nt":
+        command = (["osascript", "-e", "on run a", "-e", 'tell application "Finder" to delete (POSIX file (item 1 of a))',
+                    "-e", "end run", str(path)] if sys.platform == "darwin" else ["gio", "trash", "--", str(path)])
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        if done.returncode or path.exists():
+            raise OSError("The original could not be moved to the Trash.")
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Operation(ctypes.Structure):
+        _fields_ = [("window", wintypes.HWND), ("action", wintypes.UINT), ("source", wintypes.LPCWSTR),
+                    ("target", wintypes.LPCWSTR), ("flags", ctypes.c_ushort), ("aborted", wintypes.BOOL),
+                    ("names", ctypes.c_void_p), ("title", wintypes.LPCWSTR)]
+
+    # Delete, with "allow undo", and without windows. Windows still asks when the file
+    # would be gone for good (0x4000), as on a network drive or with the bin turned off.
+    names = ctypes.create_unicode_buffer(str(path) + "\0")       # the list ends with two zeros
+    operation = Operation(None, 3, ctypes.cast(names, wintypes.LPCWSTR), None, 0x40 | 0x10 | 0x4 | 0x400 | 0x4000, False, None, None)
+    code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
+    if code or operation.aborted or path.exists():
+        raise PermissionError(f"The original could not be moved to the Recycle Bin ({code}).")
+
+
+def _put(made: Path, source: Path, out_dir, ext, replace_original) -> Path:
+    """Moves a finished file to where it belongs and returns its new path. An original
+    only goes to the Recycle Bin once its replacement is complete and beside it."""
+    folder = source.parent if replace_original else out_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = folder / f".{uuid.uuid4().hex}.part"
+    only_copy = False
+    try:
+        shutil.move(made, partial)
+        if replace_original and source.suffix.lower() == ext:
+            recycle(source)
+            only_copy = True
+            for wait in (0.1, 0.4, 1, 0):       # a virus scanner can hold a new file for a moment
+                try:
+                    os.replace(partial, source)
+                    return source
+                except OSError:
+                    time.sleep(wait)
+            raise CompressorError(f"The original is in the Recycle Bin, and its replacement is still called {partial.name}")
+        target = _free_name(folder, source.name if source.is_dir() else source.stem, ext)
+        os.replace(partial, target)
+    finally:
+        if not only_copy:
+            partial.unlink(missing_ok=True)
+    if replace_original:
+        try:
+            recycle(source)
+        except OSError:
+            target.unlink(missing_ok=True)      # still in use: keep the original only
+            raise
+    return target
+
+
+def process_file(source, opts: Options, out_dir=None, progress=None, stop=None,
+                 replace_original=False) -> FileResult:
     """Compresses or converts one image or comic into out_dir (default: a
-    "compressed" folder beside it). The source is never changed and nothing is
-    overwritten. No output is written when there is nothing to gain."""
+    "compressed" folder beside it), or a folder of images into a cbz. No output is
+    written when there is nothing to gain.
+
+    The source is never changed and nothing is overwritten, unless
+    replace_original is set: then the result takes the source's place. A folder of
+    images is never removed."""
     source = Path(source)
+    is_folder = source.is_dir()
+    replace_original = replace_original and not is_folder
     out_dir = Path(out_dir) if out_dir else source.parent / "compressed"
     before = 0
     try:
-        before = source.stat().st_size
         ext = source.suffix.lower()
+        before = sum(p.stat().st_size for p in _folder_pages(source)) if is_folder else source.stat().st_size
         if stop is not None and stop():
             raise Stopped
-        if ext in ARCHIVE_EXTS:
-            with tempfile.TemporaryDirectory(prefix="mangadot_compress_") as tmp:
-                made = Path(tmp) / "made.cbz"
+        with tempfile.TemporaryDirectory(prefix="mangadot_compress_") as tmp:
+            made = Path(tmp) / "made"
+            if is_folder or ext in ARCHIVE_EXTS:
                 pages, changed, note, failed = _process_archive(source, made, opts, progress, stop, Path(tmp))
                 after = made.stat().st_size
-                converted = opts.allow_bigger or opts.max_width or opts.max_height or opts.rotate or opts.trim
+                converted = is_folder or opts.allow_bigger or opts.edits
+                if not pages:
+                    raise CompressorError("There are no images in it.")
                 if failed and len(failed) == pages:
                     raise CompressorError(failed[0])
-                if not changed or (after >= before and not converted):
+                if not is_folder and (not changed or (after >= before and not converted)):
                     return FileResult(source, None, before, before, "Already as small as it gets", pages=pages)
-                out_dir.mkdir(parents=True, exist_ok=True)
-                target = _free_name(out_dir, source.stem, ".zip" if ext == ".zip" else ".cbz")
-                shutil.move(made, target)
-            how = note or f"{changed} of {pages} pages changed"
-            if failed:
-                how += f", {len(failed)} could not be processed"
-            return FileResult(source, target, before, after, how, pages=pages, pages_changed=changed)
-        if ext not in IMAGE_EXTS:
-            raise CompressorError("Not an image or comic archive.")
-        result = _pool().submit(process_image, source.read_bytes(), source.name, opts).result()
-        if progress is not None:
-            progress(1, 1)
-        if not result.changed:
-            return FileResult(source, None, before, before, result.how, pages=1)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        target = _free_name(out_dir, source.stem, result.ext)
-        partial = target.with_name(f".{uuid.uuid4().hex}.part")
-        try:
-            partial.write_bytes(result.data)
-            os.replace(partial, target)
-        finally:
-            partial.unlink(missing_ok=True)
-        return FileResult(source, target, before, len(result.data), result.how, pages=1, pages_changed=1)
+                if replace_original:
+                    with zipfile.ZipFile(made) as z:
+                        if z.testzip() is not None:
+                            raise CompressorError("The new file came out damaged, so the original was kept.")
+                target = _put(made, source, out_dir, ".zip" if ext == ".zip" else ".cbz", replace_original)
+                how = note or f"{changed} of {pages} pages changed"
+                if failed:
+                    how += f", {len(failed)} could not be processed"
+                return FileResult(source, target, before, after, how, pages=pages, pages_changed=changed)
+            if ext not in IMAGE_EXTS:
+                raise CompressorError("Not an image or comic archive.")
+            result = _pool().submit(process_image, source.read_bytes(), source.name, opts).result()
+            if progress is not None:
+                progress(1, 1)
+            if not result.changed:
+                return FileResult(source, None, before, before, result.how, pages=1)
+            made.write_bytes(result.data)
+            target = _put(made, source, out_dir, result.ext, replace_original)
+            return FileResult(source, target, before, len(result.data), result.how, pages=1, pages_changed=1,
+                              tried=result.tried)
     except Stopped:
         raise
     except CompressorError as e:
         return FileResult(source, None, before, before, "", error=str(e))
     except zipfile.BadZipFile:
         return FileResult(source, None, before, before, "", error="This archive is damaged.")
+    except PermissionError:
+        return FileResult(source, None, before, before, "", error="The file or folder is in use or write-protected.")
     except Exception as e:
         logger.exception("compressing %s failed", source)
         return FileResult(source, None, before, before, "", error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -1207,6 +1537,8 @@ def process_file(source, opts: Options, out_dir=None, progress=None, stop=None) 
 def list_pages(path) -> list[str]:
     """The names of a comic's pages, in archive order; [""] for a single image."""
     path = Path(path)
+    if path.is_dir():
+        return [p.name for p in _folder_pages(path)]
     if path.suffix.lower() not in ARCHIVE_EXTS:
         return [""]
     try:
@@ -1220,7 +1552,9 @@ def load_page(path, page=""):
     """(picture, size in bytes) of one page, turned the right way up."""
     from PIL import ImageOps
     try:
-        if page:
+        if page and Path(path).is_dir():
+            data = (Path(path) / page).read_bytes()
+        elif page:
             with zipfile.ZipFile(path) as z:
                 data = z.read(page)
         else:
@@ -1230,6 +1564,50 @@ def load_page(path, page=""):
             return _plain(ImageOps.exif_transpose(im)), len(data)
     except Exception as e:
         raise CompressorError(f"This page can't be shown ({type(e).__name__}).") from e
+
+
+def thumbnail(path, size):
+    """A small picture of an image, or of the first page of a comic or folder. None when
+    there is none, or when it would take unpacking a rar or 7z."""
+    from PIL import ImageOps
+    try:
+        path, page = Path(path), ""
+        if path.is_dir() or path.suffix.lower() in ARCHIVE_EXTS:
+            pages = list_pages(path)
+            page = min(pages) if pages and not path.is_dir() else pages[0] if pages else None
+            if page is None:
+                return None
+        if page and not path.is_dir():
+            with zipfile.ZipFile(path) as z:
+                data = z.read(page)
+        else:
+            data = (path / page if page else path).read_bytes()
+        with _pil().open(io.BytesIO(data)) as im:
+            im.draft("RGB", (size * 2, size * 2))       # JPEG: decode it small, much faster
+            im.thumbnail((size * 2, size * 2), _pil().Resampling.BOX)
+            small = ImageOps.exif_transpose(im).convert("RGBA")
+        small.thumbnail((size, size), _pil().Resampling.LANCZOS)
+        return small
+    except Exception:
+        return None
+
+
+def change_map(a, b):
+    """Where two same-size pictures differ: the first one dimmed, changes in red. Small
+    differences are made stronger, or nobody would see them."""
+    from PIL import ImageChops
+    Image = _pil()
+    a, b = a.convert("RGB"), b.convert("RGB")
+    red, green, blue = ImageChops.difference(a, b).split()
+    most = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    dimmed = a.convert("L").point(lambda v: 40 + v * 90 // 255).convert("RGB")
+    strength = most.point(lambda v: 0 if v == 0 else min(255, 15 + v * 12))
+    return Image.composite(Image.new("RGB", a.size, (255, 60, 60)), dimmed, strength)
+
+
+def comic_as_zip(path, work) -> Path:
+    """The comic itself, or a zip copy in the folder `work` when it is a rar or 7z."""
+    return _to_zip(Path(path), Path(work)) if _archive_kind(path) == "packed" else Path(path)
 
 
 def find_files(paths) -> list[Path]:
@@ -1247,6 +1625,18 @@ def find_files(paths) -> list[Path]:
             if p.is_file() and p.suffix.lower() in IMAGE_EXTS + ARCHIVE_EXTS and key not in seen:
                 seen.add(key)
                 found.append(p)
+    return found
+
+
+def find_image_folders(paths) -> list[Path]:
+    """The folders in `paths`, searched all the way down, that have images in them."""
+    found = []
+    for path in map(Path, paths):
+        if path.is_dir():
+            for folder in (path, *sorted(p for p in path.rglob("*") if p.is_dir())):
+                if "compressed" not in (part.lower() for part in folder.relative_to(path).parts) \
+                        and folder not in found and _folder_pages(folder):
+                    found.append(folder)
     return found
 
 
@@ -1271,6 +1661,27 @@ def _percent(text) -> int:
     return value
 
 
+def _crop(text) -> tuple:
+    """"5,10,5,10" cuts 5% off the left and right and 10% off the top and bottom."""
+    try:
+        left, top, right, bottom = (float(part) / 100 for part in text.split(","))
+        if min(left, top, right, bottom) >= 0 and left + right < 1 and top + bottom < 1:
+            return left, top, 1 - right, 1 - bottom
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("use four percentages, such as 5,0,5,0 (left, top, right, bottom)")
+
+
+def parse_shape(text) -> tuple:
+    """"2:3" as (2, 3); () for an empty text. Raises ValueError for anything else."""
+    if not text.strip():
+        return ()
+    wide, high = (float(part) for part in text.split(":"))
+    if not (0 < wide < 1e5 and 0 < high < 1e5 and 0.02 <= wide / high <= 50):
+        raise ValueError("The shape must be like 2:3.")
+    return wide, high
+
+
 def _pixels(text) -> int:
     value = int(text)
     if value < 0:
@@ -1280,7 +1691,7 @@ def _pixels(text) -> int:
 
 def main(argv=None, prog=None) -> int:
     parser = argparse.ArgumentParser(
-        prog=prog, description="Compress or convert images and comics. Originals are never changed.")
+        prog=prog, description="Compress or convert images and comics. Originals are kept unless you use --replace.")
     parser.add_argument("paths", nargs="+", help="images, comics (cbz, zip, cb7, cbr, 7z, rar) or folders")
     how = parser.add_mutually_exclusive_group()
     how.add_argument("--lossless", action="store_true", help="identical pixels, as small as possible (default)")
@@ -1291,6 +1702,11 @@ def main(argv=None, prog=None) -> int:
     parser.add_argument("--effort", choices=("fast", "normal", "max"), default="normal")
     parser.add_argument("--max-width", type=_pixels, default=0, metavar="PX")
     parser.add_argument("--max-height", type=_pixels, default=0, metavar="PX")
+    parser.add_argument("--smart-resize", action="store_true", help="shrink images to the size their own detail needs")
+    parser.add_argument("--crop", type=_crop, default=(), metavar="L,T,R,B", help="percent to cut off each side")
+    parser.add_argument("--stretch", type=parse_shape, default=(), metavar="W:H", help="stretch to a shape such as 2:3")
+    parser.add_argument("--mirror", action="store_true", help="swap left and right")
+    parser.add_argument("--flip", action="store_true", help="swap top and bottom")
     parser.add_argument("--rotate", type=int, choices=(0, 90, 180, 270), default=0)
     parser.add_argument("--trim", action="store_true", help="cut plain borders off")
     parser.add_argument("--shades", type=int, choices=(0, 4, 8, 16), default=0, help="grey levels on B&W pages")
@@ -1298,7 +1714,14 @@ def main(argv=None, prog=None) -> int:
     parser.add_argument("--min-saving", type=_percent, default=0, metavar="PERCENT")
     parser.add_argument("--allow-bigger", action="store_true", help="convert even when the new file is larger")
     parser.add_argument("--out", metavar="DIR", help='default: a "compressed" folder beside each file')
+    parser.add_argument("--pack", action="store_true", help="turn each folder of images into one cbz")
+    parser.add_argument("--replace", action="store_true", help="put the results in place of the originals, which go to the Recycle Bin (asks first)")
+    parser.add_argument("--yes", action="store_true", help="don't ask before --replace")
     args = parser.parse_args(argv)
+    if args.replace and args.out:
+        parser.error("--replace and --out can't be used together")
+    if args.replace and args.pack:
+        parser.error("--replace and --pack can't be used together: folders are never removed")
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(AttributeError, ValueError):
             stream.reconfigure(errors="replace")
@@ -1306,18 +1729,27 @@ def main(argv=None, prog=None) -> int:
     mode = "visual" if args.visual else "quality" if args.quality is not None else "target" if args.target else "lossless"
     opts = Options(mode=mode, fmt=args.format, quality=max(1, args.quality or 82), target_bytes=args.target or 0,
                    effort=args.effort, max_width=args.max_width, max_height=args.max_height, rotate=args.rotate,
+                   smart_resize=args.smart_resize, crop=args.crop, shape=args.stretch, mirror=args.mirror, flip=args.flip,
                    trim=args.trim, bw_shades=args.shades, keep_metadata=args.keep_metadata,
                    min_saving=args.min_saving, allow_bigger=args.allow_bigger)
     if not available():
         print("Pillow is not installed. Run: pip install Pillow")
         return 1
-    files = find_files(args.paths)
+    files = find_image_folders(args.paths) if args.pack else find_files(args.paths)
     if not files:
-        print("No images or comics found.")
+        print("No folders with images found." if args.pack else "No images or comics found.")
         return 1
+    if args.replace and not args.yes:
+        try:
+            answer = input(f"This replaces {len(files)} original file(s). The originals go to the Recycle Bin. Continue? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing was changed.")
+            return 1
     before = after = errors = 0
     for path in files:
-        result = process_file(path, opts, args.out)
+        result = process_file(path, opts, args.out, replace_original=args.replace)
         before += result.before
         after += result.after
         errors += bool(result.error)
@@ -1333,4 +1765,4 @@ def main(argv=None, prog=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(png_helper() if sys.argv[1:] == [HELPER_FLAG] else main())

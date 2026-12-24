@@ -1,19 +1,19 @@
 """A refused request must not end an upload run while the login still works,
-and the optimizer must always hand control back.
+and one broken archive must not end an --optimize run.
 
 Uploads run through the real engines against a local HTTP server; nothing
 reaches mangadot.net.
 """
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import threading
 import unittest
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -25,7 +25,7 @@ sys.path.insert(1, str(APP_BUNDLE.parent))
 # "discover -s tests" skips the package's __init__, which keeps garbage collection
 # off worker threads (it can free Qt widgets there and crash). Load it explicitly.
 import tests  # noqa: F401
-from mangadot_app import net, optimizer, uploader
+from mangadot_app import net, uploader
 try:
     import mangadot as cli_mod
 except ImportError:
@@ -206,69 +206,23 @@ class TestRefusedRequestsDuringUpload(unittest.TestCase):
         self.assertEqual((guard.thread_limit(39), guard.thread_limit(2)), (4, 2))
 
 
-class TestOptimizer(unittest.TestCase):
-    def _optimizers(self):
-        for mod in (optimizer, cli_mod):
-            if mod is not None:
-                with self.subTest(module=mod.__name__):
-                    yield mod
-
-    def _archive(self, members):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = os.path.join(tmp.name, "a.cbz")
-        with zipfile.ZipFile(path, "w") as z:
-            for name in members:
-                z.writestr(name, b"page " * 200)
-        return path
-
-    def test_chained_copy_after_an_optimized_file(self):
+@unittest.skipIf(cli_mod is None, "the CLI's packages are not installed")
+class TestCliOptimizer(unittest.TestCase):
+    def test_one_broken_archive_does_not_end_the_run(self):
         with tempfile.TemporaryDirectory() as d:
-            for n in ("a.cbz", "b.cbz"):
-                Path(d, n).write_bytes(b"x")
-            out = optimizer.handle_chained_unoptimized_files(
-                d, [{"filename": "a.cbz"}, {"filename": "b.cbz", "skipped": True}], False)
-            self.assertEqual(os.listdir(out), ["b.cbz"])
+            for name in ("a.cbz", "b.cbz"):
+                Path(d, name).write_bytes(b"x")
+            seen = []
 
-    def test_worker_finishes_when_an_archive_raises(self):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from mangadot_app.gui.optimizer_progress_screen import _OptimizationWorker
-        worker = _OptimizationWorker(os.path.dirname(self._archive(["1.jpg"])), "chained", False, False, True, 85, 80, 1)
-        finished = []
-        worker.finished.connect(lambda d, res, e: finished.append(res))
-        with patch.object(optimizer, "ensure_optimizer_deps"), \
-                patch.object(optimizer, "optimize_cbz", side_effect=RuntimeError("password required")):
-            worker.run()
-        self.assertIn("password required", finished[0][0]["error"])
+            def broken(path, *_args):
+                seen.append(os.path.basename(path))
+                raise RuntimeError("password required")
 
-    def test_pingo_short_names_in_groups_and_exit_code_1_is_success(self):
-        members = ["../evil.jpg", "C:/evil.jpg", "a:b?.png", "info.xml"] + [f"{'x' * 60}/{i:04d}_{'y' * 60}.jpg" for i in range(1200)]
-        for mod in self._optimizers():
-            path, runs = self._archive(members), []
-
-            def fake_run(cmd, cwd=None, **kw):
-                pages = [a for a in cmd[1:] if not a.startswith("-")]
-                runs.append(len(pages))
-                self.assertLess(len(" ".join(cmd)), 32000)
-                for page in pages:
-                    self.assertEqual(os.path.basename(page), page)
-                    Path(cwd, page).write_bytes(b"s")
-                return SimpleNamespace(returncode=1, stdout="", stderr="")
-
-            with patch.object(mod.subprocess, "run", side_effect=fake_run):
-                res = mod.optimize_cbz_pingo(path, "pingo.exe", replace=True)
-            self.assertNotIn("error", res)
-            self.assertNotIn("skipped", res)
-            self.assertEqual(sum(runs), 1203)
-            with zipfile.ZipFile(path) as z:
-                self.assertEqual(len(z.namelist()), len(members))
-                self.assertEqual(z.read("info.xml"), b"page " * 200)
-
-    def test_pingo_crash_is_an_error_not_a_skip(self):
-        for mod in self._optimizers():
-            path = self._archive(["1.jpg"])
-            with patch.object(mod.subprocess, "run", return_value=SimpleNamespace(returncode=3221225477, stdout="", stderr="")):
-                self.assertIn("crashed", mod.optimize_cbz_pingo(path, "pingo.exe").get("error", ""))
+            with patch.object(cli_mod, "optimize_cbz", side_effect=broken), patch.object(cli_mod, "_ensure_optimizer_deps"), \
+                    patch("builtins.input", return_value=""), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
+                cli_mod.run_optimize(d)
+            self.assertEqual(sorted(seen), ["a.cbz", "b.cbz"])
 
 
 if __name__ == "__main__":

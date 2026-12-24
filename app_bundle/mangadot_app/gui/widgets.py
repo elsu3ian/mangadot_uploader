@@ -354,7 +354,7 @@ def choice_tile(text, glyph=None, subtitle=None):
 
 
 _HEADING_GLYPHS = (("sign in", "person"), ("before we start", "settings"), ("credit", "people"),
-                   ("history", "history"), ("optimiz", "speed"), ("preview", "list"), ("review", "list"),
+                   ("history", "history"), ("preview", "list"), ("review", "list"),
                    ("uploading", "upload"), ("finished", "check"), ("choose what", "library"),
                    ("choose", "select_all"), ("select", "select_all"))
 

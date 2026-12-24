@@ -151,7 +151,7 @@ class ReleaseToolTest(unittest.TestCase):
 class ThisRepositoryTest(unittest.TestCase):
     def test_every_program_file_passes_the_updaters_rules(self):
         names = release.program_files()
-        for needed in ("app_bundle/main.py", "app_bundle/pingo.exe", "app_bundle/mangadot_app/update_helper.py",
+        for needed in ("app_bundle/main.py", "app_bundle/mangadot_app/update_helper.py",
                        "Start MangaDot GUI.bat", "Run MangaDot Uploader.bat", "Setup_Runtime.bat", "CHANGELOG.md"):
             self.assertIn(needed, names)
         self.assertFalse([n for n in names if "tests/" in n or n.startswith(("tools/", "docs/", "chapters/"))])

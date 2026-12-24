@@ -44,7 +44,6 @@ class StartupSettingsDialogTest(unittest.TestCase):
         dlg.dry_run_button.click()
 
         self.assertEqual(dlg.launch_mode, "dry_run")
-        self.assertEqual(dlg.opt_mode, "disabled")
         self.assertEqual(confirmed, [True])
         self.assertEqual(finished, [])
         dlg.close()

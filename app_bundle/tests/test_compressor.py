@@ -7,6 +7,7 @@ import contextlib
 import io
 import os
 import random
+import subprocess
 import sys
 import tempfile
 import threading
@@ -26,11 +27,20 @@ sys.path.insert(1, str(APP_BUNDLE.parent))
 
 from mangadot_app import compressor as c
 from mangadot_app import config as config_mod
-from mangadot_app import optimizer, uploader
+from mangadot_app import uploader
 try:
     import mangadot as cli_mod
 except ImportError:
     cli_mod = None
+
+
+def setUpModule():
+    """Files that get replaced go to a folder here, not to the real Recycle Bin."""
+    bin_folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(bin_folder.cleanup)
+    fake = patch.object(c, "recycle", side_effect=lambda path: os.replace(path, Path(bin_folder.name, os.urandom(8).hex())))
+    fake.start()
+    unittest.addModuleCleanup(fake.stop)
 
 
 def save(im, fmt, **kwargs):
@@ -85,6 +95,19 @@ def make_zip(path, entries):
 def read_zip(source):
     with zipfile.ZipFile(source) as z:
         return {i.filename: z.read(i) for i in z.infolist()}
+
+
+needs_7zip = unittest.skipUnless(c.has_7zip(), "7-Zip is not installed")
+
+
+def make_7z(path, entries):
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, data in entries.items():
+            file = Path(tmp, name)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+        subprocess.run([c._find_7z(), "a", "-t7z", "-mx1", str(path), "."], cwd=tmp, check=True, capture_output=True)
+    return Path(path)
 
 
 class MangaDotPageTest(unittest.TestCase):
@@ -201,6 +224,22 @@ class UploadCopyTest(unittest.TestCase):
             c.make_upload_copy(source, self.copies, stop=lambda: True)
         self.assertEqual(list(self.copies.iterdir()), [])
 
+    @needs_7zip
+    def test_a_7z_becomes_a_compressed_cbz(self):
+        source = make_7z(self.tmp / "Ch 2.cb7", {"p/10.png": save(colour_page(), "PNG"), "p/2.png": save(bw_page(), "PNG"),
+                                                 "ComicInfo.xml": b"<x/>"})
+        before = source.read_bytes()
+        copy = c.make_upload_copy(source, self.copies)
+        self.assertEqual(copy.name, "Ch 2.cbz")
+        self.assertEqual(sorted(read_zip(copy)), ["ComicInfo.xml", "p/10.webp", "p/2.webp"])
+        self.assertEqual([p.name for p in copy.parent.iterdir()], ["Ch 2.cbz"])     # nothing unpacked is left
+        self.assertEqual(source.read_bytes(), before)
+        with self.assertRaises(c.Stopped):
+            c.make_upload_copy(source, self.tmp / "stopped", stop=lambda: True)
+        self.assertEqual(list((self.tmp / "stopped").iterdir()), [])
+        with patch.object(c, "_find_7z", return_value=None):
+            self.assertIsNone(c.make_upload_copy(source, self.copies))
+
     def test_only_old_copies_are_removed(self):
         for name in ("a" * 32, "b" * 32, "mine"):
             (self.copies / name).mkdir(parents=True)
@@ -298,12 +337,49 @@ class ProcessImageTest(unittest.TestCase):
         shades = c.process_image(save(bw_page(), "PNG"), "a.png", c.Options(bw_shades=4)).data
         self.assertLessEqual(len(load(shades).convert("L").getcolors()), 4)
 
+    def test_crop_mirror_and_stretch(self):
+        page = colour_page()
+        data = save(page, "PNG")
+
+        def made(**options):
+            return load(c.process_image(data, "a.png", c.Options(**options)).data).convert("RGB")
+
+        box = (24, 32, 216, 288)
+        self.assertEqual(made(crop=(0.1, 0.1, 0.9, 0.9)).tobytes(), page.crop(box).tobytes())
+        self.assertEqual(made(mirror=True).tobytes(), page.transpose(Image.Transpose.FLIP_LEFT_RIGHT).tobytes())
+        self.assertEqual(made(mirror=True, flip=True).tobytes(), page.transpose(Image.Transpose.ROTATE_180).tobytes())
+        square = made(shape=(1, 1))
+        self.assertEqual(square.width, square.height)
+        self.assertAlmostEqual(square.width * square.height, 240 * 320, delta=600)
+        self.assertEqual(made(shape=(3, 4)).size, (240, 320))   # that is its shape already
+        self.assertEqual((c.parse_shape(" 2:3 "), c.parse_shape("")), ((2, 3), ()))
+        for wrong in ("2", "2:0", "a:b", "1:900", "nan:1"):
+            with self.assertRaises(ValueError):
+                c.parse_shape(wrong)
+
+    def test_smart_resize_only_shrinks_what_has_no_detail(self):
+        page = colour_page((500, 700)).filter(ImageFilter.GaussianBlur(1))
+        enlarged = page.resize((1000, 1400), Image.Resampling.LANCZOS)
+        options = c.Options(smart_resize=True)
+        small = load(c.process_image(save(enlarged, "PNG"), "a.png", options).data)
+        self.assertLess(small.width, 850)
+        self.assertGreaterEqual(c.similarity(enlarged, small.convert("RGB").resize(enlarged.size, Image.Resampling.BICUBIC)), 97)
+        sharp = save(colour_page((500, 700)), "PNG")
+        self.assertEqual(load(c.process_image(sharp, "a.png", options).data).size, (500, 700))
+
+    def test_change_map(self):
+        page = colour_page()
+        other = page.copy()
+        other.putpixel((5, 6), (255, 255, 255))
+        shown = c.change_map(page, other)
+        red = [i for i, (r, g, b) in enumerate(shown.getdata()) if r != g]
+        self.assertEqual(red, [6 * page.width + 5])
+
     def test_animations_keep_every_frame(self):
         with Image.open(io.BytesIO(c.process_image(gif(), "a.gif", c.Options()).data)) as im:
             self.assertEqual(im.n_frames, 3)
         moving = animated_webp()
         self.assertEqual(c.process_image(moving, "a.webp", c.Options(fmt="keep")).data, moving)
-        self.assertEqual(optimizer._optimize_image_bytes(None, None, "a.webp", moving, True, 85, 9, 85), (moving, False))
         if cli_mod is not None:
             self.assertEqual(cli_mod._optimize_image_bytes(None, None, "a.webp", moving, True, 85, 9, 85), (moving, False))
 
@@ -346,6 +422,87 @@ class ProcessFileTest(unittest.TestCase):
             self.assertIsNone(result.output)
         self.assertFalse((self.tmp / "compressed").exists())
 
+    def test_replacing_the_originals(self):
+        page = save(bw_page().convert("RGB"), "PNG")
+        same, changed, taken = (self.tmp / n for n in ("same.png", "changed.png", "taken.png"))
+        for path in (same, changed, taken):
+            path.write_bytes(page)
+        (self.tmp / "taken.webp").write_bytes(b"somebody else's")
+        result = c.process_file(same, c.Options(fmt="keep"), replace_original=True)
+        self.assertEqual((result.output, same.stat().st_size), (same, result.after))
+        self.assertLess(result.after, len(page))
+        self.assertEqual(c.process_file(changed, c.Options(fmt="webp"), replace_original=True).output.name, "changed.webp")
+        self.assertFalse(changed.exists())
+        result = c.process_file(taken, c.Options(fmt="webp"), replace_original=True)
+        self.assertEqual((self.tmp / "taken.webp").read_bytes(), b"somebody else's")
+        self.assertNotEqual(result.output, self.tmp / "taken.webp")
+        self.assertFalse((self.tmp / "compressed").exists())
+
+    def test_the_original_stays_when_it_cannot_be_replaced(self):
+        source = make_zip(self.tmp / "a.cbz", {"1.png": save(colour_page(), "PNG")})
+        before = source.read_bytes()
+        for problem in (patch.object(c.zipfile.ZipFile, "testzip", return_value="1.webp"),
+                        patch.object(c.os, "replace", side_effect=PermissionError)):
+            with problem:
+                result = c.process_file(source, c.Options(), replace_original=True)
+            self.assertTrue(result.error)
+            self.assertEqual(source.read_bytes(), before)
+            self.assertEqual([p.name for p in self.tmp.iterdir()], ["a.cbz"])
+
+    def test_the_result_is_kept_when_only_the_last_rename_fails(self):
+        source = self.tmp / "a.png"
+        source.write_bytes(save(bw_page().convert("RGB"), "PNG"))
+        with patch.object(c, "recycle", side_effect=lambda path: path.unlink()), patch.object(c.time, "sleep"), \
+                patch.object(c.os, "replace", side_effect=PermissionError):
+            result = c.process_file(source, c.Options(fmt="keep"), replace_original=True)
+        left, = self.tmp.iterdir()
+        self.assertIn(left.name, result.error)
+        load(left.read_bytes())
+
+    def test_thumbnails(self):
+        page = save(colour_page(), "PNG")
+        (self.tmp / "a.png").write_bytes(page)
+        (self.tmp / "bad.png").write_bytes(b"broken")
+        comic = make_zip(self.tmp / "c.cbz", {"notes.txt": b"x", "2.png": save(bw_page(), "PNG"), "1.png": page})
+        self.assertEqual(c.thumbnail(self.tmp / "a.png", 64).size, (48, 64))
+        self.assertEqual(c.thumbnail(comic, 64).tobytes(), c.thumbnail(self.tmp / "a.png", 64).tobytes())
+        self.assertIsNotNone(c.thumbnail(self.tmp, 64))
+        self.assertIsNone(c.thumbnail(self.tmp / "bad.png", 64))
+
+    def test_a_folder_of_images_becomes_a_cbz(self):
+        folder = self.tmp / "Ch 3"
+        folder.mkdir()
+        for name in ("10.png", "2.png", "1.png"):
+            (folder / name).write_bytes(save(bw_page(), "PNG"))
+        (folder / "ComicInfo.xml").write_bytes(b"<x/>")
+        self.assertEqual(c.find_image_folders([self.tmp]), [folder])
+        result = c.process_file(folder, c.Options(), replace_original=True)
+        self.assertEqual((result.error, result.output.name, result.pages), ("", "Ch 3.cbz", 3))
+        names = list(read_zip(result.output))
+        self.assertIn("ComicInfo.xml", names)
+        self.assertEqual([n.split(".")[0] for n in names if n != "ComicInfo.xml"], ["1", "2", "10"])
+        self.assertEqual(len(list(folder.iterdir())), 4)        # a folder is never removed
+
+    def test_command_line_pack_and_replace(self):
+        folder = self.tmp / "Ch 4"
+        folder.mkdir()
+        page = save(bw_page().convert("RGB"), "PNG")
+        (folder / "1.png").write_bytes(page)
+
+        def run(*args, answer="n"):
+            with contextlib.redirect_stdout(io.StringIO()), patch("builtins.input", return_value=answer):
+                return c.main([str(folder), *args])
+
+        self.assertEqual(run("--pack"), 0)
+        self.assertTrue((self.tmp / "compressed" / "Ch 4.cbz").is_file())
+        self.assertEqual(run("--replace", "--format", "keep"), 1)
+        self.assertEqual((folder / "1.png").read_bytes(), page)
+        self.assertEqual(run("--replace", "--format", "keep", "--yes"), 0)
+        self.assertLess((folder / "1.png").stat().st_size, len(page))
+        for other in ("--pack", "--out=x"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                run("--replace", other)
+
     def test_command_line(self):
         (self.tmp / "in" / "compressed").mkdir(parents=True)
         page = save(bw_page().convert("RGB"), "PNG")
@@ -354,10 +511,44 @@ class ProcessFileTest(unittest.TestCase):
         self.assertEqual([p.name for p in c.find_files([self.tmp / "in"])], ["a.png"])
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = c.main([str(self.tmp / "in"), "--format", "webp", "--out", str(self.tmp / "out")])
+            c.main([str(self.tmp / "in"), "--crop", "10,0,10,0", "--stretch", "1:1", "--flip", "--out", str(self.tmp / "sq")])
         self.assertEqual(code, 0)
+        made, = (self.tmp / "sq").iterdir()
+        self.assertEqual(len(set(load(made.read_bytes()).size)), 1)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            c.main([str(self.tmp / "in"), "--crop", "60,0,60,0"])
         self.assertTrue((self.tmp / "out" / "a.webp").is_file())
         self.assertIn("a.png", out.getvalue())
         self.assertEqual([c.parse_size(t) for t in ("800KB", "1.5 MB", "2")], [819200, 1572864, 2097152])
+
+
+@unittest.skipIf(c._oxipng() is None, "pyoxipng is not installed")
+class PngHelperTest(unittest.TestCase):
+    def setUp(self):
+        self.helpers = c._PngHelpers()
+        self.addCleanup(lambda: [self.helpers._end(h) for _used, h in self.helpers._idle])
+        self.page = save(colour_page(), "PNG", compress_level=1)
+
+    def test_one_process_does_many_pages_and_survives_a_bad_one(self):
+        first = self.helpers.run(self.page, "normal", False)
+        self.assertLess(len(first), len(self.page))
+        self.assertEqual(pixels(first), pixels(self.page))
+        process = self.helpers._idle[0][1]
+        self.assertIsNone(self.helpers.run(b"not a png", "fast", False))
+        self.assertEqual(self.helpers.run(self.page, "normal", False), first)
+        self.assertEqual([h for _used, h in self.helpers._idle], [process])
+
+    def test_idle_processes_end(self):
+        self.helpers.IDLE_SECONDS = 1
+        self.helpers.run(self.page, "fast", False)
+        process = self.helpers._idle[0][1]
+        self.assertEqual(process.wait(15), 0)
+        self.assertEqual(self.helpers._idle, [])
+
+    def test_pages_are_still_done_when_no_process_can_start(self):
+        with patch.object(c._PngHelpers, "_start", side_effect=OSError("blocked")), \
+                patch.object(c, "_png_helpers", c._PngHelpers()):
+            self.assertLess(len(c._repack_png(self.page, "normal")), len(self.page))
 
 
 class WindowTest(unittest.TestCase):
@@ -420,6 +611,155 @@ class WindowTest(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(window.isVisible())
         self.assertEqual([p.name for p in self.tmp.rglob("*") if p.suffix == ".cbz"], ["c.cbz"])
+
+    def test_replacing_asks_first_and_can_run_again(self):
+        from mangadot_app.gui.compressor_window import CompressorWindow
+        source = self.tmp / "a.png"
+        source.write_bytes(save(bw_page().convert("RGB"), "PNG"))
+        before = source.read_bytes()
+        window = CompressorWindow([source])
+        self.assertFalse(window.replace_check.isChecked())
+        window.format_combo.setCurrentIndex(window.format_combo.findData("webp"))
+        window.replace_check.setChecked(True)
+        self.assertFalse(window.out_button.isEnabled())
+        with patch.object(window, "_confirm_replace", return_value=False):
+            window._start()
+        self.assertFalse(window.is_running())
+        self.assertEqual(source.read_bytes(), before)
+        for _ in range(2):
+            with patch.object(window, "_confirm_replace", return_value=True):
+                window._start()
+            self._wait(window)
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.is_file()], ["a.webp"])
+        self.assertNotIn("failed", window.summary.text())
+        window.table.selectRow(0)
+        self.assertFalse(window.compare_button.isEnabled())
+        window.close()
+        again = CompressorWindow()
+        self.assertFalse(again.replace_check.isChecked())       # never left on by an earlier day
+        again.close()
+
+    def test_folder_to_cbz(self):
+        from mangadot_app.gui.compressor_window import CompressorWindow
+        folder = self.tmp / "in" / "Ch 1"
+        folder.mkdir(parents=True)
+        (folder / "1.png").write_bytes(save(bw_page(), "PNG"))
+        window = CompressorWindow()
+        window.add_paths([self.tmp / "in"], pack=True)
+        self.assertEqual(window.table.item(0, 0).text(), "Ch 1 (folder)")
+        window._start()
+        self._wait(window)
+        self.assertTrue((self.tmp / "in" / "compressed" / "Ch 1.cbz").is_file())
+        window.close()
+
+    def _picture(self, name, page=None):
+        path = self.tmp / name
+        path.write_bytes(save(page or colour_page(), "PNG"))
+        return path
+
+    def test_crop_belongs_to_a_file(self):
+        from mangadot_app.gui.compressor_window import CompressorWindow
+        from mangadot_app.gui.compressor_dialogs import CropDialog
+        window = CompressorWindow([self._picture("a.png"), self._picture("b.png")])
+        dialog = CropDialog(self.tmp / "a.png", (), window)
+        self.assertEqual(dialog.crop(), ())
+        dialog.view.set_crop((0, 0, 0.5, 1))
+        self.assertIn("120 x 320", dialog.info.text())
+        window.set_crop([0], dialog.crop())
+        dialog.close()
+        window._start()
+        self._wait(window)
+        sizes = [load(window._results[row].output.read_bytes()).size for row in (0, 1)]
+        self.assertEqual(sizes, [(120, 320), (240, 320)])
+        window.close()
+
+    def test_pause_and_continue(self):
+        from mangadot_app.gui.compressor_window import CompressorWindow
+        window = CompressorWindow([self._picture(f"{i}.png") for i in range(8)])
+        window._start()
+        window._pause()
+        time.sleep(1)                                           # what was already started may finish
+        self.app.processEvents()
+        done = len(window._results)
+        self.assertLess(done, 8)
+        time.sleep(0.5)
+        self.app.processEvents()
+        self.assertEqual((len(window._results), window.is_running()), (done, True))
+        window._pause()
+        self._wait(window)
+        self.assertEqual(len(window._results), 8)
+        window._start()
+        window._pause()
+        window._stop()                                          # stopping works while paused
+        self._wait(window)
+        window.close()
+
+    def test_paste_remove_and_compare_two_files(self):
+        from PySide6.QtCore import QMimeData, QUrl
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        from mangadot_app.gui import compressor_window as cw
+        window = cw.CompressorWindow()
+        files = QMimeData()
+        files.setUrls([QUrl.fromLocalFile(str(self._picture(n))) for n in ("a.png", "b.png", "c.png")])
+        QApplication.clipboard().setMimeData(files)
+        window._paste()
+        self.assertEqual(window.table.rowCount(), 3)
+        window.table.selectRow(0)
+        window._remove_selected()
+        self.assertEqual([p.name for p in window._files], ["b.png", "c.png"])
+        window.table.selectAll()
+        self.assertEqual([p.name for p in vars(window._comparison()).values()], ["b.png", "c.png"])
+        self.assertFalse(window.output_urls().hasUrls())
+        window._start()
+        self._wait(window)
+        self.assertEqual(len(window.output_urls().urls()), 2)
+        QApplication.clipboard().setImage(QImage(20, 30, QImage.Format_RGB32))
+        with patch.object(cw.QStandardPaths, "writableLocation", return_value=str(self.tmp / "Pictures")):
+            window._paste()
+        self.assertEqual(window.table.rowCount(), 3)
+        self.assertTrue(window._files[2].is_file())
+        window.close()
+
+    def test_a_wrong_shape_does_not_start(self):
+        from mangadot_app.gui.compressor_window import CompressorWindow
+        window = CompressorWindow([self._picture("a.png")])
+        window.shape_edit.setText("wide")
+        window._start()
+        self.assertFalse(window.is_running())
+        self.assertIn("2:3", window.summary.text())
+        window.shape_edit.clear()
+        window.close()
+
+    def test_history_counts_a_file_once(self):
+        from mangadot_app import compressor_history as history
+        from mangadot_app.gui.compressor_dialogs import HistoryDialog
+        page = self._picture("a.png", bw_page().convert("RGB"))
+        lossless, small = (c.process_file(page, o, self.tmp / "out") for o in (c.Options(), c.Options(max_width=50)))
+        history.record([lossless])
+        history.record([small, c.process_file(self.tmp / "none.png", c.Options())])
+        history.record([lossless])
+        entry, = history.load()
+        self.assertEqual((entry["name"], entry["after"]), ("a.png", small.after))
+        dialog = HistoryDialog()
+        self.assertEqual(dialog.table.rowCount(), 1)
+        dialog.close()
+        for broken in ("{", "[1]", '[{"time": 1}]', "{}"):
+            history._path().write_text(broken, encoding="utf-8")
+            self.assertEqual(history.load(), [])
+        history.clear()
+        self.assertFalse(history._path().exists())
+
+    def test_it_is_an_app_of_its_own(self):
+        code = ("import sys, compressor_app; from PySide6.QtCore import QTimer; from PySide6.QtWidgets import QApplication\n"
+                "app = QApplication([]); QTimer.singleShot(300, app.quit); compressor_app.main([sys.argv[1]])\n"
+                "assert app._compressor_window.table.rowCount() == 1\n"
+                "assert not [m for m in sys.modules if 'WebEngine' in m or m in ('main', 'websocket')]")
+        (self.tmp / "a.png").write_bytes(save(bw_page(), "PNG"))
+        env = {**os.environ, "LOCALAPPDATA": str(self.tmp), "HOME": str(self.tmp), "XDG_CACHE_HOME": str(self.tmp)}
+        done = subprocess.run([sys.executable, "-c", code, str(self.tmp / "a.png")], cwd=APP_BUNDLE, env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_settings_switch(self):
         from mangadot_app.gui.settings_dialog import StartupSettingsDialog
@@ -508,6 +848,22 @@ class UploadTest(unittest.TestCase):
                                           "filler.bin": os.urandom(filler)})
         return {"filename": name, "filepath": str(path), "norm_filepath": uploader.parser_mod.norm_filepath(str(path)),
                 "number": 1.0, "title": "One", "size": path.stat().st_size, "groups": []}
+
+    @needs_7zip
+    def test_a_7z_is_sent_as_cbz_and_resumes(self):
+        name = "Ch 7.cb7"
+        path = make_7z(self.tmp / name, {"001.png": save(colour_page(), "PNG"), "filler.bin": os.urandom(22 * 1024 * 1024)})
+        chapter = {**self.chapter(), "filename": name, "filepath": str(path), "size": path.stat().st_size,
+                   "norm_filepath": uploader.parser_mod.norm_filepath(str(path))}
+        saved = self._pause_after_first_chunk(chapter)
+        self.assertEqual(self._resume_gui(saved), [])
+        self.assertEqual([u["name"] for u in self.server.uploads], ["Ch 7.cbz"])
+        if cli_mod is not None:
+            self.assertEqual(self.upload_cli([chapter])[0], [])
+            self.assertEqual(self.server.uploads[1]["name"], "Ch 7.cbz")
+        for upload in self.server.uploads:
+            self.assertEqual(sorted(read_zip(io.BytesIO(bytes(upload["data"])))), ["001.webp", "filler.bin"])
+        self.assertEqual(list(self.copies.iterdir()), [])
 
     def upload_gui(self, files, **kwargs):
         return uploader.process_uploads(files, requests.Session(), 1, [], "chapter", "en", None, 2,

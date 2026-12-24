@@ -964,8 +964,8 @@ def apply_episode_drift_correction(parsed, mode):
             item["candidates"] = updated_candidates
 
 
-# Folder names never treated as group folders: the optimizer's own output.
-GROUP_FOLDER_IGNORE = {"optimized"}
+# Folder names never treated as group folders: what the compressor and the CLI's --optimize make.
+GROUP_FOLDER_IGNORE = {"optimized", "compressed"}
 
 
 def folder_has_direct_archives(directory) -> bool:
@@ -1085,7 +1085,7 @@ def find_group_subfolders(directory):
     language folder (see is_language_folder).
 
     Returns [(folder_name, folder_path, archive_count)], natural-sorted.
-    Hidden folders and the optimizer's 'optimized' output are skipped."""
+    Hidden folders and the 'compressed' and 'optimized' output folders are skipped."""
     found = []
     try:
         entries = list(os.scandir(directory))
@@ -1283,19 +1283,6 @@ def group_by_shape(parsed):
     for item in parsed:
         groups.setdefault(item.get("shape_key"), []).append(item)
     return groups
-
-
-def list_archive_targets(directory, extensions=OPTIMIZER_ARCHIVE_EXTENSIONS):
-    """Fast, synchronous directory scan - defaults to optimizer-supported .cbz/.zip files."""
-    targets = []
-    try:
-        for e in os.scandir(directory):
-            if e.is_file() and e.name.lower().endswith(extensions):
-                targets.append(e.path)
-    except OSError:
-        return []
-    targets.sort(key=natural_sort_key)
-    return targets
 
 
 def group_search_queries(name):

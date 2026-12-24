@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('mangadot_app/assets', 'mangadot_app/assets'), ('pingo.exe', '.'), ('../CHANGELOG.md', '.')]
+datas = [('mangadot_app/assets', 'mangadot_app/assets'), ('../CHANGELOG.md', '.')]
 binaries = []
 hiddenimports = [
     'PySide6.QtWebEngineCore',
@@ -10,8 +10,9 @@ hiddenimports = [
     'PySide6.QtSvgWidgets',
     'PySide6.QtNetwork',
 ]
-tmp_ret = collect_all('mozjpeg_lossless_optimization')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+for package in ('mozjpeg_lossless_optimization', 'oxipng'):
+    tmp_ret = collect_all(package)
+    datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(

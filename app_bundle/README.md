@@ -11,7 +11,7 @@ python main.py
 ```
 
 ### Building a Standalone Windows `.exe`
-Run `build_exe.bat` inside this folder. It provisions an isolated `.venv-build`, installs `requirements.txt` + `pyinstaller`, and builds `dist\MangaDot Uploader.exe` from `MangaDot Uploader.spec` (collecting `PySide6.QtWebEngineCore`, `PySide6.QtWebEngineWidgets`, `PySide6.QtSvg`, `PySide6.QtSvgWidgets`, `PySide6.QtNetwork`, `mangadot_app/assets`, `pingo.exe`, and `mozjpeg_lossless_optimization`).
+Run `build_exe.bat` inside this folder. It provisions an isolated `.venv-build`, installs `requirements.txt` + `pyinstaller`, and builds `dist\MangaDot Uploader.exe` from `MangaDot Uploader.spec` (collecting `PySide6.QtWebEngineCore`, `PySide6.QtWebEngineWidgets`, `PySide6.QtSvg`, `PySide6.QtSvgWidgets`, `PySide6.QtNetwork`, `mangadot_app/assets`, `oxipng`, and `mozjpeg_lossless_optimization`).
 
 ## Runtime Data Location
 All persistent GUI state lives in the per-user app-data directory (`%LOCALAPPDATA%\MangaDotUploader\cache` on Windows; `$XDG_DATA_HOME/MangaDotUploader/cache` or `~/.local/share/MangaDotUploader/cache` on Linux; `~/Library/Application Support/MangaDotUploader/cache` on macOS) in SQLite WAL databases with automatic one-time migration from legacy `.json` files:
@@ -30,14 +30,14 @@ python -m unittest discover -s tests -t .
 The update tests also need `pip install cryptography`. For headless/CI environments, set `QT_QPA_PLATFORM=offscreen` and `PYTHONUTF8=1`. The tests use a temporary app-data folder, so your own settings are not touched.
 
 ## Architecture (`mangadot_app/`)
-- **Core modules:** `auth.py`, `batch_job.py`, `compressor.py` (image compressor and MangaDot compression, shared with the CLI), `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `optimizer.py`, `parser.py`, `reminders.py`, `storage.py` (Clear cache), `tokens.py`, `uploader.py`, `util.py`.
+- **Core modules:** `auth.py`, `batch_job.py`, `compressor.py` (image compressor and MangaDot compression, shared with the CLI), `compressor_history.py`, `config.py`, `debugging.py`, `image_cache.py`, `net.py`, `parser.py`, `reminders.py`, `storage.py` (Clear cache), `tokens.py`, `uploader.py`, `util.py`.
 - **Updates:** `version.py` (the version, and the public key updates must be signed with), `updates.py` (check, download, verify, unpack), `ed25519.py` (signature check without extra packages), `update_helper.py` (the separate process that swaps the files while the app is closed, with rollback), `gui/update_ui.py` (banner and What's new).
 - **GUI screens & widgets (`mangadot_app/gui/`):**
   - `theme.py` (glass QSS + 14 live themes + Unicode font registration), `widgets.py` (`Card`, `FlowLayout`, `SeriesSwitcherBar`, `StatCard`, `rotating_glyph_frames`, etc.)
-  - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Upload & Optimizer, Network & Debugging + direct `My uploads` launch), `clear_cache_dialog.py`, `compressor_window.py` (also opens alone with `main.py --compressor`)
+  - `settings_dialog.py` (3-tab Settings: Accounts & Tokens, Network & Debugging, Compression + direct `My uploads` launch), `clear_cache_dialog.py`, `compressor_window.py` (also an app of its own, `compressor_app.py`), `compressor_dialogs.py`
   - `login_screen.py` & `web_login_dialog.py` (Upload Token primary auth + In-App `QtWebEngine` login & silent session refresh)
   - `picker_screen.py` & `multi_step_hosts.py` (single/multi-series folder browsing & drag-and-drop, MangaBaka creation, multi-series wizard hosts)
   - `group_config_dialog.py`, `folder_language_dialog.py`, `subset_picker_screen.py`, `title_review_screen.py`
-  - `optimizer_progress_screen.py`, `upload_progress_screen.py`, `summary_screen.py`
+  - `upload_progress_screen.py`, `summary_screen.py`
   - `my_uploads_screen.py`, `upload_history_dialog.py`, `reminder_notifier.py`
-- **`main.py`:** Wires the main wizard stack, single/multi-series queue advancement, standalone Dry Run / Optimizer modes, crash/thread lifecycle hooks, and tray reminder alerts.
+- **`main.py`:** Wires the main wizard stack, single/multi-series queue advancement, standalone Dry Run, crash/thread lifecycle hooks, and tray reminder alerts.

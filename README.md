@@ -2,14 +2,14 @@
 
 A multi-threaded batch uploader for [MangaDot.net](https://mangadot.net), available as a **PySide6 desktop GUI application** (`app_bundle/`) and an **interactive terminal CLI** (`mangadot.py`).
 
-Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App Chromium Browser fallback in the GUI and browser cookie/CDP/debug-profile extraction in the CLI), upload `.cbz` / `.cb7` / `.cbr` / `.zip` / `.7z` / `.rar` archives up to 900 MiB in 20MB TUS chunks with byte-exact resume, support multi-group subfolders and mixed-group batches, provide title/number review and lossless CBZ optimization, and integrate with MangaBaka for creating missing series.
+Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App Chromium Browser fallback in the GUI and browser cookie/CDP/debug-profile extraction in the CLI), upload `.cbz` / `.cb7` / `.cbr` / `.zip` / `.7z` / `.rar` archives up to 900 MiB in 20MB TUS chunks with byte-exact resume, support multi-group subfolders and mixed-group batches, provide title/number review and lossless compression, and integrate with MangaBaka for creating missing series.
 
 ## Screenshots
 
 ### Desktop GUI
 
 ![Settings](docs/screenshots/gui-settings-themes.jpg)
-*Settings: 14 color themes, Clear cache and updates. Tokens, proxy and the optimizer are here too.*
+*Settings: 14 color themes, Clear cache and updates. Tokens, proxy and compression are here too.*
 
 ![Multi-Series Picker and Preview](docs/screenshots/gui-picker-queue.jpg)
 *Manga Picker: drop one or more series folders, search MangaDot and check the cover and details before you continue.*
@@ -56,12 +56,11 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 - **Folder & Per-File Languages**: Reads language tags from subfolder names (`Asura Scans [EN]`, `Asura Scans (French)`, `Asura Scans - es`) or prompts interactively; override individual chapter languages or scanlator credits during review.
 - **Skip Existing, Auto Volume Cover & Spread Stitching**: Pre-checks published, pending, and queued numbers on MangaDot (`--skip-existing`), auto-uploads page 1 as volume cover (`--volume-cover`), and enables double-page spread stitching (`--stitch-spreads`).
 
-### Review, Upload Engine & Optimization
+### Review, Upload Engine & Compression
 - **Pre-Upload Title & Number Review**: Sortable/editable chapter table (GUI) and interactive review menu (CLI) with live bulk find-and-replace previews, range syntax (`103-108,110,115-117`), duplicate-number highlights, and homoglyph normalization for Cyrillic/Greek look-alikes.
 - **20MB Native TUS Resumable Engine & Rate Limiters**: Streams 20MB chunks with `HEAD /api/tus/{id}` offset recovery, byte-exact crash-safe resume (saving continuously during uploads and atomically tracking multi-series queues), shared `ReadRateLimiter` (`<= 30 rps`) + `WriteRateLimiter`, paced background `/complete`, and optional batched post-complete `/api/uploads/mine` verification.
-- **Lossless CBZ & Image Optimizer**: Re-compresses `.cbz`/`.zip` images in-place or to `optimized/` using lossless `mozjpeg`/Pillow or bundled `pingo.exe` (with opt-in lossy quality settings).
-- **MangaDot Compression (on by default)**: Before a `.cbz`/`.zip` is uploaded, its pages go through MangaDot's own image settings (WebP quality 82, lossless for black and white). Pages that are already WebP or AVIF are only compressed losslessly. Pages or chapters that wouldn't get smaller are uploaded as they are, and your files are never changed. Turn it off in Settings -> CBZ Optimizer or with `--no-mangadot-compression`.
-- **Image Compressor & Converter**: Shrink or convert any image, comic or folder without logging in. Lossless, "looks the same", your own quality or a target file size; WebP, AVIF, JPEG and PNG; before/after comparison. Open it from Settings, with `Image Compressor.bat`, or with `--compress` in the CLI.
+- **MangaDot Compression (on by default)**: Before a chapter is uploaded, its pages go through MangaDot's own image settings (WebP quality 82, lossless for black and white). Pages that are already WebP or AVIF are only compressed losslessly. Pages or chapters that wouldn't get smaller are uploaded as they are, and your files are never changed. `.cbr`, `.rar`, `.cb7` and `.7z` are included when 7-Zip is installed, and are sent as `.cbz`. Turn it off in Settings -> Compression or with `--no-mangadot-compression`.
+- **Image Compressor & Converter**: Shrink or convert any image, comic or folder without logging in. Lossless, "looks the same", your own quality or a target file size; WebP, AVIF, JPEG and PNG. Crop, turn, mirror, stretch or smart resize, compare before and after, and see what you have saved so far. Open it from Settings, with `Image Compressor.bat`, or with `--compress` in the CLI.
 - **MangaBaka Integration**: Search MangaBaka or paste a MangaBaka series link to prefill metadata and cover art and create missing manga titles directly on MangaDot.
 
 ### Desktop GUI Experience
@@ -82,19 +81,19 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ## Repository Structure
 
 - **`mangadot.py`**: Standalone terminal CLI uploader with PEP 723 metadata for zero-setup `uv run mangadot.py`.
-- **`app_bundle/`**: Modular PySide6 desktop GUI source tree (`main.py`, `mangadot_app/`, `tests/`), `MangaDot Uploader.spec`, `build_exe.bat`, and bundled `pingo.exe`.
+- **`app_bundle/`**: Modular PySide6 desktop GUI source tree (`main.py`, `mangadot_app/`, `tests/`), `compressor_app.py` (the compressor alone), `MangaDot Uploader.spec`, and `build_exe.bat`.
 - **`tools/release.py`**: Builds and signs releases (see [Cutting a Release](#cutting-a-release)).
-- **`Setup_Runtime.bat`**: 1-click provisioner that sets up `.venv` (if Python 3.12+ exists) or downloads an isolated portable Python 3.12 runtime into `runtime/` and installs CLI + GUI dependencies.
+- **`Setup_Runtime.bat`**: Sets everything up by hand: a `.venv` if Python 3.12+ exists, otherwise a portable Python 3.12 in `runtime/`, with the CLI and GUI packages. The launchers run it by themselves when needed.
 - **`Start MangaDot GUI.bat`**: 1-click launcher for the desktop GUI.
-- **`Image Compressor.bat`**: Opens only the image compressor. You can drop files on it.
-- **`Run MangaDot Uploader.bat`**: Smart launcher for the CLI (`uv` -> `runtime/` -> `.venv` -> system Python).
+- **`Image Compressor.bat`**: Opens only the image compressor, without the uploader or a login. You can drop files on it.
+- **`Run MangaDot Uploader.bat`**: Smart launcher for the CLI (`uv` -> `runtime/` -> `.venv` -> the PC's Python).
 
 ## Installation & Setup
 
 ### 1. 1-Click Windows Setup (No Python Required)
 1. Clone or download this repository.
 2. Double-click **`Start MangaDot GUI.bat`** (GUI) or **`Run MangaDot Uploader.bat`** (CLI), or run **`Setup_Runtime.bat`** directly.
-3. On first launch, confirm automatic setup to create an isolated `.venv` or download a portable Python 3.12 runtime into `runtime/`.
+3. The launchers first look for Python 3.12+ and every package on your PC. If it is all there, the app just opens. If anything is missing, a portable Python with all packages is installed into `runtime/`, once and without asking. Your PC's own Python isn't changed.
 
 #### Updates
 
@@ -129,13 +128,13 @@ If you want a single-file GUI executable without distributing Python:
 cd app_bundle
 build_exe.bat
 ```
-This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` + `pyinstaller`, and builds `app_bundle\dist\MangaDot Uploader.exe` using `MangaDot Uploader.spec` (including `PySide6.QtWebEngineCore`/`QtWebEngineWidgets`, `QtSvg`, `pingo.exe`, and `mozjpeg_lossless_optimization`).
+This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` + `pyinstaller`, and builds `app_bundle\dist\MangaDot Uploader.exe` using `MangaDot Uploader.spec` (including `PySide6.QtWebEngineCore`/`QtWebEngineWidgets`, `QtSvg`, `oxipng`, and `mozjpeg_lossless_optimization`).
 
 ## Usage Overview
 
 ### GUI Flow
 1. Double-click **`Start MangaDot GUI.bat`** (or run `python app_bundle/main.py`).
-2. **Settings (optional before login)**: Configure Upload Tokens, 14 themes, proxy/SSL debugging, optimizer defaults, or open **My uploads -> Open** straight from Settings using your active token.
+2. **Settings (optional before login)**: Configure Upload Tokens, 14 themes, proxy/SSL debugging, compression, or open **My uploads -> Open** straight from Settings using your active token.
 3. **Sign in**: Select or add an Upload Token (`mdot_...`), or click **Sign in with In-App Browser**.
 4. **Manga Picker**: Browse or drag & drop a series folder (or a multi-series parent folder), match each queued series on MangaDot (or create via MangaBaka), and configure chapter naming + spread stitching / volume cover / skip-existing options.
 5. **Attribution -> Subset -> Review -> Upload -> Summary**: Assign group folders or `[Bracket]` tags, optionally filter chapter ranges, clean titles/numbers in the review grid, and upload sequentially across your queued series.
@@ -156,7 +155,7 @@ Solo Leveling/
 
 - Exact subfolder matches resolve automatically against MangaDot's group directory; language suffixes like `[EN]`, `(French)`, or ` - es` are stripped before lookup.
 - Identical chapter numbers across different group subfolders are allowed (not flagged as duplicates).
-- Group-subfolder layouts skip `--optimize` / chained optimization with a notice; optimize individual group folders beforehand if needed.
+- Group-subfolder layouts skip `--optimize` with a notice; optimize individual group folders beforehand if needed.
 
 ## Complete CLI Options Table
 
@@ -172,7 +171,6 @@ Solo Leveling/
 | `--optimize-jpeg-quality <1-95>` | JPEG quality for lossy mode (default: 85). |
 | `--optimize-webp-quality <1-100>` | WebP quality for lossy mode (default: 85). |
 | `--optimize-threads <N>` | Number of archives to optimize in parallel (default: 4). |
-| `--pingo` | Use bundled `pingo.exe` on Windows instead of Python/mozjpeg. |
 | `--mangadot-compression` / `--no-mangadot-compression` | Compress chapters with MangaDot's settings before uploading (default: on; remembered across runs). |
 | `--compress <PATHS...>` | Compress or convert images, comics and folders without uploading. `--compress --help` lists its options. |
 | `--skip-existing` / `--no-skip-existing` | Skip (or keep) chapters/volumes already on MangaDot without prompting. |

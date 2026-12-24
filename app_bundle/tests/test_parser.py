@@ -297,9 +297,6 @@ class ScanDirectoryTest(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual([f["number"] for f in parsed], [3.0, 4.0, 5.0])
 
-            # Optimizer target scanner must still skip .cb7/.cbr
-            self.assertEqual([os.path.basename(p) for p in parser.list_archive_targets(tmp)], ["Series Ch.5.cbz"])
-
             self.assertEqual(parser.archive_kind(cb7_path), "7z")
             self.assertEqual(parser.archive_kind(cbr_path), "rar")
             self.assertEqual(parser.archive_kind(fake_cbz_is_rar), "rar")

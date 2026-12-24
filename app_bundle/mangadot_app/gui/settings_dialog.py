@@ -3,11 +3,12 @@ from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QCheckBox, QMessageBox, QGroupBox, QRadioButton, QSpinBox,
-    QButtonGroup, QFrame, QGridLayout, QTabWidget, QWidget,
+    QCheckBox, QMessageBox, QGroupBox, 
+    QFrame, QTabWidget, QWidget,
     QListWidget, QListWidgetItem, QInputDialog, QComboBox, QScrollArea
 )
 
+from .. import compressor
 from .. import config as config_mod
 from .. import debugging
 from .. import storage
@@ -71,14 +72,6 @@ class StartupSettingsDialog(QDialog):
         if self.theme_id != theme.get_theme_id():
             theme.apply_theme(QApplication.instance(), self.theme_id)
 
-        self.opt_mode = "disabled"
-        self.opt_pingo = False
-        self.opt_replace = False
-        self.opt_lossy = False
-        self.opt_jpeg_q = 85
-        self.opt_webp_q = 85
-        self.opt_threads = 4
-
         self.launch_mode = "normal"
         self._dark_input_style = theme.dark_input_style()
 
@@ -107,21 +100,21 @@ class StartupSettingsDialog(QDialog):
 
         outer.addWidget(heading(
             "Before we start",
-            "Manage Upload Tokens, networking & app behavior, and image optimization."
+            "Manage Upload Tokens, networking & app behavior, and compression."
         ))
 
         self.tabs = QTabWidget()
         self.tokens_tab = QWidget()
         self.network_tab = QWidget()
-        self.optimizer_tab = QWidget()
+        self.compression_tab = QWidget()
 
         self._build_tokens_tab()
         self._build_network_tab()
-        self._build_optimizer_tab()
+        self._build_compression_tab()
 
         self.tabs.addTab(self.tokens_tab, "Account && Tokens")
         self.tabs.addTab(self.network_tab, "Network && App")
-        self.tabs.addTab(self.optimizer_tab, "CBZ Optimizer")
+        self.tabs.addTab(self.compression_tab, "Compression")
         outer.addWidget(self.tabs, 1)
 
         # ---- shortcuts: Upload History and Dry Run ----
@@ -385,114 +378,46 @@ class StartupSettingsDialog(QDialog):
         tab_layout.setContentsMargins(0, 0, 0, 0)
         tab_layout.addWidget(_TabScrollArea(content))
 
-    def _build_optimizer_tab(self):
-        layout = QVBoxLayout(self.optimizer_tab)
+    def _build_compression_tab(self):
+        layout = QVBoxLayout(self.compression_tab)
         layout.setContentsMargins(4, 8, 4, 4)
         layout.setSpacing(8)
 
-        mangadot_group = QGroupBox("MANGADOT COMPRESSION")
-        mangadot_layout = QVBoxLayout(mangadot_group)
-        mangadot_layout.setSpacing(4)
-        mangadot_layout.setContentsMargins(0, 0, 0, 0)
+        def group(title):
+            box = QGroupBox(title)
+            inner = QVBoxLayout(box)
+            inner.setSpacing(6)
+            inner.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(box)
+            return inner
+
+        uploads = group("UPLOADS")
         self.mangadot_compression_cb = QCheckBox("Compress chapters the way MangaDot does before uploading")
         self.mangadot_compression_cb.setStyleSheet(self._dark_input_style)
         self.mangadot_compression_cb.setChecked(config_mod.get_mangadot_compression())
         self.mangadot_compression_cb.toggled.connect(config_mod.set_mangadot_compression)
-        mangadot_layout.addWidget(self.mangadot_compression_cb)
-        hint = hint_label("WebP at quality 82, lossless for black and white pages. A page that wouldn't get smaller "
-                          "is uploaded as it is, and your files are never changed. For cbz and zip.")
-        hint.setContentsMargins(26, 0, 0, 0)
-        mangadot_layout.addWidget(hint)
-        layout.addWidget(mangadot_group)
+        uploads.addWidget(self.mangadot_compression_cb)
+        formats = ("Works with cbz, zip, cbr, rar, cb7 and 7z. The last four are sent as cbz."
+                   if compressor.has_7zip() else
+                   "Works with cbz and zip. Install 7-Zip (7-zip.org) to include cbr, rar, cb7 and 7z.")
+        for text in ("Pages become WebP at quality 82, and lossless WebP if they are black and white. MangaDot skips "
+                     "WebP pages, so the chapter is ready sooner.",
+                     "A page that wouldn't get smaller is uploaded as it is. Your files are never changed.", formats):
+            hint = hint_label(text)
+            hint.setContentsMargins(26, 0, 0, 0)
+            uploads.addWidget(hint)
 
-        opt_group = QGroupBox("CBZ OPTIMIZER")
-        opt_layout = QVBoxLayout(opt_group)
-        opt_layout.setSpacing(8)
-        opt_layout.setContentsMargins(0, 0, 0, 0)
-
-        mode_layout = QVBoxLayout()
-        mode_layout.setSpacing(4)
-
-        self.radio_disabled = QRadioButton("Disabled")
-        self.radio_chained = QRadioButton("Optimize before uploading")
-        self.radio_standalone = QRadioButton("Standalone (optimize only, no upload)")
-        self.radio_disabled.setChecked(True)
-        for _rb in (self.radio_disabled, self.radio_chained, self.radio_standalone):
-            _rb.setStyleSheet(self._dark_input_style)
-
-        self.mode_bg = QButtonGroup(self)
-        self.mode_bg.addButton(self.radio_disabled)
-        self.mode_bg.addButton(self.radio_chained)
-        self.mode_bg.addButton(self.radio_standalone)
-        self.mode_bg.buttonToggled.connect(self._toggle_optimizer_options)
-
-        mode_layout.addWidget(self.radio_disabled)
-        mode_layout.addWidget(self.radio_chained)
-        mode_layout.addWidget(self.radio_standalone)
-        opt_layout.addLayout(mode_layout)
-
-        self.options_container = QFrame()
-        self.options_container.setObjectName("optionsCard")
-        self.options_container.setStyleSheet(f"""
-            QFrame#optionsCard {{
-                background-color: {theme.INPUT_BG};
-                border: 1px solid {theme.GLASS_BORDER};
-                border-radius: {theme.RADIUS_MD}px;
-            }}
-        """)
-        options_layout = QVBoxLayout(self.options_container)
-        options_layout.setContentsMargins(12, 10, 12, 10)
-        options_layout.setSpacing(6)
-
-        self.pingo_cb = QCheckBox("Use Pingo backend (if available)")
-        self.replace_cb = QCheckBox("Overwrite originals (destructive)")
-        self.replace_cb.setToolTip("Replaces your original files. You'll be asked to confirm first.")
-        self.lossy_cb = QCheckBox("Lossy compression (alters pixel data)")
-        self.lossy_cb.toggled.connect(self._toggle_quality_spinners)
-        for _cb in (self.pingo_cb, self.replace_cb, self.lossy_cb):
-            _cb.setStyleSheet(self._dark_input_style)
-
-        options_layout.addWidget(self.pingo_cb)
-        options_layout.addWidget(self.replace_cb)
-        options_layout.addWidget(self.lossy_cb)
-
-        spinner_grid = QGridLayout()
-        spinner_grid.setHorizontalSpacing(10)
-        spinner_grid.setVerticalSpacing(2)
-        self.jpeg_spin = QSpinBox()
-        self.jpeg_spin.setRange(1, 95)
-        self.jpeg_spin.setValue(85)
-        self.webp_spin = QSpinBox()
-        self.webp_spin.setRange(1, 100)
-        self.webp_spin.setValue(85)
-        self.threads_spin = QSpinBox()
-        self.threads_spin.setRange(1, 32)
-        self.threads_spin.setValue(4)
-        for col, (text, spin) in enumerate((("JPEG quality", self.jpeg_spin), ("WEBP quality", self.webp_spin),
-                                            ("Threads", self.threads_spin))):
-            spin.setStyleSheet(self._dark_input_style)
-            spin.setMinimumHeight(32)
-            cap = QLabel(text)
-            cap.setProperty("role", "muted")
-            spinner_grid.addWidget(cap, 0, col)
-            spinner_grid.addWidget(spin, 1, col)
-        options_layout.addSpacing(4)
-        options_layout.addLayout(spinner_grid)
-
-        opt_layout.addWidget(self.options_container)
-        layout.addWidget(opt_group)
-
+        files = group("COMPRESS OR CONVERT FILES")
         row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addWidget(hint_label("Image compressor: shrink or convert any image, comic or folder, without uploading."), 1)
-        self.compressor_button = action_button("Open", "secondary", "image")
+        row.setSpacing(12)
+        row.addWidget(hint_label(
+            "Shrink or convert images, comics and whole folders without uploading. Lossless, lossy or to fit a "
+            "size, with a before and after view. Can also turn a folder of images into a cbz."), 1)
+        self.compressor_button = action_button("Open compressor", "secondary", "image")
         self.compressor_button.clicked.connect(lambda: open_compressor())
-        row.addWidget(self.compressor_button)
-        layout.addLayout(row)
+        row.addWidget(self.compressor_button, 0, Qt.AlignVCenter)
+        files.addLayout(row)
         layout.addStretch(1)
-
-        self._toggle_optimizer_options(self.radio_disabled, True)
-        self._toggle_quality_spinners(False)
 
     # ---- Token CRUD helpers ----
     def _dialog_proxies(self):
@@ -768,14 +693,6 @@ class StartupSettingsDialog(QDialog):
                 notifier.refresh_count()
         self.clear_cache_status.setText("Cleared.")
 
-    def _toggle_optimizer_options(self, *_args):
-        enabled = not self.radio_disabled.isChecked()
-        self.options_container.setEnabled(enabled)
-
-    def _toggle_quality_spinners(self, checked):
-        self.jpeg_spin.setEnabled(checked)
-        self.webp_spin.setEnabled(checked)
-
     def _on_test_proxy(self):
         if self._proxy_test_thread is not None and thread_is_running(self._proxy_test_thread):
             return
@@ -820,20 +737,9 @@ class StartupSettingsDialog(QDialog):
             self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo,
             self.update_check_checkbox,
             self.mangadot_compression_cb,
-            self.radio_disabled, self.radio_chained, self.radio_standalone,
-            self.pingo_cb, self.replace_cb, self.lossy_cb,
-            self.jpeg_spin, self.webp_spin, self.threads_spin,
         ):
             if w is not None:
                 w.setStyleSheet(self._dark_input_style)
-        if hasattr(self, "options_container"):
-            self.options_container.setStyleSheet(f"""
-                QFrame#optionsCard {{
-                    background-color: {theme.INPUT_BG};
-                    border: 1px solid {theme.GLASS_BORDER};
-                    border-radius: {theme.RADIUS_MD}px;
-                }}
-            """)
         if hasattr(self, "active_token_summary"):
             self.active_token_summary.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
         # Update existing token-list row label colors in-place instead of calling
@@ -850,14 +756,6 @@ class StartupSettingsDialog(QDialog):
                         lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
                     elif role == "subtitle":
                         lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; background: transparent;")
-
-    def _collect_optimizer_settings(self):
-        self.opt_pingo = self.pingo_cb.isChecked()
-        self.opt_replace = self.replace_cb.isChecked()
-        self.opt_lossy = self.lossy_cb.isChecked()
-        self.opt_jpeg_q = self.jpeg_spin.value()
-        self.opt_webp_q = self.webp_spin.value()
-        self.opt_threads = self.threads_spin.value()
 
     def _on_open_upload_history(self):
         from .upload_history_dialog import UploadHistoryDialog
@@ -891,7 +789,6 @@ class StartupSettingsDialog(QDialog):
 
     def _on_dry_run(self):
         self.launch_mode = "dry_run"
-        self.opt_mode = "disabled"
         self._save_app_preferences()
         if self.stay_open_on_accept:
             self.settings_confirmed.emit()
@@ -940,15 +837,6 @@ class StartupSettingsDialog(QDialog):
         self.debug_enabled = self.debug_checkbox.isChecked()
         self._save_app_preferences()
         self.launch_mode = "normal"
-
-        if self.radio_chained.isChecked():
-            self.opt_mode = "chained"
-        elif self.radio_standalone.isChecked():
-            self.opt_mode = "standalone"
-        else:
-            self.opt_mode = "disabled"
-
-        self._collect_optimizer_settings()
 
         if self.stay_open_on_accept:
             self.settings_confirmed.emit()

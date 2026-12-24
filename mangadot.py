@@ -125,15 +125,17 @@ COMMAND LINE FLAGS:
   uv run mangadot.py                      : Runs the script via uv using its PEP 723 inline metadata — no pip/venv setup needed; all flags above work identically.
   uv run mangadot.py --refresh-uv-cache   : Clears uv's cached environment for this script and exits, forcing the next run to re-resolve dependencies.
 
-MANGADOT COMPRESSION (on by default, shared with the GUI's switch in Settings -> Optimizer):
+MANGADOT COMPRESSION (on by default, shared with the GUI's switch in Settings -> Compression):
   Every page is compressed with MangaDot's own settings before it is sent (WebP, quality 82,
   lossless for black and white). A page or chapter that wouldn't get smaller is sent as it is,
-  and your files are never changed.
+  and your files are never changed. cbr, rar, cb7 and 7z need 7-Zip installed and are sent as cbz.
   py -3.12 mangadot.py --no-mangadot-compression    : Turn it off for the CLI. Remembered; --mangadot-compression turns it on again.
 
 IMAGE COMPRESSOR (no login, for any image, comic or folder):
   py -3.12 mangadot.py --compress <paths...>        : Identical pixels, as small as possible, into a 'compressed' folder.
   py -3.12 mangadot.py --compress <path> --format avif --quality 80 : Convert. Also --visual, --target 20MB, --max-width 1600...
+  py -3.12 mangadot.py --compress <folder> --pack   : Turn folders of images into cbz files.
+  py -3.12 mangadot.py --compress <path> --replace  : Put the results in place of the originals (asks first).
   py -3.12 mangadot.py --compress --help            : All of its options.
 
 CBZ OPTIMIZER (lossless by default; requires: pip install Pillow mozjpeg-lossless-optimization):
@@ -146,11 +148,6 @@ CBZ OPTIMIZER (lossless by default; requires: pip install Pillow mozjpeg-lossles
   py -3.12 mangadot.py --optimize-webp-quality 90   : WEBP quality, only used with --optimize-lossy (default: 85).
   py -3.12 mangadot.py --optimize-threads 8         : Archives optimized in parallel (default: 4; CPU-bound, separate from upload threads).
 
-  --pingo is a MODIFIER, not a standalone command — it must be combined with
-  --optimize-only or --optimize, otherwise it does nothing on its own:
-  py -3.12 mangadot.py --optimize-only --pingo             : Use a local pingo binary (next to mangadot.py) instead of mozjpeg/Pillow. Win/Linux only; falls back with a visible notice elsewhere.
-  py -3.12 mangadot.py --optimize-only <path> --pingo      : Same, on a specific folder.
-  py -3.12 mangadot.py --optimize <path> --pingo --optimize-replace : Pingo backend, overwriting originals in-place (after confirmation), then continuing into upload.
 ==============================================================================
 """
 import io
@@ -2220,8 +2217,8 @@ def validate_archive(filepath):
         return "no image files inside"
     return None
 
-# Folder names never treated as group folders: the optimizer's own output.
-GROUP_FOLDER_IGNORE = {"optimized"}
+# Folder names never treated as group folders: what --compress and --optimize make.
+GROUP_FOLDER_IGNORE = {"optimized", "compressed"}
 
 def find_group_subfolders(directory):
     """Immediate subfolders of `directory` that directly contain .cbz/.zip
@@ -2229,7 +2226,7 @@ def find_group_subfolders(directory):
     the group that released the archives inside it — unless the name is a
     language ('EN', 'French'), which makes it a language folder instead.
     Returns [(folder_name, folder_path, archive_count)], natural-sorted;
-    hidden folders and the optimizer's 'optimized' output are skipped."""
+    hidden folders and the 'compressed' and 'optimized' output folders are skipped."""
     found = []
     try:
         entries = list(os.scandir(directory))
@@ -3968,53 +3965,6 @@ _PILLOW_MODULE = None       # cached lazy import, set by _ensure_optimizer_deps(
 _MOZJPEG_MODULE = None      # cached lazy import, set by _ensure_optimizer_deps()
 _MOZJPEG_AVAILABLE = None   # tri-state: None=unchecked, True/False=checked
 
-# --pingo: alternate optimizer backend that shells out to a local pingo
-# binary (https://css-ig.net/pingo) instead of using mozjpeg/Pillow at all.
-# Pingo ships official builds for Windows and Linux only — no macOS build
-# exists. On unsupported platforms (or if the binary can't be found) this
-# falls back to the normal mozjpeg/Pillow path, but ALWAYS prints a visible
-# notice first: a silent fallback would mean the user believes they got a
-# pingo pass when they actually got mozjpeg, which is exactly the kind of
-# quiet behavior-swap this script avoids elsewhere (see _ensure_optimizer_deps).
-_PINGO_BINARY_CACHE = None  # tri-state: None=unchecked, ""=checked-not-found, path=found
-
-def _pingo_binary_name():
-    return "pingo.exe" if platform.system() == "Windows" else "pingo"
-
-def _find_pingo_binary():
-    global _PINGO_BINARY_CACHE
-    if _PINGO_BINARY_CACHE is not None:
-        return _PINGO_BINARY_CACHE or None
-
-    script_dir = Path(__file__).resolve().parent
-    candidate = script_dir / _pingo_binary_name()
-    if candidate.is_file():
-        _PINGO_BINARY_CACHE = str(candidate)
-    else:
-        _PINGO_BINARY_CACHE = ""
-    return _PINGO_BINARY_CACHE or None
-
-def _pingo_supported_here():
-    return platform.system() in ("Windows", "Linux")
-
-def _ensure_pingo_ready():
-    if not _pingo_supported_here():
-        print_warning(
-            f"--pingo was requested, but pingo has no official build for {platform.system()}. "
-            "Falling back to the built-in mozjpeg/Pillow optimizer instead (still lossless by default)."
-        )
-        return None
-
-    path = _find_pingo_binary()
-    if path is None:
-        print_warning(
-            f"--pingo was requested, but '{_pingo_binary_name()}' wasn't found next to mangadot.py. "
-            "Falling back to the built-in mozjpeg/Pillow optimizer instead (still lossless by default)."
-        )
-        return None
-
-    return path
-
 def _ensure_optimizer_deps(require_mozjpeg=False):
     global _PILLOW_MODULE, _MOZJPEG_MODULE, _MOZJPEG_AVAILABLE
     needs_check = _PILLOW_MODULE is None or (require_mozjpeg and _MOZJPEG_AVAILABLE is None)
@@ -4124,111 +4074,6 @@ def _resolve_optimized_output_path(input_path, replace):
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir / input_path.name
 
-PINGO_FILES_PER_RUN = 500
-
-
-def _run_pingo(pingo_path, options, filenames, cwd):
-    """Runs pingo over filenames (relative to cwd) in groups, because Windows caps
-    a command line at 32767 characters. Returns an error string, or None.
-
-    pingo exits with 1 even on success, so only other codes (a crash) are failures."""
-    for i in range(0, len(filenames), PINGO_FILES_PER_RUN):
-        cmd = [os.path.abspath(pingo_path), *options, *filenames[i:i + PINGO_FILES_PER_RUN]]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                                  timeout=600, check=False, cwd=str(cwd))
-        except (subprocess.TimeoutExpired, OSError) as e:
-            return f"pingo failed to run: {str(e)[:200]}"
-        if proc.returncode not in (0, 1):
-            return f"pingo crashed (exit code {proc.returncode})"
-    return None
-
-
-def optimize_cbz_pingo(filepath, pingo_path, replace=False, lossy=False, jpeg_quality=85, webp_quality=85):
-    input_path = Path(filepath)
-
-    try:
-        with zipfile.ZipFile(input_path, 'r') as zin:
-            entries = zin.infolist()
-            originals = {info.filename: zin.read(info.filename) for info in entries}
-    except (zipfile.BadZipFile, OSError) as e:
-        return {"filename": input_path.name, "error": str(e)}
-
-    original_size = input_path.stat().st_size
-
-    with tempfile.TemporaryDirectory(prefix="mangadot_pingo_") as tmp_dir:
-        tmp_dir_path = Path(tmp_dir)
-        # Pages are written under short generated names, never the archive's own:
-        # a member called '../x' or 'C:/x' can't escape the temp dir, and long or
-        # Windows-illegal names can't break pingo.
-        pages = {}
-        for name, data in originals.items():
-            ext = os.path.splitext(name)[1].lower()
-            if name.endswith('/') or ext not in OPTIMIZE_IMAGE_EXTS or _is_animated(data):
-                continue
-            pages[name] = f"{len(pages):05d}{ext}"
-            (tmp_dir_path / pages[name]).write_bytes(data)
-
-        if not pages:
-            return {"filename": input_path.name, "skipped": True, "original_size": original_size, "optimized_size": original_size}
-
-        if lossy:
-            options = [f"-jpeg={100 - jpeg_quality}", f"-webp={100 - webp_quality}"]
-        else:
-            options = ["-s8", "-lossless"]
-        pingo_error = _run_pingo(pingo_path, options, list(pages.values()), tmp_dir_path)
-        if pingo_error:
-            return {"filename": input_path.name, "error": pingo_error}
-
-        new_entries = {}
-        changed_any = False
-        for name, data in originals.items():
-            if name.endswith('/'):
-                continue
-            new_data = data
-            if name in pages:
-                try:
-                    # "or data": never swap a page for an empty file.
-                    new_data = (tmp_dir_path / pages[name]).read_bytes() or data
-                except OSError:
-                    pass
-            new_entries[name] = new_data
-            if new_data != data:
-                changed_any = True
-
-        if not changed_any:
-            return {"filename": input_path.name, "skipped": True,
-                    "original_size": original_size, "optimized_size": original_size}
-
-        tmp_fd, tmp_zip_path = tempfile.mkstemp(suffix='.cbz', dir=str(input_path.parent))
-        os.close(tmp_fd)
-        try:
-            with zipfile.ZipFile(tmp_zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
-                for name, data in new_entries.items():
-                    zout.writestr(name, data)
-
-            optimized_size = os.path.getsize(tmp_zip_path)
-
-            if optimized_size >= original_size:
-                os.remove(tmp_zip_path)
-                return {"filename": input_path.name, "skipped": True,
-                        "original_size": original_size, "optimized_size": original_size}
-
-            output_path = _resolve_optimized_output_path(input_path, replace)
-            os.replace(tmp_zip_path, output_path)
-
-        except Exception as e:
-            if os.path.exists(tmp_zip_path):
-                os.remove(tmp_zip_path)
-            return {"filename": input_path.name, "error": str(e)}
-
-    return {
-        "filename": input_path.name,
-        "output_name": str(output_path.relative_to(input_path.parent)) if not replace else output_path.name,
-        "original_size": original_size,
-        "optimized_size": optimized_size,
-    }
-
 def optimize_cbz(filepath, lossy=False, jpeg_quality=85, png_level=9, webp_quality=85, replace=False):
     Image, mozjpeg = _ensure_optimizer_deps(require_mozjpeg=not lossy)
     input_path = Path(filepath)
@@ -4294,25 +4139,12 @@ def optimize_cbz(filepath, lossy=False, jpeg_quality=85, png_level=9, webp_quali
     }
 
 def run_optimize(directory, replace=False, lossy=False, jpeg_quality=85, png_level=9,
-                  webp_quality=85, thread_count=4, then_upload=False, use_pingo=False):
+                  webp_quality=85, thread_count=4, then_upload=False):
     console.print()
     console.rule("[bold magenta]MangaDot CBZ Optimizer[/bold magenta]", style="green")
     console.print()
 
-    pingo_path = None
-    if use_pingo:
-        pingo_path = _ensure_pingo_ready()
-        if pingo_path:
-            console.print()
-
-    if not pingo_path:
-        _ensure_optimizer_deps(require_mozjpeg=not lossy)  # fail fast before scanning
-
-    backend_label = "PINGO" if pingo_path else "BUILT-IN (mozjpeg/Pillow)"
-    console.print(f"[bold white on blue] BACKEND: {backend_label} [/bold white on blue]")
-    if pingo_path:
-        print_info(f"pingo binary: {pingo_path}")
-    console.print()
+    _ensure_optimizer_deps(require_mozjpeg=not lossy)  # fail fast before scanning
 
     if lossy:
         print_warning(
@@ -4356,10 +4188,7 @@ def run_optimize(directory, replace=False, lossy=False, jpeg_quality=85, png_lev
         console.print()
 
     mode_desc = "IN-PLACE (originals overwritten)" if replace else "SUBFOLDER (optimized/)"
-    if pingo_path:
-        quality_desc = f"lossy JPEG q{jpeg_quality}/WEBP q{webp_quality}" if lossy else "lossless"
-    else:
-        quality_desc = f"lossy JPEG q{jpeg_quality}/WEBP q{webp_quality}" if lossy else "lossless (pixel-identical)"
+    quality_desc = f"lossy JPEG q{jpeg_quality}/WEBP q{webp_quality}" if lossy else "lossless (pixel-identical)"
     console.print(f"[bold white on dark_green] MODE: {mode_desc} [/bold white on dark_green]")
     print_info(f"Found {len(targets)} archive(s) · {quality_desc} · {thread_count} thread(s)")
     console.print()
@@ -4367,16 +4196,10 @@ def run_optimize(directory, replace=False, lossy=False, jpeg_quality=85, png_lev
     results = []
     start = time.time()
     with concurrent.futures.ThreadPoolExecutor(max_workers=thread_count) as pool:
-        if pingo_path:
-            futures = {
-                pool.submit(optimize_cbz_pingo, path, pingo_path, replace, lossy, jpeg_quality, webp_quality): path
-                for path in targets
-            }
-        else:
-            futures = {
-                pool.submit(optimize_cbz, path, lossy, jpeg_quality, png_level, webp_quality, replace): path
-                for path in targets
-            }
+        futures = {
+            pool.submit(optimize_cbz, path, lossy, jpeg_quality, png_level, webp_quality, replace): path
+            for path in targets
+        }
         with console.status("[cyan]Optimizing archives...[/cyan]", spinner="dots") as status:
             done = 0
             for future in concurrent.futures.as_completed(futures):
@@ -4390,7 +4213,7 @@ def run_optimize(directory, replace=False, lossy=False, jpeg_quality=85, png_lev
                 status.update(f"[cyan]Optimizing archives... ({done}/{len(targets)})[/cyan]")
     elapsed = time.time() - start
 
-    table_title = f"Optimization Results — {backend_label} · {mode_desc}"
+    table_title = f"Optimization Results · {mode_desc}"
     table = Table(title=table_title, box=box.SIMPLE_HEAVY)
     table.add_column("File", overflow="fold")
     table.add_column("Original", justify="right")
@@ -8475,12 +8298,7 @@ def build_arg_parser():
     parser.add_argument("--optimize-threads", type=_positive_int, default=None, metavar="N",
                          help="Parallel archives to optimize at once (default: 4). Remembered across runs when explicitly passed. Separate from the interactive upload thread-count prompt.")
     parser.add_argument("--pingo", action="store_true", default=None,
-                         help="Modifier for --optimize/--optimize-only — has no effect on its own. "
-                              "Use a local pingo binary (must sit next to mangadot.py) instead of the "
-                              "built-in mozjpeg/Pillow optimizer — replaces that pipeline entirely for "
-                              "this run. Remembered across runs when explicitly passed. Pingo has no official macOS build; on unsupported platforms or "
-                              "if the binary isn't found, this falls back to mozjpeg/Pillow with a "
-                              "visible notice rather than failing silently.")
+                         help=argparse.SUPPRESS)      # gone; still accepted so old commands keep working
     parser.add_argument("--refresh-uv-cache", action="store_true",
                          help="Clear uv's cached environment for this script and exit (only relevant "
                               "when running via 'uv run'). Forces the next run to re-resolve every "
@@ -8549,15 +8367,14 @@ def main():
         _remember_setting("optimize_webp_quality", args.optimize_webp_quality)
     if args.optimize_threads is not None:
         _remember_setting("optimize_threads", args.optimize_threads)
-    if args.pingo is not None:
-        _remember_setting_force("pingo", bool(args.pingo))
+    if args.pingo:
+        print_info("--pingo is no longer needed: the built-in compressor replaced Pingo, so it is used instead.")
     # Resolve effective values for this run
     resolved_optimize_lossy = args.optimize_lossy if args.optimize_lossy is not None else bool(saved_config.get("optimize_lossy", False))
     resolved_optimize_replace = args.optimize_replace if args.optimize_replace is not None else bool(saved_config.get("optimize_replace", False))
     resolved_optimize_jpeg = args.optimize_jpeg_quality if args.optimize_jpeg_quality is not None else int(saved_config.get("optimize_jpeg_quality", 85))
     resolved_optimize_webp = args.optimize_webp_quality if args.optimize_webp_quality is not None else int(saved_config.get("optimize_webp_quality", 85))
     resolved_optimize_threads = args.optimize_threads if args.optimize_threads is not None else int(saved_config.get("optimize_threads", 4))
-    resolved_pingo = args.pingo if args.pingo is not None else bool(saved_config.get("pingo", False))
 
     _join_update_lock()
     _check_for_updates()
@@ -8586,7 +8403,6 @@ def main():
             webp_quality=resolved_optimize_webp,
             thread_count=resolved_optimize_threads,
             then_upload=False,
-            use_pingo=resolved_pingo,
         )
         # run_optimize() calls sys.exit(0) itself once the summary is shown.
 
@@ -8624,7 +8440,6 @@ def main():
             webp_quality=resolved_optimize_webp,
             thread_count=resolved_optimize_threads,
             then_upload=True,
-            use_pingo=resolved_pingo,
         )
         if not upload_dir:
             print_error("Nothing was optimized, so there is nothing to upload from this folder.")
