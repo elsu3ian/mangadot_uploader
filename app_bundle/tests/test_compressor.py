@@ -122,6 +122,22 @@ class MangaDotPageTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(c.mangadot_page(data, name), (data, os.path.splitext(name)[1], False))
 
+    def test_webp_and_avif_pages_are_only_compressed_losslessly(self):
+        page = colour_page()
+        loose = save(page, "WEBP", lossless=True, quality=0, method=0)
+        for name in ("a.webp", "misnamed.png"):
+            out, ext, changed = c.mangadot_page(loose, name)
+            self.assertEqual((ext, changed), (".webp", True))
+            self.assertLess(len(out), len(loose))
+            self.assertEqual(pixels(out), pixels(loose))
+        lossy = {"lossy.webp": save(page, "WEBP", quality=95)}
+        if "avif" in c.output_formats():
+            lossy["a.avif"] = save(page, "AVIF", quality=80)
+        for name, data in lossy.items():        # q82 would be smaller, but would lose quality again
+            with self.subTest(name):
+                self.assertGreater(len(data), len(save(page, "WEBP", quality=82, method=6)))
+                self.assertEqual(c.mangadot_page(data, name), (data, os.path.splitext(name)[1], False))
+
     def test_jpeg_colour_noise_still_counts_as_black_and_white(self):
         page = load(save(bw_page().convert("RGB"), "JPEG", quality=60))
         self.assertTrue(c.is_black_and_white(page))

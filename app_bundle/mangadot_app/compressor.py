@@ -900,7 +900,10 @@ def _rewrite_zip(source: Path, target: Path, page_fn, progress=None, stop=None):
 
 def mangadot_page(data: bytes, name: str):
     """One page through MangaDot's own settings. Returns (data, ext, changed); the
-    original comes back when WebP is not smaller or can't hold the page."""
+    original comes back when WebP is not smaller or can't hold the page.
+
+    MangaDot's server skips WebP and AVIF pages. Here they are only compressed
+    losslessly, so a page never loses quality a second time."""
     ext = os.path.splitext(name)[1].lower()
     keep = (data, ext, False)
     try:
@@ -909,6 +912,9 @@ def mangadot_page(data: bytes, name: str):
         with Image.open(io.BytesIO(data)) as opened:
             if getattr(opened, "n_frames", 1) > 1 or max(opened.size) > WEBP_MAX_SIDE:
                 return keep
+            if opened.format in ("WEBP", "AVIF"):
+                result = process_image(data, name, Options(fmt="webp"))
+                return (result.data, result.ext, True) if result.changed else keep
             opened.load()
             if opened.mode in ("CMYK", "LAB") or opened.mode[:1] in ("I", "F"):
                 return keep

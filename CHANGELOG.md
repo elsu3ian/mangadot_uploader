@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- **MangaDot Compression (GUI & CLI):** Every cbz and zip chapter now goes through MangaDot's own image settings before it is uploaded: WebP at quality 82, lossless for black and white pages, metadata removed. A page that wouldn't get smaller is uploaded as it is, and if the whole chapter doesn't get smaller the original file is sent. Your files are never changed.
+- **MangaDot Compression (GUI & CLI):** Every cbz and zip chapter now goes through MangaDot's own image settings before it is uploaded: WebP at quality 82, lossless for black and white pages, metadata removed. Pages that are already WebP or AVIF are only compressed losslessly, so they never lose quality a second time. A page that wouldn't get smaller is uploaded as it is, and if the whole chapter doesn't get smaller the original file is sent. Your files are never changed.
   - It is on by default. Turn it off in Settings -> CBZ Optimizer, or with `--no-mangadot-compression` in the CLI.
   - Paused and interrupted uploads continue with the same compressed file.
   - The temporary copies count as "Paused upload" in Clear cache.
