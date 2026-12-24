@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from .. import compressor, compressor_history
 from ..util import fmt_size
-from . import theme
+from . import glass, theme
 from .theme import Color
 from .widgets import Backdrop, SegmentedToggle, StatCard, action_button, hint_label, section_label
 
@@ -130,6 +130,7 @@ def _to_qimage(im):
 
 
 def _dialog_body(dialog):
+    glass.attach(dialog)
     outer = QVBoxLayout(dialog)
     outer.setContentsMargins(0, 0, 0, 0)
     backdrop = Backdrop()

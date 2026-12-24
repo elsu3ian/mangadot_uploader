@@ -20,7 +20,7 @@ from .widgets import (
     heading, hint_label, section_label, action_button,
     glyph_tile, ResponsiveRow, StatusPill
 )
-from . import theme, thread_is_running, workers
+from . import glass, theme, thread_is_running, workers
 from .compressor_window import open_compressor
 from .theme import Color
 from .update_ui import UpdateBanner, controller, show_whats_new
@@ -56,6 +56,7 @@ class StartupSettingsDialog(QDialog):
 
     def __init__(self, parent=None, stay_open_on_accept=False, session=None, username=None):
         super().__init__(parent)
+        glass.attach(self)
         self.stay_open_on_accept = stay_open_on_accept
         self.session = session
         self.username = username or ""
@@ -130,7 +131,7 @@ class StartupSettingsDialog(QDialog):
             col = QVBoxLayout()
             col.setSpacing(1)
             t = QLabel(title)
-            t.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
+            t.setStyleSheet("font-weight: 600;")          # the color comes from the theme, also a new one
             col.addWidget(t)
             col.addWidget(hint_label(text))
             row.addLayout(col, 1)
@@ -324,6 +325,24 @@ class StartupSettingsDialog(QDialog):
         theme_row.addWidget(theme_lbl)
         theme_row.addWidget(self.theme_combo, 1)
         app_layout.addLayout(theme_row)
+
+        glass_row = QHBoxLayout()
+        glass_row.setSpacing(10)
+        glass_label = QLabel("Window glass:")
+        glass_label.setProperty("role", "muted")
+        self.glass_combo = QComboBox()
+        self.glass_combo.setMinimumHeight(34)
+        self.glass_combo.setStyleSheet(self._dark_input_style)
+        for kind, label in glass.CHOICES:
+            self.glass_combo.addItem(label, kind)
+        self.glass_combo.setCurrentIndex(max(0, self.glass_combo.findData(config_mod.get_window_glass())))
+        self.glass_combo.setToolTip("Blur and Acrylic show what is behind the window. Mica takes the colors of your desktop picture."
+                                    if glass.supported() else "Needs Windows 11.")
+        self.glass_combo.setEnabled(glass.supported())
+        self.glass_combo.currentIndexChanged.connect(self._on_glass_changed)
+        glass_row.addWidget(glass_label)
+        glass_row.addWidget(self.glass_combo, 1)
+        app_layout.addLayout(glass_row)
 
         win_row = QHBoxLayout()
         win_row.setSpacing(10)
@@ -683,6 +702,7 @@ class StartupSettingsDialog(QDialog):
             self.skip_profile_checkbox.setChecked(config_mod.get_skip_profile_screen())
             self.auto_refresh_web_checkbox.setChecked(config_mod.get_auto_refresh_web_session())
             self.update_check_checkbox.setChecked(updates.checks_enabled())
+            self.glass_combo.setCurrentIndex(max(0, self.glass_combo.findData(config_mod.get_window_glass())))
             self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(config_mod.get_theme())))
         if storage.LOGINS in cleared:
             self._invalidate_cached_token_session()
@@ -729,12 +749,16 @@ class StartupSettingsDialog(QDialog):
         self.theme_id = theme.apply_theme(QApplication.instance(), tid, persist=True)
         self.theme_changed.emit(self.theme_id)
 
+    def _on_glass_changed(self, _index=None):
+        config_mod.set_window_glass(self.glass_combo.currentData())
+        glass.refresh()
+
     def apply_theme_colors(self):
         self._dark_input_style = theme.dark_input_style()
         for w in (
             self.token_name_input, self.token_secret_input,
             self.proxy_input, self.no_verify_checkbox, self.debug_checkbox,
-            self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo,
+            self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo, self.glass_combo,
             self.update_check_checkbox,
             self.mangadot_compression_cb,
         ):

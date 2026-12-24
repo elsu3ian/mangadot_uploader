@@ -20,7 +20,7 @@ from .. import config as config_mod
 from .. import parser as parser_mod
 from .. import util
 from ..batch_job import SeriesJob
-from . import thread_is_running, workers
+from . import glass, thread_is_running, workers
 from . import theme
 from .theme import Color
 from .widgets import (
@@ -137,6 +137,7 @@ class _CreateFromMangaBakaDialog(QDialog):
 
     def __init__(self, session, dark_input_style, prefill_query="", parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.session = session
         self.created_id = None
         self.created_title = None

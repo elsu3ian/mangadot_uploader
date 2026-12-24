@@ -28,6 +28,9 @@ All notable changes to this project will be documented in this file.
   - Turns folders of images into cbz files.
   - Results go to a `compressed` folder, or to one you choose, with the subfolders kept. Replacing the originals is possible too: it is off by default, asks first and moves the originals to the Recycle Bin.
   - `Image Compressor.bat` opens it as an app of its own, without the uploader.
+  - The options are on four pages, and a dot marks the pages where you changed something. Ctrl+O adds files, Ctrl+Enter starts, Enter compares and Ctrl+1 to Ctrl+4 switch pages.
+- **Glass Windows (GUI):** Windows can show what is behind them, blurred. Choose Blur, Acrylic, Mica or Mica Alt under Settings -> Network & App -> Window glass. It works with every color theme and needs Windows 11.
+- **Aquatic Glass Theme (GUI):** A deep sea theme that comes with acrylic glass.
 
 ### Changed
 - **Automatic Setup (GUI & CLI):** The launchers check your PC for Python and every package. If anything is missing they install it all into the `runtime` folder without asking, and leave your PC's own Python alone.
@@ -39,6 +42,7 @@ All notable changes to this project will be documented in this file.
 - **Pingo (GUI & CLI):** The built-in compressor makes files as small or smaller, so `pingo.exe` is gone and the download is 2.9 MB smaller. `--pingo` is still accepted and uses the built-in compressor.
 
 ### Fixed
+- **Theme Switch (GUI):** Button icons and two titles in Settings could not be seen after switching from a dark to a light theme.
 - **Animated Pages (GUI & CLI):** The optimizer cut animated WebP and PNG pages down to one frame. They are left alone now.
 
 ## [3.1.0] - 2026-12-18

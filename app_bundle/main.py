@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QSpacerItem, QSizePolicy, QDialog
 )
 
-from mangadot_app.gui import theme
+from mangadot_app.gui import glass, theme
 from mangadot_app.gui import thread_is_running
 from mangadot_app.gui.widgets import Backdrop, StepStrip, ProfileLoginPage, EmptyState
 from mangadot_app.gui.picker_screen import PickerScreen
@@ -245,6 +245,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, settings):
         super().__init__()
+        glass.attach(self)
         self.setWindowTitle("MangaDot Uploader")
         self.setMinimumSize(760, 500)
         self.settings = settings

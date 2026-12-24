@@ -330,6 +330,18 @@ def set_theme(theme_id: str) -> str:
     return clean
 
 
+def get_window_glass() -> str:
+    """"" for the glass that belongs to the color theme, "off", or a kind from gui/glass.py."""
+    return str(load_config().get("window_glass") or "")
+
+
+def set_window_glass(kind: str):
+    with _config_lock:
+        cfg = load_config()
+        cfg["window_glass"] = str(kind or "")
+        save_config(cfg)
+
+
 def get_window_geometry():
     cfg = load_config()
     w = cfg.get("window_width")

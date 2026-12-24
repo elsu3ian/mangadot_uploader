@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 
 from .. import util
 from ..parser import LOOSE_FILES_KEY
-from . import theme
+from . import glass, theme
 from .theme import Color
 from .widgets import (hint_label, section_label, attach_combo_dots_overlay, heading, action_button,
                       back_button, continue_button, glyph_label, TitledCard)
@@ -51,6 +51,7 @@ class FolderLanguageDialog(QDialog):
 
     def __init__(self, folders, default_language, parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.setWindowTitle("Language of folders")
         self.languages = {}
         self._combos = {}

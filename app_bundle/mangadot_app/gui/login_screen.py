@@ -11,7 +11,7 @@ from PySide6.QtSvgWidgets import QSvgWidget
 from .. import net
 from .. import tokens
 from .. import util
-from . import thread_is_running
+from . import glass, thread_is_running
 from . import web_login_dialog
 from .widgets import heading, action_button, glyph_label, section_label, hint_label
 from . import theme
@@ -79,6 +79,7 @@ class LoginScreen(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Signing in\u2026")
         self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.CustomizeWindowHint)
+        glass.attach(self)
         self.setModal(False)
         self.setFixedWidth(560)
 

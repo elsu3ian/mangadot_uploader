@@ -9,7 +9,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ### Desktop GUI
 
 ![Settings](docs/screenshots/gui-settings-themes.jpg)
-*Settings: 14 color themes, Clear cache and updates. Tokens, proxy and compression are here too.*
+*Settings: 15 color themes, Clear cache and updates. Tokens, proxy and compression are here too.*
 
 ![Multi-Series Picker and Preview](docs/screenshots/gui-picker-queue.jpg)
 *Manga Picker: drop one or more series folders, search MangaDot and check the cover and details before you continue.*
@@ -64,8 +64,9 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 - **MangaBaka Integration**: Search MangaBaka or paste a MangaBaka series link to prefill metadata and cover art and create missing manga titles directly on MangaDot.
 
 ### Desktop GUI Experience
-- **Modern Glass Shell & 14 Live Themes**: Collapsible sidebar navigation, persistent window geometry with reset option, DPI-aware narrow-window wrapping, Unicode font fallbacks, and **14 selectable color themes**:
-  - `abyss`, `crimson_forge`, `twilight_prism`, `verdant_pulse`, `ivory_daybreak`, `amoled`, `catppuccin_mocha`, `catppuccin_macchiato`, `catppuccin_latte`, `dracula`, `nord`, `tokyo_night`, `gruvbox_dark`, `rose_pine`
+- **Modern Glass Shell & 15 Live Themes**: Collapsible sidebar navigation, persistent window geometry with reset option, DPI-aware narrow-window wrapping, Unicode font fallbacks, and **15 selectable color themes**:
+  - `abyss`, `crimson_forge`, `twilight_prism`, `verdant_pulse`, `ivory_daybreak`, `amoled`, `catppuccin_mocha`, `catppuccin_macchiato`, `catppuccin_latte`, `dracula`, `nord`, `tokyo_night`, `gruvbox_dark`, `rose_pine`, `aquatic_glass`
+- **Glass Windows**: On Windows 11 every theme can be see-through: Blur, Acrylic, Mica or Mica Alt, under Settings -> Network & App -> Window glass.
 - **My Uploads Hub & Upload Reminders**: Two-tab `My uploads` view (accessible anytime from the sidebar or Startup Settings -> Upload History):
   - **Uploaded series**: Syncs your library and site approval/pending/rejected stats via `/api/uploads/mine/series` with a live rotating sync icon, debounced search, and 100-row pagination.
   - **Reminders**: Schedule daily, interval, or weekday upload reminders with source links and Windows tray notifications when due.
@@ -134,7 +135,7 @@ This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` +
 
 ### GUI Flow
 1. Double-click **`Start MangaDot GUI.bat`** (or run `python app_bundle/main.py`).
-2. **Settings (optional before login)**: Configure Upload Tokens, 14 themes, proxy/SSL debugging, compression, or open **My uploads -> Open** straight from Settings using your active token.
+2. **Settings (optional before login)**: Configure Upload Tokens, 15 themes, proxy/SSL debugging, compression, or open **My uploads -> Open** straight from Settings using your active token.
 3. **Sign in**: Select or add an Upload Token (`mdot_...`), or click **Sign in with In-App Browser**.
 4. **Manga Picker**: Browse or drag & drop a series folder (or a multi-series parent folder), match each queued series on MangaDot (or create via MangaBaka), and configure chapter naming + spread stitching / volume cover / skip-existing options.
 5. **Attribution -> Subset -> Review -> Upload -> Summary**: Assign group folders or `[Bracket]` tags, optionally filter chapter ranges, clean titles/numbers in the review grid, and upload sequentially across your queued series.

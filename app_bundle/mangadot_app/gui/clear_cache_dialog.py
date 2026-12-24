@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QHBoxLayout, QMessageBox, QVBoxLayout
 
 from .. import storage, util
-from . import theme, web_login_dialog
+from . import glass, theme, web_login_dialog
 from .widgets import Backdrop, action_button, heading, hint_label
 
 
@@ -12,6 +12,7 @@ class ClearCacheDialog(QDialog):
 
     def __init__(self, parent=None, busy=None):
         super().__init__(parent)
+        glass.attach(self)
         self._busy = busy or (lambda: False)
         self.cleared = []
         self.setWindowTitle("MangaDot Uploader - Clear cache")

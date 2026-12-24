@@ -19,14 +19,14 @@ from PySide6.QtGui import (QColor, QPainter, QPixmap, QIcon, QMovie, QPainterPat
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtCore import QEvent, QRect
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QCursor, QFont, QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (
-    QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
+    QApplication, QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
     QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout, QGroupBox,
     QScrollArea, QMessageBox, QLayout, QStyle
 )
 
-from . import theme, thread_is_running, workers
+from . import glass, theme, thread_is_running, workers
 from .theme import Color
 from .. import net
 from .. import image_cache
@@ -273,7 +273,24 @@ def glyph_tile(name, color=None, pixel_size=20, size=40, round_=False):
     return lb
 
 
-class GlowButton(QPushButton):
+class _ActionButton(QPushButton):
+    """A button whose icon follows the theme, unless something else has set another icon."""
+
+    _glyph = None
+
+    def set_glyph(self, name, variant):
+        icon = glyph_icon(name, _button_icon_color(variant), 16)
+        if not icon.isNull():
+            self.setIcon(icon)
+            self.setIconSize(QSize(16, 16))
+            self._glyph = name, variant, self.icon().cacheKey()
+
+    def apply_theme_colors(self):
+        if self._glyph and self.icon().cacheKey() == self._glyph[2]:
+            self.set_glyph(*self._glyph[:2])
+
+
+class GlowButton(_ActionButton):
     """Glossy primary button with a soft theme-tinted glow that dims while disabled
     (follows the enabled state through changeEvent, no setEnabled patching)."""
 
@@ -290,6 +307,7 @@ class GlowButton(QPushButton):
         self._glow.setColor(theme.accent_qcolor(alpha))
 
     def apply_theme_colors(self):
+        super().apply_theme_colors()
         self._sync_glow()
 
     def changeEvent(self, event):
@@ -311,14 +329,11 @@ def _button_icon_color(variant):
 def action_button(text, variant="secondary", glyph=None, tooltip=""):
     """The one button system: variant 'primary' (glowing accent), 'secondary'
     (glass), 'danger' (red glass) or 'flat' (text only); optional icon glyph."""
-    b = GlowButton(text) if variant == "primary" else QPushButton(text)
+    b = GlowButton(text) if variant == "primary" else _ActionButton(text)
     if variant != "secondary":
         b.setProperty("variant", variant)
     if glyph:
-        ic = glyph_icon(glyph, _button_icon_color(variant), 16)
-        if not ic.isNull():
-            b.setIcon(ic)
-            b.setIconSize(QSize(16, 16))
+        b.set_glyph(glyph, variant)
     if tooltip:
         b.setToolTip(tooltip)
     b.setCursor(Qt.PointingHandCursor)
@@ -448,15 +463,18 @@ class Card(QFrame):
 class Backdrop(QWidget):
     """The window background behind the glass panels: a dark vertical gradient with
     two soft light spots (cyan top right, violet bottom left). Children stay
-    transparent (see theme.stylesheet()), so every screen sits on it."""
+    transparent (see theme.stylesheet()), so every screen sits on it.
+
+    In a glass window only the light spots are drawn, glass.py fills the rest."""
 
     def paintEvent(self, _event):
         p = QPainter(self)
         r = self.rect()
-        g = QLinearGradient(0, 0, 0, r.height())
-        g.setColorAt(0, QColor(theme.BACKDROP_TOP))
-        g.setColorAt(1, QColor(theme.BACKDROP_BOTTOM))
-        p.fillRect(r, g)
+        if not glass.is_glass(self):
+            g = QLinearGradient(0, 0, 0, r.height())
+            g.setColorAt(0, QColor(theme.BACKDROP_TOP))
+            g.setColorAt(1, QColor(theme.BACKDROP_BOTTOM))
+            p.fillRect(r, g)
         for (cx, cy, rad), rgba in (((r.width() * 0.92, r.height() * 0.02, max(r.width(), 600) * 0.55),
                                      theme.GLOW_CYAN),
                                     ((r.width() * 0.18, r.height() * 1.02, max(r.width(), 600) * 0.5),
@@ -466,6 +484,16 @@ class Backdrop(QWidget):
             rg.setColorAt(1, QColor(rgba[0], rgba[1], rgba[2], 0))
             p.fillRect(r, rg)
         p.end()
+
+
+def open_centered(window, width, height):
+    """Gives a new window this size, or less on a small screen, in the middle of the
+    screen the person is working on."""
+    active = QApplication.activeWindow()
+    screen = active.screen() if active is not None else QGuiApplication.screenAt(QCursor.pos()) or window.screen()
+    room, title = screen.availableGeometry(), 32
+    width, height = min(width, room.width() - 40), min(height, room.height() - title - 30)
+    window.setGeometry(room.x() + (room.width() - width) // 2, room.y() + title + (room.height() - title - height) // 2, width, height)
 
 
 class Divider(QFrame):

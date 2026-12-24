@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import reminders as R
-from . import theme
+from . import glass, theme
 from .theme import Color
 from .widgets import (
     heading, hint_label, section_label, action_button, back_button, choice_tile, FooterBar,
@@ -48,6 +48,7 @@ class ReminderDialog(QDialog):
 
     def __init__(self, reminder: dict, parent=None, path=None, clock=datetime.now):
         super().__init__(parent)
+        glass.attach(self)
         self._rem = dict(reminder)
         self._path = path
         self._clock = clock

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .. import config as config_mod
 from .. import net
 from .. import tokens
-from . import theme, workers, thread_is_running
+from . import glass, theme, thread_is_running, workers
 from .theme import Color
 from .widgets import heading, hint_label, make_flat, make_flat_link, GlassBox, StatCard, StatusPill
 from .widgets import action_button, EmptyState, FooterBar, glyph_icon, icon_family, rotating_glyph_frames
@@ -879,6 +879,7 @@ class UploadHistoryDialog(QDialog):
 
     def __init__(self, parent=None, session=None, username: Optional[str] = None):
         super().__init__(parent)
+        glass.attach(self)
         self.setWindowTitle("MangaDot Uploader \u2014 Upload History")
         self.resize(1080, 680)
         self.setMinimumSize(920, 520)

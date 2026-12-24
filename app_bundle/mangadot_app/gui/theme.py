@@ -7,8 +7,9 @@ product instead of a pile of default Qt widgets.
 
 The look is "dark glass": translucent panels with a bright top hairline over
 the gradient backdrop (widgets.Backdrop, two soft light spots), glossy cyan
-primary buttons with a glow. Qt has no real blur-behind, so "glass" is tint +
-hairline; popups, menus and cell editors stay opaque on purpose.
+primary buttons with a glow. The panels are tint + hairline; glass.py can make the
+window behind them really see-through. Popups, menus and cell editors stay opaque on
+purpose.
 
 Usage:
     from . import theme
@@ -736,6 +737,50 @@ THEMES = {
         "input_bg": "rgba(20, 18, 30, 190)",
         "input_bg_focus": "#191724",
     },
+    "aquatic_glass": {
+        "label": "Aquatic Glass",
+        "is_light": False,
+        "glass": "acrylic",         # see glass.py; Settings can choose another one or none
+        "colors": {
+            "BG_APP": "#0a1a26",
+            "BG_BASE": "#0d202e",
+            "BG_SURFACE": "#112838",
+            "BG_RAISED": "#173346",
+            "BG_HOVER": "#1c3d53",
+            "BG_PRESSED": "#112a3b",
+            "BG_INPUT": "#0e2231",
+            "BORDER": "#24485f",
+            "BORDER_SOFT": "#1b394c",
+            "TEXT_BRIGHT": "#ffffff",
+            "TEXT_PRIMARY": "#e6f6fb",
+            "TEXT_SECONDARY": "#a9c9d6",
+            "TEXT_MUTED": "#86a8b7",
+            "TEXT_DISABLED": "#55727f",
+            "TEXT_ON_ACCENT": "#04222c",
+            "TEXT_ON_SUCCESS": "#052e16",
+            "ACCENT": "#4FD8F7",
+            "ACCENT_HOVER": "#7CE5FB",
+            "ACCENT_PRESSED": "#2FBBDC",
+            "ACCENT_SOFT": "#143d4f",
+            "ACCENT_SOFT_BORDER": "#2a6179",
+            "ROW_ALT": "#0e2231",
+            "ROW_HOVER": "#163247",
+            "ROW_SELECTED": "#1a435a",
+            "ROW_DUPLICATE": "#3a1f2a",
+            "ROW_DUPLICATE_HOVER": "#472634",
+        },
+        "primary_text": "#ecfcff",
+        "backdrop_top": "#0a2233",
+        "backdrop_bottom": "#061420",
+        "glow_primary": (79, 216, 247, 44),
+        "glow_secondary": (45, 212, 191, 34),
+        "sidebar_top": "rgba(10, 32, 47, 150)",
+        "sidebar_bottom": "rgba(6, 20, 31, 150)",
+        "glass_panel": "rgba(12, 36, 52, 120)",
+        "table_bg": "rgba(6, 22, 34, 130)",
+        "input_bg": "rgba(4, 18, 28, 140)",
+        "input_bg_focus": "rgba(4, 18, 28, 210)",
+    },
 }
 
 
@@ -896,6 +941,8 @@ def apply_theme(app=None, theme_id: str | None = None, *, persist: bool = False)
                     w.update()
         finally:
             _APPLYING_THEME = False
+        from . import glass
+        glass.refresh()
     return resolved
 
 

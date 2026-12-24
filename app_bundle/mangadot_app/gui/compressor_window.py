@@ -24,10 +24,12 @@ from PySide6.QtWidgets import (
 from .. import compressor, compressor_history
 from .. import config as config_mod
 from ..util import fmt_size
-from . import theme, thread_is_running, workers
+from . import glass, theme, thread_is_running, workers
 from .compressor_dialogs import CompareDialog, CropDialog, HistoryDialog, TrimDialog, clock
 from .theme import Color
-from .widgets import Backdrop, EmptyState, StatCard, action_button, glyph_icon, heading, hint_label, section_label
+from .widgets import (
+    Backdrop, Divider, EmptyState, StatCard, action_button, glyph_icon, heading, hint_label, open_centered, section_label,
+)
 
 _MODES = (
     ("lossless", "Lossless", "check", "Identical pixels, as small as they get."),
@@ -53,6 +55,12 @@ _TURNS = ((0, "Don't turn"), (90, "Turn right"), (180, "Upside down"), (270, "Tu
 _MIRRORS = (("", "Don't mirror"), ("mirror", "Left to right"), ("flip", "Top to bottom"), ("both", "Both ways"))
 _SHADES = ((0, "Keep all"), (16, "16 shades"), (8, "8 shades"), (4, "4 shades"))
 _SPLITS = (("", "Keep"), ("rtl", "Cut, right to left"), ("ltr", "Cut, left to right"))
+_PAGES = ("Compress", "Picture", "Video", "More")
+_PAGE_OPTIONS = (               # what "Reset this page" sets back, by the names in _controls()
+    ("quality", "target", "look", "nearly", "format", "effort"),
+    ("trim", "exact", "width", "height", "turn", "mirror", "shape", "shades", "split", "smart"),
+    ("codec", "into", "fps", "film_width", "audio", "kbps", "gpu", "screen", "tracks", "opus"),
+    ("saving", "metadata", "jobs", "bigger", "sharp", "rgb"))
 _CONFIG_KEY = "image_compressor"
 _FILES_AT_ONCE = 3
 _THUMB = 44
@@ -224,40 +232,81 @@ class _DropArea(QFrame):
             f"background-color: {theme.accent_rgba(30 if hot else 8)}; }}")
 
 
-class _Section(QWidget):
-    """A part of the options that opens and closes with a click on its title."""
+class _Pages(QWidget):
+    """The options in pages, with a button for each on top. A dot marks a page where
+    something is set, so that nothing that changes the files is out of sight."""
 
-    def __init__(self, title, opened=False):
+    def __init__(self, titles):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        self.button = QPushButton(title)
-        self.button.setCheckable(True)
-        self.button.setCursor(Qt.PointingHandCursor)
-        self.button.setStyleSheet(
-            f"QPushButton {{ text-align: left; border: none; border-radius: 0; border-top: 1px solid {theme.GLASS_BORDER}; background: transparent; "
-            f"color: {Color.TEXT_SECONDARY}; font-weight: 600; padding: 9px 2px 5px 2px; }}"
-            f"QPushButton:hover {{ color: {Color.ACCENT}; }}")
-        self._title = title
-        self.body = QWidget()
-        self.form = QVBoxLayout(self.body)
-        self.form.setContentsMargins(0, 0, 0, 6)
-        self.form.setSpacing(7)
-        layout.addWidget(self.button)
-        layout.addWidget(self.body)
-        self.button.toggled.connect(self._show)
-        self.button.setChecked(opened)
-        self._show(opened)
+        layout.setSpacing(8)
+        bar = QFrame()
+        bar.setObjectName("pageBar")
+        bar.setStyleSheet(
+            f"QFrame#pageBar {{ background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px; }}"
+            f"QPushButton {{ border: none; border-radius: 7px; background: transparent; color: {Color.TEXT_SECONDARY}; "
+            f"font-size: 12px; font-weight: 600; padding: 6px 2px; }}"
+            f"QPushButton:hover {{ color: {Color.TEXT_PRIMARY}; background-color: {theme.GLASS_BG}; }}"
+            f"QPushButton:focus {{ border: 1px solid {theme.accent_rgba(140)}; }}"
+            f"QPushButton:checked {{ color: {Color.TEXT_PRIMARY}; background-color: {theme.accent_rgba(55)}; }}")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self._stack = QStackedWidget()
+        self._group = QButtonGroup(self)
+        self._titles, self.forms, self._resets, self._scrolls = titles, [], [], []
+        for i, title in enumerate(titles):
+            button = QPushButton(title)
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setToolTip(f"Ctrl+{i + 1}")
+            self._group.addButton(button, i)
+            row.addWidget(button, 1)
+            page = QWidget()
+            column = QVBoxLayout(page)
+            column.setContentsMargins(0, 0, 6, 0)
+            column.setSpacing(7)
+            form = QVBoxLayout()
+            form.setSpacing(7)
+            column.addLayout(form)
+            reset = QPushButton("Reset this page")
+            reset.setProperty("variant", "flat")
+            reset.setCursor(Qt.PointingHandCursor)
+            column.addWidget(reset, 0, Qt.AlignLeft)
+            column.addStretch(1)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(page)
+            self._stack.addWidget(scroll)
+            self.forms.append(form)
+            self._resets.append(reset)
+        self._group.idClicked.connect(self.show_page)
+        layout.addWidget(bar)
+        layout.addWidget(self._stack, 1)
+        self.show_page(0)
 
-    def _show(self, opened):
-        self.body.setVisible(opened)
-        self.button.setText(f"{'▾' if opened else '▸'}  {self._title}")
+    def show_page(self, i):
+        self._group.button(i).setChecked(True)
+        self._stack.setCurrentIndex(i)
+
+    def current(self):
+        return self._stack.currentIndex()
+
+    def on_reset(self, i, slot):
+        self._resets[i].clicked.connect(slot)
+
+    def mark(self, i, changed):
+        self._group.button(i).setText(self._titles[i] + (" •" if changed else ""))
+        self._resets[i].setVisible(changed)
 
 
 class CompressorWindow(QWidget):
     def __init__(self, files=(), parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.setWindowTitle("MangaDot Image Compressor")
         self.setAcceptDrops(True)
         self.theme_id = theme.get_theme_id()
@@ -271,11 +320,11 @@ class CompressorWindow(QWidget):
         self._thumb_queue, self._thumbs = [], {}    # pictures by path
         self._close_when_done = False
         self._build_ui()
+        self._defaults = {key: self._value(widget) for key, widget in self._controls().items()}
         self._load_options()
         self._refresh()
         self.add_paths(files)
-        room = self.screen().availableGeometry()
-        self.resize(min(1220, room.width() - 40), min(780, room.height() - 60))
+        open_centered(self, 1220, 800)
 
     # ---- building
     def _build_ui(self):
@@ -289,7 +338,7 @@ class CompressorWindow(QWidget):
         top = QHBoxLayout()
         top.addWidget(heading("Image compressor", "Make images, comics and videos smaller, or convert them. "
                               "Your originals are kept unless you choose to replace them.", glyph="image"), 1)
-        self.history_button = action_button("History", "secondary", "history", "What you have saved so far")
+        self.history_button = action_button("History", "secondary", "history", "What you have saved so far (Ctrl+H)")
         self.history_button.clicked.connect(lambda: HistoryDialog(self).exec())
         top.addWidget(self.history_button, 0, Qt.AlignVCenter)
         page.addLayout(top)
@@ -315,12 +364,16 @@ class CompressorWindow(QWidget):
         self.stop_button = action_button("Stop", "danger", "stop")
         self.stop_button.clicked.connect(self._stop)
         row.addWidget(self.stop_button)
-        self.start_button = action_button("Compress", "primary", "lightning")
+        self.start_button = action_button("Compress", "primary", "lightning", "Ctrl+Enter")
         self.start_button.setMinimumWidth(150)
         self.start_button.clicked.connect(self._start)
         row.addWidget(self.start_button)
         page.addLayout(row)
-        QShortcut(QKeySequence.Paste, self, self._paste)
+        for keys, slot in ((QKeySequence.Paste, self._paste), (QKeySequence.Open, self._pick_files),
+                           ("Ctrl+Shift+O", self._pick_folder), ("Ctrl+Return", self.start_button.click),
+                           ("Ctrl+Enter", self.start_button.click), ("Ctrl+H", self.history_button.click),
+                           *((f"Ctrl+{i + 1}", lambda i=i: self.pages.show_page(i)) for i in range(len(_PAGES)))):
+            QShortcut(QKeySequence(keys), self, slot)
 
     def _button(self, text, variant, glyph, slot, tip=""):
         button = action_button(text, variant, glyph, tip)
@@ -331,15 +384,15 @@ class CompressorWindow(QWidget):
         column = QVBoxLayout()
         column.setSpacing(10)
         buttons = QHBoxLayout()
-        self.add_button = self._button("Add files", "secondary", "add", self._pick_files)
-        self.folder_button = self._button("Add folder", "secondary", "folder", self._pick_folder)
+        self.add_button = self._button("Add files", "secondary", "add", self._pick_files, "Ctrl+O")
+        self.folder_button = self._button("Add folder", "secondary", "folder", self._pick_folder, "Ctrl+Shift+O")
         pack_tip = "Turn a folder of images into a cbz. Every subfolder with images becomes its own cbz."
         self.pack_button = self._button("Folder to cbz", "secondary", "book", self._pick_image_folder, pack_tip)
         self.clear_button = self._button("Clear", "flat", "delete", self._clear, "Take everything off the list")
         self.cut_button = self._button("Trim", "secondary", "clock", self._cut, "Choose the part of the video to keep")
         self.crop_button = self._button("Crop", "secondary", "edit", self._crop, "Choose the part of the picture to keep")
         self.compare_button = self._button("Compare", "secondary", "search", self._compare,
-                                           "Before and after. Select two files to compare them with each other.")
+                                           "Before and after (Enter). Select two files to compare them with each other.")
         self.open_button = self._button("Open folder", "secondary", "open", self._open_folder)
         for button in (self.add_button, self.folder_button, self.pack_button, self.clear_button):
             buttons.addWidget(button)
@@ -372,8 +425,10 @@ class CompressorWindow(QWidget):
         self.table.customContextMenuRequested.connect(self._show_menu)
         remove = QShortcut(QKeySequence.Delete, self.table, self._remove_selected)
         remove.setContext(Qt.WidgetShortcut)
+        for key in (Qt.Key_Return, Qt.Key_Enter):
+            QShortcut(QKeySequence(key), self.table, self._compare).setContext(Qt.WidgetShortcut)
         self.drop_area = _DropArea((self._button("Add files", "primary", "add", self._pick_files),
-                                    self._button("Add folder", "secondary", "folder", self._pick_folder),
+                                    self._button("Add folder", "secondary", "folder", self._pick_folder, "Ctrl+Shift+O"),
                                     self._button("Folder to cbz", "secondary", "book", self._pick_image_folder, pack_tip)))
         self.stack = QStackedWidget()
         self.stack.addWidget(self.drop_area)
@@ -442,11 +497,15 @@ class CompressorWindow(QWidget):
     def _build_options(self):
         content = QFrame()
         content.setProperty("glass", "true")
-        form = QVBoxLayout(content)
-        form.setContentsMargins(14, 12, 14, 12)
-        form.setSpacing(7)
+        content.setFixedWidth(356)
+        panel = QVBoxLayout(content)
+        panel.setContentsMargins(12, 12, 12, 12)
+        panel.setSpacing(7)
+        self.pages = _Pages(_PAGES)
+        panel.addWidget(self.pages, 1)
+        form, picture, video, more = self.pages.forms
 
-        def field(label, widget, layout=form):
+        def field(label, widget, layout):
             text = QLabel(label)
             text.setProperty("role", "muted")
             layout.addWidget(text)
@@ -466,7 +525,6 @@ class CompressorWindow(QWidget):
                 grid.addLayout(cell, i // 2, i % 2)
             layout.addLayout(grid)
 
-        form.addWidget(section_label("Compression"))
         form.addWidget(self._build_modes())
         self.mode_hint = hint_label("")
         form.addWidget(self.mode_hint)
@@ -510,7 +568,6 @@ class CompressorWindow(QWidget):
         self.effort_combo = self._combo(_EFFORTS)
         pairs(form, (("Save as", self.format_combo), ("Effort", self.effort_combo)))
 
-        self.picture_section = section = _Section("Size and shape")
         self.width_spin = self._spin(0, 65535, 0, " px", "No limit")
         self.height_spin = self._spin(0, 65535, 0, " px", "No limit")
         self.turn_combo = self._combo(_TURNS)
@@ -529,80 +586,74 @@ class CompressorWindow(QWidget):
         self.exact_check = QCheckBox("Crop JPEGs to the exact pixel")
         self.exact_check.setToolTip("A JPEG is cropped without any loss, but only in steps of 8 or 16 pixels. "
                                     "With this it is cropped exactly, and has to be compressed again.")
-        section.form.addWidget(self.trim_check)
-        section.form.addWidget(self.exact_check)
-        pairs(section.form, (("Largest width", self.width_spin), ("Largest height", self.height_spin),
-                             ("Turn", self.turn_combo), ("Mirror", self.mirror_combo),
-                             ("Stretch to", self.shape_edit), ("B&W pages", self.shades_combo),
-                             ("Double pages", self.split_combo), ("Smart resize", self.smart_combo)))
-        form.addWidget(section)
-        form.addWidget(self._build_video_options(pairs))
+        picture.addWidget(self.trim_check)
+        picture.addWidget(self.exact_check)
+        pairs(picture, (("Largest width", self.width_spin), ("Largest height", self.height_spin),
+                        ("Turn", self.turn_combo), ("Mirror", self.mirror_combo),
+                        ("Stretch to", self.shape_edit), ("B&W pages", self.shades_combo),
+                        ("Double pages", self.split_combo), ("Smart resize", self.smart_combo)))
+        self._build_video_options(video, pairs)
 
-        self.more_section = section = _Section("More options")
         self.saving_spin = self._spin(0, 90, 0, " %", "Any")
-        field("Smallest saving", self.saving_spin, section.form)
+        field("Smallest saving", self.saving_spin, more)
         self.bigger_check = QCheckBox("Convert even if the file gets bigger")
         self.metadata_combo = self._combo(_METADATA)
         self.jobs_spin = self._spin(0, 64, 0, "", "Automatic")
-        pairs(section.form, (("Camera, author, place", self.metadata_combo), ("Images at once", self.jobs_spin)))
+        pairs(more, (("Camera, author, place", self.metadata_combo), ("Images at once", self.jobs_spin)))
         self.sharp_check = QCheckBox("Keep coloured edges sharp (WebP)")
         self.sharp_check.setChecked(True)
         self.sharp_check.setToolTip("Lossy WebP blurs coloured letters and lines a little. Pages where that shows get a correction.")
         self.rgb_check = QCheckBox("Keep grey pictures in colour format")
         self.rgb_check.setToolTip("Grey pictures are stored without colour, which is smaller. A few programs can't show that.")
         for check in (self.bigger_check, self.sharp_check, self.rgb_check):
-            section.form.addWidget(check)
-        form.addWidget(section)
+            more.addWidget(check)
 
-        form.addSpacing(4)
-        form.addWidget(section_label("Save to"))
+        panel.addWidget(Divider())
+        panel.addWidget(section_label("Save to"))
         self.out_label = hint_label("")
-        form.addWidget(self.out_label)
+        panel.addWidget(self.out_label)
         row = QHBoxLayout()
         self.out_button = self._button("Choose folder", "secondary", "folder", self._pick_out_dir)
         self.out_reset = self._button("Default", "flat", None, lambda: self._set_out_dir(""))
         row.addWidget(self.out_button)
         row.addWidget(self.out_reset)
         row.addStretch(1)
-        form.addLayout(row)
+        panel.addLayout(row)
         self.replace_check = QCheckBox("Replace the original files")
         self.replace_check.setToolTip("The results take the place of your files, which go to the Recycle Bin. "
                                       "You are asked before it starts.")
         self.replace_check.toggled.connect(self._refresh)
-        form.addWidget(self.replace_check)
-        form.addStretch(1)
+        panel.addWidget(self.replace_check)
         self._set_out_dir("")
 
         self.format_combo.currentIndexChanged.connect(self._refresh)
+        for i, keys in enumerate(_PAGE_OPTIONS):
+            self.pages.on_reset(i, lambda _=False, keys=keys: self._reset(keys))
+        for widget in self._controls().values():
+            changed = (widget.currentIndexChanged if isinstance(widget, QComboBox) else widget.toggled if isinstance(widget, QCheckBox)
+                       else widget.textChanged if isinstance(widget, QLineEdit) else widget.valueChanged)
+            changed.connect(self._mark_pages)
         self.options_panel = content
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(content)
-        scroll.setFixedWidth(344)
-        return scroll
+        return content
 
-    def _build_video_options(self, pairs):
-        self.video_section = section = _Section("Videos and GIFs")
+    def _build_video_options(self, form, pairs):
         self.codec_combo, self.audio_combo, self.into_combo = (self._combo(c) for c in (_CODECS, _AUDIO, _INTO))
         self.codec_combo.setToolTip("H.264 plays anywhere. H.265 is smaller and AV1 the smallest, but older devices can't play them.")
         self.into_combo.setToolTip("Makes an animation of a video, or a video of a GIF")
         self.kbps_spin = self._spin(0, 512, 0, " kbit/s", "Automatic")
         self.fps_spin = self._spin(0, 120, 0, " a second", "As it is")
         self.film_width_spin = self._spin(0, 7680, 0, " px", "As it is")
-        pairs(section.form, (("Video format", self.codec_combo), ("Turn into", self.into_combo), ("Frames", self.fps_spin),
-                             ("Width", self.film_width_spin), ("Sound", self.audio_combo), ("Sound quality", self.kbps_spin)))
+        pairs(form, (("Video format", self.codec_combo), ("Turn into", self.into_combo), ("Frames", self.fps_spin),
+                     ("Width", self.film_width_spin), ("Sound", self.audio_combo), ("Sound quality", self.kbps_spin)))
         self.gpu_check = QCheckBox("Use the graphics card")
         self.gpu_check.setToolTip("Much faster, but the file is larger for the same look")
         self.screen_check = QCheckBox("It is a recording of a screen")
         self.tracks_check = QCheckBox("Keep every audio track")
         self.opus_check = QCheckBox("Sound as Opus (smaller)")
         for check in (self.gpu_check, self.screen_check, self.tracks_check, self.opus_check):
-            section.form.addWidget(check)
-        if not compressor.compressor_video.available():
-            section.form.insertWidget(0, hint_label(compressor.compressor_video.NO_FFMPEG + ", then open this window again."))
-        return section
+            form.addWidget(check)
+        form.insertWidget(0, hint_label("For videos and animated pictures." if compressor.compressor_video.available() else
+                                        compressor.compressor_video.NO_FFMPEG + ", then open this window again."))
 
     # ---- options
     def mode(self):
@@ -655,32 +706,42 @@ class CompressorWindow(QWidget):
                 continue
             if isinstance(value, bool):         # these two were checkboxes once
                 value = {"smart": "balanced" if value else "", "metadata": "keep" if value else "none"}.get(key, value)
-            if isinstance(widget, QComboBox):
-                widget.setCurrentIndex(max(0, widget.findData(value)))
-            elif isinstance(widget, QCheckBox):
-                widget.setChecked(bool(value))
-            elif isinstance(widget, QLineEdit):
-                widget.setText(str(value))
-            elif isinstance(value, (int, float)):
-                widget.setValue(value if isinstance(widget, QDoubleSpinBox) else int(value))
-        # A setting that changes the picture must not hide in a closed section.
-        self.picture_section.button.setChecked(self._picture_options_used())
-        self.video_section.button.setChecked(bool(self.into_combo.currentData() or self.fps_spin.value() or self.film_width_spin.value()
-                                                  or self.audio_combo.currentData() != "keep"))
+            self._set_value(widget, value)
         self._set_out_dir(str(saved.get("folder") or ""))
 
-    def _picture_options_used(self):
-        return bool(self.width_spin.value() or self.height_spin.value() or self.turn_combo.currentData()
-                    or self.mirror_combo.currentData() or self.shape_edit.text() or self.shades_combo.currentData()
-                    or self.exact_check.isChecked()
-                    or self.split_combo.currentData() or self.smart_combo.currentData() or self.trim_check.isChecked())
+    @staticmethod
+    def _value(widget):
+        return (widget.currentData() if isinstance(widget, QComboBox) else widget.isChecked() if isinstance(widget, QCheckBox) else
+                widget.text() if isinstance(widget, QLineEdit) else widget.value())
+
+    @staticmethod
+    def _set_value(widget, value):
+        if isinstance(widget, QComboBox):
+            widget.setCurrentIndex(max(0, widget.findData(value)))
+        elif isinstance(widget, QCheckBox):
+            widget.setChecked(bool(value))
+        elif isinstance(widget, QLineEdit):
+            widget.setText(str(value))
+        elif isinstance(value, (int, float)):
+            widget.setValue(value if isinstance(widget, QDoubleSpinBox) else int(value))
+
+    def _reset(self, keys):
+        controls = self._controls()
+        for key in keys:
+            self._set_value(controls[key], self._defaults[key])
+
+    def _mark_pages(self, *_):
+        if not hasattr(self, "_defaults"):
+            return
+        controls = self._controls()
+        for i, keys in enumerate(_PAGE_OPTIONS):
+            # Converting has no "Best", so there the format is always another one.
+            self.pages.mark(i, any(self._value(controls[key]) != self._defaults[key] for key in keys
+                                   if key != "format" or self.mode() != "convert"))
 
     def _save_options(self):
-        values = {"folder": self._out_dir, "mode": self.mode()}
-        for key, widget in self._controls().items():
-            values[key] = (widget.currentData() if isinstance(widget, QComboBox) else
-                           widget.isChecked() if isinstance(widget, QCheckBox) else
-                           widget.text() if isinstance(widget, QLineEdit) else widget.value())
+        values = {"folder": self._out_dir, "mode": self.mode(),
+                  **{key: self._value(widget) for key, widget in self._controls().items()}}
         config_mod.remember_setting_force(_CONFIG_KEY, values)
 
     def _set_out_dir(self, folder):
@@ -967,6 +1028,7 @@ class CompressorWindow(QWidget):
         mode = self.mode()
         self.mode_hint.setText(next(hint for value, _label, _glyph, hint in _MODES if value == mode))
         self._fill_formats()
+        self._mark_pages()
         fmt = self.format_combo.currentData()
         # Only what a format can lose needs a quality.
         self.quality_box.setVisible(mode == "quality" or (mode == "convert" and fmt in ("jpeg", "webp", "avif", "jxl", "jp2", "heic", "pdf")))

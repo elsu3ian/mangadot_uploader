@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import updates, version
-from . import theme, workers
+from . import glass, theme, workers
 from .theme import Color
 from .widgets import Backdrop, action_button, glyph_tile, heading
 
@@ -369,6 +369,7 @@ class WhatsNewDialog(QDialog):
                  unreleased_here=""):
         """`unreleased_here`: notes of a version the installed changelog does not know yet."""
         super().__init__(parent)
+        glass.attach(self)
         self._notes = notes or "The release notes are on the release page."
         self._title = title
         self._changelog = "\n\n".join(filter(None, (unreleased_here, updates.full_changelog())))

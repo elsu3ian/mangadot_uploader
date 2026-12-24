@@ -18,7 +18,7 @@ from .. import parser as parser_mod
 from .. import util
 from .. import config as config_mod
 from .. import net
-from . import theme
+from . import glass, theme
 from .theme import Color
 from . import thread_is_running, workers
 from .group_config_dialog import _ManualSearchWorker
@@ -68,6 +68,7 @@ class CompactCellEditDelegate(QStyledItemDelegate):
 class _FindReplaceDialog(QDialog):
     def __init__(self, targets, scope_description, parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.targets = targets
         self.setWindowTitle("Remove word/phrase")
         self.resize(480, 420)
@@ -135,6 +136,7 @@ class _FindReplaceDialog(QDialog):
 class _CandidatePickerDialog(QDialog):
     def __init__(self, filename, candidates, parent=None, number=None):
         super().__init__(parent)
+        glass.attach(self)
         self.candidates = candidates or [("Full title (as detected)", filename)]
         self.setWindowTitle(f"Select title for {filename}")
         self.resize(460, 360)
@@ -255,6 +257,7 @@ class _GroupPickerDialog(QDialog):
 
     def __init__(self, session, targets_description, current_groups=None, current_group_ids=None, current_group=None, parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.session = session
         self.selected_groups = []
         self._threads = []
@@ -476,6 +479,7 @@ class _GroupPickerDialog(QDialog):
 class _ScanlatorPickerDialog(QDialog):
     def __init__(self, targets_description, parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.scanlator_name = None
         self.setWindowTitle("Set individual scanlator")
         self.resize(380, 180)
@@ -536,6 +540,7 @@ class _LanguagePickerDialog(QDialog):
 
     def __init__(self, targets_description, current_language=None, parent=None):
         super().__init__(parent)
+        glass.attach(self)
         self.resolved_language = None
         self.setWindowTitle("Change language")
         self.resize(380, 180)

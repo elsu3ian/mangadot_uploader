@@ -508,6 +508,36 @@ class WindowTest(unittest.TestCase):
         self.assertEqual((again.mode(), again.options().fmt), ("convert", "tga"))
         again.close()
 
+    def test_opens_in_the_middle_of_the_screen(self):
+        from mangadot_app.gui.compressor_window import CompressorWindow
+        window = CompressorWindow()
+        room, place = window.screen().availableGeometry(), window.geometry()
+        self.assertTrue(room.contains(place))
+        self.assertLessEqual(abs(place.center().x() - room.center().x()), 1)
+        self.assertLessEqual(abs(place.center().y() - room.center().y()), 20)       # the title bar counts too
+        window.close()
+
+    def test_every_option_is_on_a_page_that_shows_and_resets_it(self):
+        from mangadot_app.gui import compressor_window as cw
+        window = cw.CompressorWindow()
+        self.assertEqual(sorted(key for keys in cw._PAGE_OPTIONS for key in keys), sorted(window._controls()))
+        titles = lambda: [button.text() for button in window.pages._group.buttons()]
+        self.assertEqual(titles(), list(cw._PAGES))
+        window.width_spin.setValue(900)
+        window.trim_check.setChecked(True)
+        window.gpu_check.setChecked(True)
+        self.assertEqual(titles(), ["Compress", "Picture •", "Video •", "More"])
+        window.close()
+        again = cw.CompressorWindow()               # marked from the start, so a saved option isn't missed
+        titles = lambda: [button.text() for button in again.pages._group.buttons()]
+        self.assertEqual(titles(), ["Compress", "Picture •", "Video •", "More"])
+        again.pages._resets[1].click()
+        self.assertEqual((again.width_spin.value(), again.trim_check.isChecked(), again.gpu_check.isChecked()), (0, False, True))
+        self.assertEqual(titles(), ["Compress", "Picture", "Video •", "More"])
+        again.set_mode("convert")                   # "Best" is not a choice there, which is no change of the user's
+        self.assertEqual(titles()[0], "Compress")
+        again.close()
+
     def test_every_option_reaches_the_engine_and_is_remembered(self):
         from mangadot_app.gui.compressor_window import CompressorWindow
         window = CompressorWindow()
