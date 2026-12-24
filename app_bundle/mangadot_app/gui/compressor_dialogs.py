@@ -147,7 +147,7 @@ class CompareDialog(_PagedDialog):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             self._source, self._output = self._open(result.source, "before"), self._open(result.output, "after")
-            self._before, self._after = compressor.list_pages(self._source), compressor.list_pages(self._output)
+            self._pages = self._pairs(compressor.list_pages(self._source), compressor.list_pages(self._output))
         finally:
             QApplication.restoreOverrideCursor()
         layout = _dialog_body(self)
@@ -166,6 +166,17 @@ class CompareDialog(_PagedDialog):
         self._pictures = None
         self.show_page(0)
 
+    @staticmethod
+    def _pairs(before, after):
+        """Which pages belong together. A double page that was cut goes with both halves."""
+        if len(before) != len(after):
+            by_name = {name.rsplit(".", 1)[0]: name for name in before}
+            stems = [(name.rsplit(".", 1)[0], name) for name in after]
+            pairs = [(by_name.get(stem) or by_name.get(stem.rsplit("_", 1)[0]), name) for stem, name in stems]
+            if all(source for source, _name in pairs):
+                return pairs
+        return list(zip(before, after))
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_D and self.changes_check.isEnabled():
             self.changes_check.toggle()
@@ -175,15 +186,16 @@ class CompareDialog(_PagedDialog):
             super().keyPressEvent(event)
 
     def show_page(self, page):
-        count = min(len(self._before), len(self._after))
+        count = len(self._pages)
         if not count:
             self.info.setText("There are no pages to show.")
             return
         self._turn_to(page, count)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            before, size_before = compressor.load_page(self._source, self._before[self._page])
-            after, size_after = compressor.load_page(self._output, self._after[self._page])
+            source_page, output_page = self._pages[self._page]
+            before, size_before = compressor.load_page(self._source, source_page)
+            after, size_after = compressor.load_page(self._output, output_page)
             same_size = before.size == after.size
             alike = f" · {compressor.similarity(before, after):.1f}% alike" if same_size else \
                 f" · {before.width} x {before.height} → {after.width} x {after.height}"

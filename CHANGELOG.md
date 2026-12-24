@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
   - Four modes: lossless, looks the same, your own quality, or fit a file size.
   - Saves as WebP, AVIF, JPEG or PNG, or tries them and keeps the smallest. JPEG XL and HEIC work too if `pillow-jxl-plugin` or `pillow-heif` is installed.
   - Can also crop, turn, mirror or stretch pictures, limit the width and height, cut off plain borders and reduce the shades of black and white pages.
+  - Double pages can be cut in two, in right-to-left or left-to-right reading order.
   - Smart resize shrinks scans that were enlarged to the size their own detail needs, and leaves sharp pages as they are.
   - Compare shows before and after with a line you can drag, and can mark every changed pixel. It also compares any two files you select.
   - The list shows small pictures of the files and what was saved. You can pause, paste with Ctrl+V, remove files with Delete and drag results out.

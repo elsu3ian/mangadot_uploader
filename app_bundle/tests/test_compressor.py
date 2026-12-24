@@ -367,6 +367,29 @@ class ProcessImageTest(unittest.TestCase):
         sharp = save(colour_page((500, 700)), "PNG")
         self.assertEqual(load(c.process_image(sharp, "a.png", options).data).size, (500, 700))
 
+    def test_the_sample_is_scored_like_the_whole_page(self):
+        page = Image.merge("RGB", [colour_page((1600, 2000)).getchannel(i).filter(ImageFilter.GaussianBlur(1)) for i in (0, 1, 2)])
+        sample = c._sample(page)
+        self.assertIsNot(sample, page)
+        for quality in (80, 92):
+            whole = c.similarity(page, c._decoded(c._encode_lossy(page, "webp", quality, {}, "fast")))
+            tiles = c._Trial(sample, "webp", {}, True).score(quality)
+            self.assertAlmostEqual(tiles, whole, delta=1.5)
+
+    def test_identical_pictures_are_told_from_different_ones(self):
+        for mode in ("L", "RGB", "RGBA"):
+            page = colour_page().convert(mode)
+            other = page.copy()
+            other.putpixel((239, 319), 0 if mode == "L" else (0, 0, 0, 0)[:len(mode)])
+            self.assertTrue(c._same_memory(page, page.copy()), mode)
+            self.assertFalse(c._same_memory(page, other), mode)
+            self.assertTrue(c._same_pixels(page, save(page, "PNG")))
+            self.assertFalse(c._same_pixels(page, save(other, "PNG")))
+
+    def test_an_edited_jpeg_is_not_silently_left_alone(self):
+        with self.assertRaises(c.CompressorError):
+            c.process_image(save(colour_page(), "JPEG"), "a.jpg", c.Options(fmt="keep", mirror=True))
+
     def test_change_map(self):
         page = colour_page()
         other = page.copy()
@@ -412,6 +435,37 @@ class ProcessFileTest(unittest.TestCase):
         self.assertLessEqual(result.output.stat().st_size, target)
         self.assertEqual(read_zip(result.output)["3.png"], b"broken")
         self.assertIn("1 could not be processed", result.how)
+
+    def test_a_comic_gets_one_quality_that_fits(self):
+        flat = Image.new("RGB", (240, 320), (200, 40, 90))
+        pages = {"1.png": save(flat, "PNG"), **{f"{i}.png": save(colour_page((400 + i, 500)), "PNG") for i in range(2, 7)}}
+        source = make_zip(self.tmp / "a.cbz", pages)
+        target = source.stat().st_size // 12
+        result = c.process_file(source, c.Options(mode="target", target_bytes=target, fmt="webp"), self.tmp / "out")
+        self.assertRegex(result.how, r"^Quality \d+ to fit$")
+        self.assertLessEqual(result.after, target)
+        self.assertGreater(result.after, target * 0.8)
+        made = read_zip(result.output)
+        self.assertEqual([load(d).size for d in made.values()], [load(d).size for d in pages.values()])
+        self.assertEqual(pixels(made["1.webp"]), pixels(pages["1.png"]))        # simple pages stay perfect
+        self.assertEqual([c._next_quality(20, 98, {}, 9), c._next_quality(20, 79, {80: 10}, 9),
+                          c._next_quality(81, 98, {80: 5}, 9)], [80, 45, 93])
+
+    def test_double_pages_are_cut_in_reading_order(self):
+        spread = Image.new("RGB", (480, 320))
+        left, right = colour_page(), bw_page().convert("RGB")
+        spread.paste(left, (0, 0))
+        spread.paste(right, (240, 0))
+        entries = {"1.png": save(left, "PNG"), "2.png": save(spread, "PNG"), "notes.txt": b"x"}
+        source = make_zip(self.tmp / "a.cbz", entries)
+        for order, halves in (("rtl", (right, left)), ("ltr", (left, right))):
+            made = read_zip(c.process_file(source, c.Options(split=order, fmt="webp"), self.tmp / order).output)
+            self.assertEqual(list(made), ["1.webp", "2_1.webp", "2_2.webp", "notes.txt"])
+            for name, half in zip(("2_1.webp", "2_2.webp"), halves):
+                self.assertEqual(load(made[name]).convert("RGB").tobytes(), half.tobytes())
+        clash = make_zip(self.tmp / "b.cbz", {**entries, "2_1.png": entries["1.png"]})
+        made = read_zip(c.process_file(clash, c.Options(split="rtl", fmt="webp"), self.tmp / "clash").output)
+        self.assertEqual(sorted(made), ["1.webp", "2.png", "2_1.webp", "notes.txt"])
 
     def test_errors_are_reported_and_leave_nothing_behind(self):
         (self.tmp / "bad.cbz").write_bytes(b"PK\x03\x04broken")
@@ -672,6 +726,13 @@ class WindowTest(unittest.TestCase):
         sizes = [load(window._results[row].output.read_bytes()).size for row in (0, 1)]
         self.assertEqual(sizes, [(120, 320), (240, 320)])
         window.close()
+
+    def test_compare_knows_which_halves_belong_to_a_page(self):
+        from mangadot_app.gui.compressor_dialogs import CompareDialog
+        pairs = CompareDialog._pairs
+        self.assertEqual(pairs(["1.png", "2.png"], ["1.webp", "2_1.webp", "2_2.webp"]),
+                         [("1.png", "1.webp"), ("2.png", "2_1.webp"), ("2.png", "2_2.webp")])
+        self.assertEqual(pairs(["a", "b", "c"], ["x", "y"]), [("a", "x"), ("b", "y")])
 
     def test_pause_and_continue(self):
         from mangadot_app.gui.compressor_window import CompressorWindow

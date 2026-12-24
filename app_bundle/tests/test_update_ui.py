@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import main
 from mangadot_app import config as config_mod
 from mangadot_app import updates, version
-from mangadot_app.gui import update_ui
+from mangadot_app.gui import update_ui, workers
 from mangadot_app.gui.widgets import StepStrip
 from mangadot_app.gui.settings_dialog import StartupSettingsDialog
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
@@ -32,12 +32,17 @@ class UpdateUiTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.patch(config_mod, "CACHE_DIR", Path(tmp.name))
+        self.addCleanup(self.finish_background_work)        # it may still have the database open
         self.patch(updates, "install_kind", lambda root=None: "folder")
         self.opened = []
         self.patch(update_ui.QDesktopServices, "openUrl", lambda url: self.opened.append(url.toString()))
         self.busy = ""
         self.quits = []
         self.updater = self.new_controller()
+
+    def finish_background_work(self):
+        workers.wait_all_active(10000)
+        self.app.processEvents()
 
     def patch(self, target, name, value):
         p = patch.object(target, name, value)

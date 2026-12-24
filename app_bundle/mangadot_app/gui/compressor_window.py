@@ -42,6 +42,7 @@ _EFFORTS = (("fast", "Fast"), ("normal", "Normal"), ("max", "Maximum (slow)"))
 _TURNS = ((0, "Don't turn"), (90, "Turn right"), (180, "Upside down"), (270, "Turn left"))
 _MIRRORS = (("", "Don't mirror"), ("mirror", "Left to right"), ("flip", "Top to bottom"), ("both", "Both ways"))
 _SHADES = ((0, "Keep all"), (16, "16 shades"), (8, "8 shades"), (4, "4 shades"))
+_SPLITS = (("", "Keep"), ("rtl", "Cut, right to left"), ("ltr", "Cut, left to right"))
 _CONFIG_KEY = "image_compressor"
 _FILES_AT_ONCE = 3
 _THUMB = 44
@@ -488,6 +489,8 @@ class CompressorWindow(QWidget):
         self.shape_edit.setToolTip("Stretches every picture to these proportions. Leave it empty to keep the shape.")
         self.shape_edit.textChanged.connect(self._refresh)
         self.shades_combo = self._combo(_SHADES)
+        self.split_combo = self._combo(_SPLITS)
+        self.split_combo.setToolTip("Cuts the double pages of comics in two, in the order they are read. Manga reads right to left.")
         self.smart_check = QCheckBox("Smart resize")
         self.smart_check.setToolTip("Shrinks each picture to the size its own detail needs. "
                                     "Good for scans that were enlarged. Sharp pages stay as they are.")
@@ -496,7 +499,8 @@ class CompressorWindow(QWidget):
         section.form.addWidget(self.trim_check)
         pairs(section.form, (("Largest width", self.width_spin), ("Largest height", self.height_spin),
                              ("Turn", self.turn_combo), ("Mirror", self.mirror_combo),
-                             ("Stretch to", self.shape_edit), ("B&W pages", self.shades_combo)))
+                             ("Stretch to", self.shape_edit), ("B&W pages", self.shades_combo),
+                             ("Double pages", self.split_combo)))
         form.addWidget(section)
 
         self.more_section = section = _Section("More options")
@@ -551,7 +555,7 @@ class CompressorWindow(QWidget):
             mode=self.mode(), fmt=fmt, quality=self.quality_spin.value(),
             target_bytes=int(self.target_spin.value() * 1024 * 1024), effort=self.effort_combo.currentData(),
             max_width=self.width_spin.value(), max_height=self.height_spin.value(),
-            smart_resize=self.smart_check.isChecked(), rotate=self.turn_combo.currentData(),
+            smart_resize=self.smart_check.isChecked(), split=self.split_combo.currentData(), rotate=self.turn_combo.currentData(),
             mirror=mirror in ("mirror", "both"), flip=mirror in ("flip", "both"),
             shape=compressor.parse_shape(self.shape_edit.text()), trim=self.trim_check.isChecked(),
             bw_shades=self.shades_combo.currentData(), keep_metadata=self.metadata_check.isChecked(),
@@ -560,7 +564,7 @@ class CompressorWindow(QWidget):
 
     def _controls(self):
         return {"format": self.format_combo, "effort": self.effort_combo, "turn": self.turn_combo,
-                "mirror": self.mirror_combo, "shape": self.shape_edit, "smart": self.smart_check,
+                "mirror": self.mirror_combo, "shape": self.shape_edit, "smart": self.smart_check, "split": self.split_combo,
                 "shades": self.shades_combo, "quality": self.quality_spin, "target": self.target_spin,
                 "width": self.width_spin, "height": self.height_spin, "saving": self.saving_spin,
                 "bigger": self.bigger_check, "trim": self.trim_check, "metadata": self.metadata_check}
@@ -589,7 +593,7 @@ class CompressorWindow(QWidget):
     def _picture_options_used(self):
         return bool(self.width_spin.value() or self.height_spin.value() or self.turn_combo.currentData()
                     or self.mirror_combo.currentData() or self.shape_edit.text() or self.shades_combo.currentData()
-                    or self.smart_check.isChecked() or self.trim_check.isChecked())
+                    or self.split_combo.currentData() or self.smart_check.isChecked() or self.trim_check.isChecked())
 
     def _save_options(self):
         values = {"folder": self._out_dir, "mode": self.mode()}
