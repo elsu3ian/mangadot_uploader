@@ -11,16 +11,22 @@ All notable changes to this project will be documented in this file.
   - Paused and interrupted uploads continue with the same compressed file.
   - The temporary copies count as "Paused upload" in Clear cache.
 - **Image Compressor (GUI & CLI):** Shrink or convert any image, comic or folder without uploading or logging in. Open it from Settings -> Compression, with `Image Compressor.bat`, or with `python mangadot.py --compress <files or folders>`.
-  - Four modes: lossless, looks the same, your own quality, or fit a file size.
+  - Four modes to make files smaller: lossless, looks the same, your own quality, or fit a file size.
   - Saves as WebP, AVIF, JPEG or PNG, or tries them and keeps the smallest. JPEG XL and HEIC work too if `pillow-jxl-plugin` or `pillow-heif` is installed.
+  - A fifth mode converts any image to any other format, larger or not: also GIF, BMP, TIFF, JPEG 2000, ICO, ICNS, TGA, DDS, QOI, PPM, PCX, SGI, PDF and EPS. It opens PSD, CUR, XPM and more on top of those. With ffmpeg it also opens HEIC and writes JPEG XL without the plugins.
+  - Makes videos smaller too, if ffmpeg is installed: H.264, H.265 or AV1, on the processor or the graphics card, in all four modes. You can trim them (without loss in lossless mode), cut black bars off, change the size, frames and sound, turn them into a GIF, animated WebP or JPEG XL, and save single frames.
+  - JPEGs are cropped, turned and mirrored without any loss.
+  - "Looks the same" has three levels, and lossless can allow differences nobody can see, which makes black and white pages 10 to 20% smaller.
+  - Metadata can be removed, kept, or kept without the location.
+  - Coloured letters and lines stay sharper in WebP.
   - Can also crop, turn, mirror or stretch pictures, limit the width and height, cut off plain borders and reduce the shades of black and white pages.
   - Double pages can be cut in two, in right-to-left or left-to-right reading order.
-  - Smart resize shrinks scans that were enlarged to the size their own detail needs, and leaves sharp pages as they are.
-  - Compare shows before and after with a line you can drag, and can mark every changed pixel. It also compares any two files you select.
+  - Smart resize shrinks scans that were enlarged to the size their own detail needs, and leaves sharp pages as they are. It has three strengths.
+  - Compare shows before and after side by side or with a line you can drag, and can mark every changed pixel or only changed colours. It also compares any two files you select, videos, and pictures that were resized or cropped.
   - The list shows small pictures of the files and what was saved. You can pause, paste with Ctrl+V, remove files with Delete and drag results out.
   - History shows how much you have saved in total and on each day.
   - Turns folders of images into cbz files.
-  - Results go to a `compressed` folder. Replacing the originals is possible too: it is off by default, asks first and moves the originals to the Recycle Bin.
+  - Results go to a `compressed` folder, or to one you choose, with the subfolders kept. Replacing the originals is possible too: it is off by default, asks first and moves the originals to the Recycle Bin.
   - `Image Compressor.bat` opens it as an app of its own, without the uploader.
 
 ### Changed

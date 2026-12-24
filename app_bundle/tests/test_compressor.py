@@ -360,7 +360,7 @@ class ProcessImageTest(unittest.TestCase):
     def test_smart_resize_only_shrinks_what_has_no_detail(self):
         page = colour_page((500, 700)).filter(ImageFilter.GaussianBlur(1))
         enlarged = page.resize((1000, 1400), Image.Resampling.LANCZOS)
-        options = c.Options(smart_resize=True)
+        options = c.Options(smart_resize="balanced")
         small = load(c.process_image(save(enlarged, "PNG"), "a.png", options).data)
         self.assertLess(small.width, 850)
         self.assertGreaterEqual(c.similarity(enlarged, small.convert("RGB").resize(enlarged.size, Image.Resampling.BICUBIC)), 97)
@@ -388,7 +388,7 @@ class ProcessImageTest(unittest.TestCase):
 
     def test_an_edited_jpeg_is_not_silently_left_alone(self):
         with self.assertRaises(c.CompressorError):
-            c.process_image(save(colour_page(), "JPEG"), "a.jpg", c.Options(fmt="keep", mirror=True))
+            c.process_image(save(colour_page(), "JPEG"), "a.jpg", c.Options(fmt="keep", shape=(1, 1)))
 
     def test_change_map(self):
         page = colour_page()
@@ -579,7 +579,7 @@ class ProcessFileTest(unittest.TestCase):
 @unittest.skipIf(c._oxipng() is None, "pyoxipng is not installed")
 class PngHelperTest(unittest.TestCase):
     def setUp(self):
-        self.helpers = c._PngHelpers()
+        self.helpers = c._Helpers()
         self.addCleanup(lambda: [self.helpers._end(h) for _used, h in self.helpers._idle])
         self.page = save(colour_page(), "PNG", compress_level=1)
 
@@ -600,8 +600,8 @@ class PngHelperTest(unittest.TestCase):
         self.assertEqual(self.helpers._idle, [])
 
     def test_pages_are_still_done_when_no_process_can_start(self):
-        with patch.object(c._PngHelpers, "_start", side_effect=OSError("blocked")), \
-                patch.object(c, "_png_helpers", c._PngHelpers()):
+        with patch.object(c._Helpers, "_start", side_effect=OSError("blocked")), \
+                patch.object(c, "_helpers", c._Helpers()):
             self.assertLess(len(c._repack_png(self.page, "normal")), len(self.page))
 
 
@@ -770,7 +770,7 @@ class WindowTest(unittest.TestCase):
         window._remove_selected()
         self.assertEqual([p.name for p in window._files], ["b.png", "c.png"])
         window.table.selectAll()
-        self.assertEqual([p.name for p in vars(window._comparison()).values()], ["b.png", "c.png"])
+        self.assertEqual([p.name for p in (window._comparison().source, window._comparison().output)], ["b.png", "c.png"])
         self.assertFalse(window.output_urls().hasUrls())
         window._start()
         self._wait(window)

@@ -1,4 +1,4 @@
-"""The standalone image compressor and converter. Needs no login.
+"""The standalone image, comic and video compressor and converter. Needs no login.
 
 Opened from Settings, or as an app of its own by compressor_app.py. The work itself
 is in compressor.py; this file is the list and the options, and compressor_dialogs.py
@@ -25,7 +25,7 @@ from .. import compressor, compressor_history
 from .. import config as config_mod
 from ..util import fmt_size
 from . import theme, thread_is_running, workers
-from .compressor_dialogs import CompareDialog, CropDialog, HistoryDialog
+from .compressor_dialogs import CompareDialog, CropDialog, HistoryDialog, TrimDialog, clock
 from .theme import Color
 from .widgets import Backdrop, EmptyState, StatCard, action_button, glyph_icon, heading, hint_label, section_label
 
@@ -35,9 +35,19 @@ _MODES = (
     ("quality", "Choose quality", "settings", "Lossy at the quality you set."),
     ("target", "Fit a size", "speed",
      "Each file is made to fit. Lossless if that is enough, then lower quality, then fewer pixels."),
+    ("convert", "Convert to another format", "refresh",
+     "Every image becomes the format you pick, even if that makes it larger. Pixels stay the same where the format and "
+     "the original allow it, and the quality counts for the rest."),
 )
 _FORMATS = (("best", "Best (smallest)"), ("keep", "Keep the format"), ("webp", "WebP"), ("avif", "AVIF"),
             ("jpeg", "JPEG"), ("png", "PNG"), ("jxl", "JPEG XL"))
+_LOOKS = (("closest", "Closest"), ("normal", "Normal"), ("smaller", "Smaller files"))
+_NEARLY = ((0, "None"), (1, "By 1 of 255"), (2, "By 2 of 255"), (4, "By 4 of 255"))
+_SMART = (("", "Off"), ("gentle", "Gentle"), ("balanced", "Balanced"), ("strong", "Strong"))
+_METADATA = (("none", "Remove"), ("no-location", "No location"), ("keep", "Keep"))
+_CODECS = (("h264", "H.264"), ("h265", "H.265"), ("av1", "AV1"))
+_AUDIO = (("keep", "Keep"), ("mono", "Mono"), ("mute", "Remove"))
+_INTO = (("", "Keep as it is"), ("mp4", "MP4"), ("gif", "GIF"), ("webp", "WebP"), ("jxl", "JPEG XL"))
 _EFFORTS = (("fast", "Fast"), ("normal", "Normal"), ("max", "Maximum (slow)"))
 _TURNS = ((0, "Don't turn"), (90, "Turn right"), (180, "Upside down"), (270, "Turn left"))
 _MIRRORS = (("", "Don't mirror"), ("mirror", "Left to right"), ("flip", "Top to bottom"), ("both", "Both ways"))
@@ -59,7 +69,7 @@ class _CompressWorker(workers.AbortableWorker):
 
     def __init__(self, jobs, out_dir, replace_originals=False):
         super().__init__()
-        self._jobs = jobs               # [(row, path, options)]
+        self._jobs = jobs               # [(row, path, options, subfolder)]
         self._out_dir = out_dir
         self._replace = replace_originals
         self.paused = False
@@ -71,12 +81,12 @@ class _CompressWorker(workers.AbortableWorker):
         return self.abort_event.is_set()
 
     def run(self):
-        def one(row, path, options):
+        def one(row, path, options, subfolder):
             if self._stopping():
                 return
             try:
                 result = compressor.process_file(
-                    path, options, self._out_dir,
+                    path, options, Path(self._out_dir) / subfolder if self._out_dir else None,
                     progress=lambda done, total: self.page_done.emit(row, done, total),
                     stop=self._stopping, replace_original=self._replace)
             except compressor.Stopped:
@@ -193,9 +203,11 @@ class _DropArea(QFrame):
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignCenter)
         layout.setSpacing(16)
-        more = "" if compressor.has_7zip() else "\nInstall 7-Zip to add cbr, rar, cb7 and 7z."
-        empty = EmptyState("image", "Drop images, comics or whole folders here",
-                           "PNG, JPEG, WebP, AVIF, GIF, BMP, TIFF, cbz, zip, cbr, rar, cb7 and 7z.\n"
+        missing = [text for text, there in (("7-Zip for cbr, rar, cb7 and 7z", compressor.has_7zip()),
+                                            ("ffmpeg for videos", compressor.compressor_video.available())) if not there]
+        more = f"\nInstall {' and '.join(missing)}." if missing else ""
+        empty = EmptyState("image", "Drop images, comics, videos or whole folders here",
+                           "PNG, JPEG, WebP, AVIF, HEIC, GIF, BMP, TIFF, PSD, cbz, cbr, zip, mp4, mkv and many more.\n"
                            "You can also paste with Ctrl+V." + more)
         for label in (empty.title_label, empty.subtitle_label):
             label.setWordWrap(False)
@@ -250,7 +262,9 @@ class CompressorWindow(QWidget):
         self.setAcceptDrops(True)
         self.theme_id = theme.get_theme_id()
         self._files, self._results = [], {}         # results by row
-        self._crops = {}                            # by path
+        self._crops, self._spans = {}, {}           # by path; a span is (start, end) in seconds
+        self._recent = []                           # what was compared last, newest first
+        self._subfolders = {}                       # by path: where it was below the folder that was added
         self._replaced, self._replacing = {}, False
         self._thread = self._worker = None
         self._thumb_thread = self._thumb_worker = None
@@ -273,7 +287,7 @@ class CompressorWindow(QWidget):
         page.setContentsMargins(18, 14, 18, 14)
         page.setSpacing(10)
         top = QHBoxLayout()
-        top.addWidget(heading("Image compressor", "Make images and comics smaller, or convert them. "
+        top.addWidget(heading("Image compressor", "Make images, comics and videos smaller, or convert them. "
                               "Your originals are kept unless you choose to replace them.", glyph="image"), 1)
         self.history_button = action_button("History", "secondary", "history", "What you have saved so far")
         self.history_button.clicked.connect(lambda: HistoryDialog(self).exec())
@@ -322,6 +336,7 @@ class CompressorWindow(QWidget):
         pack_tip = "Turn a folder of images into a cbz. Every subfolder with images becomes its own cbz."
         self.pack_button = self._button("Folder to cbz", "secondary", "book", self._pick_image_folder, pack_tip)
         self.clear_button = self._button("Clear", "flat", "delete", self._clear, "Take everything off the list")
+        self.cut_button = self._button("Trim", "secondary", "clock", self._cut, "Choose the part of the video to keep")
         self.crop_button = self._button("Crop", "secondary", "edit", self._crop, "Choose the part of the picture to keep")
         self.compare_button = self._button("Compare", "secondary", "search", self._compare,
                                            "Before and after. Select two files to compare them with each other.")
@@ -329,7 +344,7 @@ class CompressorWindow(QWidget):
         for button in (self.add_button, self.folder_button, self.pack_button, self.clear_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
-        for button in (self.crop_button, self.compare_button, self.open_button):
+        for button in (self.cut_button, self.crop_button, self.compare_button, self.open_button):
             buttons.addWidget(button)
         column.addLayout(buttons)
 
@@ -370,7 +385,7 @@ class CompressorWindow(QWidget):
         self.files_card = StatCard("0", "Files done", "neutral", glyph="list", clickable=False)
         self.before_card = StatCard("–", "Before", "neutral", glyph="image", clickable=False)
         self.after_card = StatCard("–", "After", "accent", glyph="save", clickable=False)
-        self.saved_card = StatCard("–", "Smaller", "success", glyph="check", clickable=False)
+        self.saved_card = StatCard("–", "Change", "success", glyph="check", clickable=False)
         for card in (self.files_card, self.before_card, self.after_card, self.saved_card):
             cards.addWidget(card, 1)
         self.cards = QWidget()
@@ -381,8 +396,12 @@ class CompressorWindow(QWidget):
 
     def _combo(self, choices):
         combo = QComboBox()
+        # Two sit side by side in a narrow panel, whatever their longest choice is.
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(6)
         for value, label in choices:
             combo.addItem(label, value)
+            combo.setItemData(combo.count() - 1, label, Qt.ToolTipRole)
         return combo
 
     def _spin(self, low, high, value, suffix="", zero=""):
@@ -415,7 +434,7 @@ class CompressorWindow(QWidget):
                 f"border: 1px solid {Color.ACCENT}; }}")
             self.mode_group.addButton(tile, i)
             self._mode_buttons[value] = tile
-            grid.addWidget(tile, i // 2, i % 2)
+            grid.addWidget(tile, i // 2, i % 2, 1, 2 if value == "convert" else 1)
         self._mode_buttons["lossless"].setChecked(True)
         self.mode_group.idToggled.connect(lambda _id, on: on and self._refresh())
         return tiles
@@ -474,8 +493,20 @@ class CompressorWindow(QWidget):
         box.setContentsMargins(0, 0, 0, 0)
         field("Largest size per file", self.target_spin, box)
         form.addWidget(self.target_box)
-        writable = compressor.output_formats() if compressor.available() else []
-        self.format_combo = self._combo([f for f in _FORMATS if f[0] in ("best", "keep", *writable)])
+        self.look_combo = self._combo(_LOOKS)
+        self.nearly_combo = self._combo(_NEARLY)
+        self.nearly_combo.setToolTip("Lets pixels be off by a hair, where nobody can see it. Black and white pages get 10 to 20% smaller.")
+        self.look_box, self.nearly_box = QWidget(), QWidget()
+        for holder, label, combo in ((self.look_box, "How close", self.look_combo),
+                                     (self.nearly_box, "Allowed difference", self.nearly_combo)):
+            box = QVBoxLayout(holder)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(3)
+            field(label, combo, box)
+            form.addWidget(holder)
+        self._writable = compressor.output_formats() if compressor.available() else []
+        self._others = compressor.other_formats() if compressor.available() else []
+        self.format_combo = self._combo([f for f in _FORMATS if f[0] in ("best", "keep", *self._writable)])
         self.effort_combo = self._combo(_EFFORTS)
         pairs(form, (("Save as", self.format_combo), ("Effort", self.effort_combo)))
 
@@ -491,25 +522,36 @@ class CompressorWindow(QWidget):
         self.shades_combo = self._combo(_SHADES)
         self.split_combo = self._combo(_SPLITS)
         self.split_combo.setToolTip("Cuts the double pages of comics in two, in the order they are read. Manga reads right to left.")
-        self.smart_check = QCheckBox("Smart resize")
-        self.smart_check.setToolTip("Shrinks each picture to the size its own detail needs. "
+        self.smart_combo = self._combo(_SMART)
+        self.smart_combo.setToolTip("Shrinks each picture to the size its own detail needs. "
                                     "Good for scans that were enlarged. Sharp pages stay as they are.")
-        self.trim_check = QCheckBox("Cut off plain borders")
-        section.form.addWidget(self.smart_check)
+        self.trim_check = QCheckBox("Cut off plain borders and black bars")
+        self.exact_check = QCheckBox("Crop JPEGs to the exact pixel")
+        self.exact_check.setToolTip("A JPEG is cropped without any loss, but only in steps of 8 or 16 pixels. "
+                                    "With this it is cropped exactly, and has to be compressed again.")
         section.form.addWidget(self.trim_check)
+        section.form.addWidget(self.exact_check)
         pairs(section.form, (("Largest width", self.width_spin), ("Largest height", self.height_spin),
                              ("Turn", self.turn_combo), ("Mirror", self.mirror_combo),
                              ("Stretch to", self.shape_edit), ("B&W pages", self.shades_combo),
-                             ("Double pages", self.split_combo)))
+                             ("Double pages", self.split_combo), ("Smart resize", self.smart_combo)))
         form.addWidget(section)
+        form.addWidget(self._build_video_options(pairs))
 
         self.more_section = section = _Section("More options")
         self.saving_spin = self._spin(0, 90, 0, " %", "Any")
         field("Smallest saving", self.saving_spin, section.form)
         self.bigger_check = QCheckBox("Convert even if the file gets bigger")
-        self.metadata_check = QCheckBox("Keep metadata (camera, author...)")
-        section.form.addWidget(self.bigger_check)
-        section.form.addWidget(self.metadata_check)
+        self.metadata_combo = self._combo(_METADATA)
+        self.jobs_spin = self._spin(0, 64, 0, "", "Automatic")
+        pairs(section.form, (("Camera, author, place", self.metadata_combo), ("Images at once", self.jobs_spin)))
+        self.sharp_check = QCheckBox("Keep coloured edges sharp (WebP)")
+        self.sharp_check.setChecked(True)
+        self.sharp_check.setToolTip("Lossy WebP blurs coloured letters and lines a little. Pages where that shows get a correction.")
+        self.rgb_check = QCheckBox("Keep grey pictures in colour format")
+        self.rgb_check.setToolTip("Grey pictures are stored without colour, which is smaller. A few programs can't show that.")
+        for check in (self.bigger_check, self.sharp_check, self.rgb_check):
+            section.form.addWidget(check)
         form.addWidget(section)
 
         form.addSpacing(4)
@@ -541,6 +583,27 @@ class CompressorWindow(QWidget):
         scroll.setFixedWidth(344)
         return scroll
 
+    def _build_video_options(self, pairs):
+        self.video_section = section = _Section("Videos and GIFs")
+        self.codec_combo, self.audio_combo, self.into_combo = (self._combo(c) for c in (_CODECS, _AUDIO, _INTO))
+        self.codec_combo.setToolTip("H.264 plays anywhere. H.265 is smaller and AV1 the smallest, but older devices can't play them.")
+        self.into_combo.setToolTip("Makes an animation of a video, or a video of a GIF")
+        self.kbps_spin = self._spin(0, 512, 0, " kbit/s", "Automatic")
+        self.fps_spin = self._spin(0, 120, 0, " a second", "As it is")
+        self.film_width_spin = self._spin(0, 7680, 0, " px", "As it is")
+        pairs(section.form, (("Video format", self.codec_combo), ("Turn into", self.into_combo), ("Frames", self.fps_spin),
+                             ("Width", self.film_width_spin), ("Sound", self.audio_combo), ("Sound quality", self.kbps_spin)))
+        self.gpu_check = QCheckBox("Use the graphics card")
+        self.gpu_check.setToolTip("Much faster, but the file is larger for the same look")
+        self.screen_check = QCheckBox("It is a recording of a screen")
+        self.tracks_check = QCheckBox("Keep every audio track")
+        self.opus_check = QCheckBox("Sound as Opus (smaller)")
+        for check in (self.gpu_check, self.screen_check, self.tracks_check, self.opus_check):
+            section.form.addWidget(check)
+        if not compressor.compressor_video.available():
+            section.form.insertWidget(0, hint_label(compressor.compressor_video.NO_FFMPEG + ", then open this window again."))
+        return section
+
     # ---- options
     def mode(self):
         return _MODES[self.mode_group.checkedId()][0]
@@ -551,33 +614,47 @@ class CompressorWindow(QWidget):
     def options(self):
         """Raises ValueError when the shape can't be understood."""
         fmt, mirror = self.format_combo.currentData(), self.mirror_combo.currentData()
+        video = compressor.VideoOptions(
+            codec=self.codec_combo.currentData(), gpu=self.gpu_check.isChecked(), screen=self.screen_check.isChecked(),
+            audio=self.audio_combo.currentData(), audio_kbps=self.kbps_spin.value(), all_tracks=self.tracks_check.isChecked(),
+            opus=self.opus_check.isChecked(), into=self.into_combo.currentData(), fps=self.fps_spin.value(),
+            width=self.film_width_spin.value())
         return compressor.Options(
             mode=self.mode(), fmt=fmt, quality=self.quality_spin.value(),
             target_bytes=int(self.target_spin.value() * 1024 * 1024), effort=self.effort_combo.currentData(),
             max_width=self.width_spin.value(), max_height=self.height_spin.value(),
-            smart_resize=self.smart_check.isChecked(), split=self.split_combo.currentData(), rotate=self.turn_combo.currentData(),
+            smart_resize=self.smart_combo.currentData(), split=self.split_combo.currentData(), rotate=self.turn_combo.currentData(),
             mirror=mirror in ("mirror", "both"), flip=mirror in ("flip", "both"),
             shape=compressor.parse_shape(self.shape_edit.text()), trim=self.trim_check.isChecked(),
-            bw_shades=self.shades_combo.currentData(), keep_metadata=self.metadata_check.isChecked(),
-            min_saving=self.saving_spin.value(),
+            bw_shades=self.shades_combo.currentData(), metadata=self.metadata_combo.currentData(),
+            look=self.look_combo.currentData(), near_lossless=self.nearly_combo.currentData(),
+            sharp_colour=self.sharp_check.isChecked(), keep_rgb=self.rgb_check.isChecked(),
+            exact_crop=self.exact_check.isChecked(), video=video, min_saving=self.saving_spin.value(),
             allow_bigger=self.bigger_check.isChecked() and fmt not in ("best", "keep"))
 
     def _controls(self):
         return {"format": self.format_combo, "effort": self.effort_combo, "turn": self.turn_combo,
-                "mirror": self.mirror_combo, "shape": self.shape_edit, "smart": self.smart_check, "split": self.split_combo,
+                "mirror": self.mirror_combo, "shape": self.shape_edit, "smart": self.smart_combo, "split": self.split_combo,
                 "shades": self.shades_combo, "quality": self.quality_spin, "target": self.target_spin,
                 "width": self.width_spin, "height": self.height_spin, "saving": self.saving_spin,
-                "bigger": self.bigger_check, "trim": self.trim_check, "metadata": self.metadata_check}
+                "bigger": self.bigger_check, "trim": self.trim_check, "metadata": self.metadata_combo,
+                "look": self.look_combo, "nearly": self.nearly_combo, "sharp": self.sharp_check, "rgb": self.rgb_check,
+                "exact": self.exact_check, "jobs": self.jobs_spin, "codec": self.codec_combo, "into": self.into_combo,
+                "audio": self.audio_combo, "kbps": self.kbps_spin, "fps": self.fps_spin, "film_width": self.film_width_spin,
+                "gpu": self.gpu_check, "screen": self.screen_check, "tracks": self.tracks_check, "opus": self.opus_check}
 
     def _load_options(self):
         saved = config_mod.load_config().get(_CONFIG_KEY)
         if not isinstance(saved, dict):
             return
         self.set_mode(saved.get("mode"))
+        self._fill_formats()
         for key, widget in self._controls().items():
             value = saved.get(key)
             if value is None:
                 continue
+            if isinstance(value, bool):         # these two were checkboxes once
+                value = {"smart": "balanced" if value else "", "metadata": "keep" if value else "none"}.get(key, value)
             if isinstance(widget, QComboBox):
                 widget.setCurrentIndex(max(0, widget.findData(value)))
             elif isinstance(widget, QCheckBox):
@@ -588,12 +665,15 @@ class CompressorWindow(QWidget):
                 widget.setValue(value if isinstance(widget, QDoubleSpinBox) else int(value))
         # A setting that changes the picture must not hide in a closed section.
         self.picture_section.button.setChecked(self._picture_options_used())
+        self.video_section.button.setChecked(bool(self.into_combo.currentData() or self.fps_spin.value() or self.film_width_spin.value()
+                                                  or self.audio_combo.currentData() != "keep"))
         self._set_out_dir(str(saved.get("folder") or ""))
 
     def _picture_options_used(self):
         return bool(self.width_spin.value() or self.height_spin.value() or self.turn_combo.currentData()
                     or self.mirror_combo.currentData() or self.shape_edit.text() or self.shades_combo.currentData()
-                    or self.split_combo.currentData() or self.smart_check.isChecked() or self.trim_check.isChecked())
+                    or self.exact_check.isChecked()
+                    or self.split_combo.currentData() or self.smart_combo.currentData() or self.trim_check.isChecked())
 
     def _save_options(self):
         values = {"folder": self._out_dir, "mode": self.mode()}
@@ -625,7 +705,13 @@ class CompressorWindow(QWidget):
         """Adds the images and comics in `paths`, or with `pack` the folders of images."""
         if self.is_running() or not paths:
             return
-        find = compressor.find_image_folders if pack else compressor.find_files
+        def find(paths):
+            if pack:
+                return compressor.find_image_folders(paths)
+            places = compressor.find_files_in(paths)
+            self._subfolders.update(places)
+            return places
+
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             known = {os.path.normcase(str(p)) for p in self._files}
@@ -640,7 +726,7 @@ class CompressorWindow(QWidget):
         self._refresh()
         self._load_thumbnails(found)
         if not found:
-            self.summary.setText("No new folders with images there." if pack else "No new images or comics there.")
+            self.summary.setText("No new folders with images there." if pack else "No new images, comics or videos there.")
 
     def _show_waiting(self, row):
         path = self._files[row]
@@ -652,12 +738,16 @@ class CompressorWindow(QWidget):
         name = QTableWidgetItem(f"{path.name} (folder)" if folder else path.name)
         name.setToolTip(str(path))
         kind = "Folder to cbz" if folder else path.suffix[1:].upper()
-        name.setData(_DETAIL, f"{kind} · {'cropped · ' if self._crops.get(path) else ''}{path.parent}")
+        name.setData(_DETAIL, f"{kind} · {'cropped · ' if self._crops.get(path) else ''}{self._span_text(path)}{path.parent}")
         if path in self._thumbs:
             name.setData(Qt.DecorationRole, self._thumbs[path])
         self.table.setItem(row, COL_NAME, name)
         for col, text in ((COL_BEFORE, size), (COL_AFTER, "–"), (COL_SAVED, "–"), (COL_STATUS, "Waiting")):
             self._set_cell(row, col, text)
+
+    def _span_text(self, path):
+        start, end = self._spans.get(path) or (0, 0)
+        return f"{clock(start)} to {clock(end) if end else 'the end'} · " if start or end else ""
 
     def _set_cell(self, row, col, text, colour=None, share=None, tip=""):
         item = QTableWidgetItem(text)
@@ -694,8 +784,10 @@ class CompressorWindow(QWidget):
         self._load_thumbnails()
 
     def _pick_files(self):
-        patterns = " ".join(f"*{ext}" for ext in compressor.IMAGE_EXTS + compressor.ARCHIVE_EXTS)
-        files, _ = QFileDialog.getOpenFileNames(self, "Add files", "", f"Images and comics ({patterns})")
+        kinds = (compressor.ALL_IMAGE_EXTS, compressor.ARCHIVE_EXTS, compressor.VIDEO_EXTS)
+        filters = [f"{name} ({' '.join(f'*{ext}' for ext in exts)})" for name, exts in
+                   (("Everything", sum(kinds, ())), ("Images", kinds[0]), ("Comics", kinds[1]), ("Videos", kinds[2]))]
+        files, _ = QFileDialog.getOpenFileNames(self, "Add files", "", ";;".join(filters))
         self.add_paths(files)
 
     def _pick_folder(self):
@@ -745,6 +837,7 @@ class CompressorWindow(QWidget):
 
     def _clear(self):
         self._files, self._results, self._replaced, self._crops, self._thumbs = [], {}, {}, {}, {}
+        self._spans, self._subfolders = {}, {}
         self._thumb_queue = []
         self.table.setRowCount(0)
         self._refresh()
@@ -758,11 +851,30 @@ class CompressorWindow(QWidget):
         for text, slot, usable in (
                 ("Compare", self._compare, self.compare_button.isEnabled()),
                 ("Crop...", self._crop, self.crop_button.isEnabled()),
+                ("Trim...", self._cut, self.cut_button.isEnabled()),
+                ("Do these first", self._move_up, not self.is_running() and len(rows) < len(self._files)),
                 ("Copy the result", lambda: QApplication.clipboard().setMimeData(self.output_urls()), made),
                 ("Open the result's folder", self._open_folder, made),
                 ("Take off the list", self._remove_selected, not self.is_running())):
             menu.addAction(text, slot).setEnabled(usable)
+        recent = menu.addMenu("Recent comparisons")
+        for pair in self._recent:
+            recent.addAction(f"{pair.source.name} and {pair.output.name}", lambda pair=pair: self._show_comparison(pair))
+        recent.setEnabled(bool(self._recent))
         menu.exec(self.table.viewport().mapToGlobal(spot))
+
+    def _move_up(self):
+        """Puts the selected rows at the top, where the work starts."""
+        rows = self._selected_rows()
+        order = rows + [row for row in range(len(self._files)) if row not in rows]
+        self._files = [self._files[row] for row in order]
+        self._results = {new: self._results[old] for new, old in enumerate(order) if old in self._results}
+        for row in range(len(self._files)):
+            self._show_waiting(row)
+            if row in self._results:
+                self._show_result(row, self._results[row])
+        self.table.clearSelection()
+        self._refresh()
 
     def output_urls(self):
         """The results of the selected rows, for the clipboard or for dragging."""
@@ -781,17 +893,46 @@ class CompressorWindow(QWidget):
         rows = self._selected_rows()
         if len(rows) == 2:
             source, output = (self._files[row] for row in rows)
-            return SimpleNamespace(source=source, output=output) if source.exists() and output.exists() else None
+            return SimpleNamespace(source=source, output=output, start=0.0) if source.exists() and output.exists() else None
         result = self._selected_result() if len(rows) == 1 else None
         # A replaced original is gone, so there is nothing to compare with.
         if result is None or result.output is None or result.output == result.source or not result.source.exists():
             return None
         return result
 
+    def _is_film(self, row):
+        return self._files[row].suffix.lower() in (*compressor.VIDEO_EXTS, ".gif") and not self._files[row].is_dir()
+
+    def _cut(self):
+        rows = [row for row in self._selected_rows() if self._is_film(row)]
+        if self.is_running() or not rows:
+            return
+        try:
+            dialog = TrimDialog(self._files[rows[0]], self._spans.get(self._files[rows[0]], (0.0, 0.0)), self)
+        except compressor.CompressorError as e:
+            self.summary.setText(str(e))
+            return
+        if dialog.exec():
+            self.set_span(rows, dialog.span())
+
+    def set_span(self, rows, span):
+        for row in rows:
+            self._spans[self._files[row]] = span
+            self._results.pop(row, None)
+            self._show_waiting(row)
+        self._refresh()
+
     def _compare(self):
         pair = self._comparison()
-        if pair is None:
+        if pair is not None:
+            self._show_comparison(pair)
+
+    def _show_comparison(self, pair):
+        if not (pair.source.exists() and pair.output.exists()):
+            self.summary.setText("One of those two files is gone.")
             return
+        others = [p for p in self._recent if (p.source, p.output) != (pair.source, pair.output)]
+        self._recent = [pair, *others][:10]
         try:
             CompareDialog(pair, self).exec()
         except compressor.CompressorError as e:
@@ -825,9 +966,14 @@ class CompressorWindow(QWidget):
         running = self.is_running()
         mode = self.mode()
         self.mode_hint.setText(next(hint for value, _label, _glyph, hint in _MODES if value == mode))
-        self.quality_box.setVisible(mode == "quality")
+        self._fill_formats()
+        fmt = self.format_combo.currentData()
+        # Only what a format can lose needs a quality.
+        self.quality_box.setVisible(mode == "quality" or (mode == "convert" and fmt in ("jpeg", "webp", "avif", "jxl", "jp2", "heic", "pdf")))
+        self.look_box.setVisible(mode == "visual")
+        self.nearly_box.setVisible(mode == "lossless")
         self.target_box.setVisible(mode == "target")
-        self.bigger_check.setEnabled(self.format_combo.currentData() not in ("best", "keep"))
+        self.bigger_check.setEnabled(fmt not in ("best", "keep") and mode != "convert")
         replacing = self.replace_check.isChecked()
         self.out_button.setEnabled(not replacing)
         self.out_reset.setEnabled(not replacing)
@@ -836,12 +982,15 @@ class CompressorWindow(QWidget):
             widget.setEnabled(not running)
         some = bool(self._files)
         self.stack.setCurrentWidget(self.table if some else self.drop_area)
-        for widget in (self.cards, self.add_button, self.folder_button, self.pack_button, self.clear_button, self.crop_button,
+        for widget in (self.cards, self.add_button, self.folder_button, self.pack_button, self.clear_button, self.crop_button, self.cut_button,
                        self.compare_button, self.open_button):
             widget.setVisible(some)
         self.clear_button.setEnabled(not running)
         self.crop_button.setEnabled(bool(self._selected_rows()) and not running)
+        self.cut_button.setEnabled(any(self._is_film(row) for row in self._selected_rows()) and not running)
+        self.cut_button.setVisible(any(self._is_film(row) for row in range(len(self._files))))
         self.compare_button.setEnabled(self._comparison() is not None)
+        self.start_button.setText("Convert" if mode == "convert" else "Compress")
         self.open_button.setEnabled(any(r.output for r in self._results.values()))
         self.start_button.setEnabled(some and not running and compressor.available())
         self.start_button.setVisible(not running)
@@ -853,13 +1002,30 @@ class CompressorWindow(QWidget):
         elif not running and not self._results:
             self.summary.setText(f"{len(self._files)} file(s) ready." if some else "")
 
+    def _fill_formats(self):
+        """Convert offers every format, the other modes only those that make files smaller."""
+        converting = self.mode() == "convert"
+        wanted = [f for f in _FORMATS if f[0] in self._writable or (not converting and f[0] in ("best", "keep"))]
+        if converting:
+            wanted += [(f, "JPEG XL" if f == "jxl" else compressor.OTHER_FORMATS[f][2]) for f in self._others]
+        if [self.format_combo.itemData(i) for i in range(self.format_combo.count())] == [value for value, _label in wanted]:
+            return
+        chosen = self.format_combo.currentData()
+        self.format_combo.blockSignals(True)
+        self.format_combo.clear()
+        for value, label in wanted:
+            self.format_combo.addItem(label, value)
+        self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(chosen)))
+        self.format_combo.blockSignals(False)
+
     def _refresh_cards(self):
         results = self._results.values()
         before, after = sum(r.before for r in results), sum(r.after for r in results)
         self.files_card.set_value(f"{len(self._results)} / {len(self._files)}")
         self.before_card.set_value(fmt_size(before) if results else "–")
         self.after_card.set_value(fmt_size(after) if results else "–")
-        self.saved_card.set_value(f"{100 * (before - after) / before:.1f}%" if before else "–")
+        share = 100 * (before - after) / before if before else 0
+        self.saved_card.set_value(f"{-share:+.1f}%" if before else "–")
 
     # ---- running
     def _start(self):
@@ -879,6 +1045,7 @@ class CompressorWindow(QWidget):
         self._files = [self._replaced.get(path, path) for path in self._files]
         for new in self._replaced.values():
             self._crops.pop(new, None)
+            self._spans.pop(new, None)
         self._replaced = {}
         self._results = {}
         for row in range(len(self._files)):
@@ -887,8 +1054,13 @@ class CompressorWindow(QWidget):
         self.progress.setValue(0)
         self.progress.show()
         self.summary.setText("Compressing...")
-        jobs = [(row, path, dataclasses.replace(options, crop=self._crops.get(path, ())))
-                for row, path in enumerate(self._files)]
+        compressor.set_images_at_once(self.jobs_spin.value())
+        jobs = []
+        for row, path in enumerate(self._files):
+            start, end = self._spans.get(path, (0.0, 0.0))
+            own = dataclasses.replace(options, crop=self._crops.get(path, ()),
+                                      video=dataclasses.replace(options.video, start=start, end=end))
+            jobs.append((row, path, own, self._subfolders.get(path, Path())))
         worker = _CompressWorker(jobs, self._out_dir or None, replacing)
         self._replacing = replacing
         worker.page_done.connect(self._on_page_done)
@@ -902,7 +1074,7 @@ class CompressorWindow(QWidget):
         box.setWindowTitle("Replace the original files")
         box.setText(f"The results will take the place of the {len(self._files)} file(s) in the list. "
                     "The originals go to the Recycle Bin." +
-                    ("\n\nThis mode lowers the quality." if self.mode() != "lossless" else "") +
+                    ("\n\nThis mode lowers the quality." if self.mode() not in ("lossless", "convert") else "") +
                     "\n\nFolders of images are never removed.")
         yes = box.addButton("Replace", QMessageBox.DestructiveRole)
         box.setDefaultButton(box.addButton(QMessageBox.Cancel))
@@ -928,7 +1100,8 @@ class CompressorWindow(QWidget):
 
     def _on_page_done(self, row, done, total):
         if row not in self._results and total > 1:
-            self._set_cell(row, COL_STATUS, f"Page {done} of {total}", share=done / total)
+            text = f"{done}%" if self._is_film(row) else f"Page {done} of {total}"
+            self._set_cell(row, COL_STATUS, text, share=done / total)
 
     def _on_file_done(self, row, result):
         self._results[row] = result
@@ -937,6 +1110,10 @@ class CompressorWindow(QWidget):
             if result.source in self._thumbs:
                 self._thumbs[result.output] = self._thumbs[result.source]
         self.progress.setValue(len(self._results))
+        self._show_result(row, result)
+        self._refresh()
+
+    def _show_result(self, row, result):
         if result.error:
             self._set_cell(row, COL_STATUS, result.error, Color.DANGER)
         elif result.output is None:
@@ -948,7 +1125,6 @@ class CompressorWindow(QWidget):
                            Color.SUCCESS if change >= 0 else Color.WARNING, share=max(0.0, change / 100))
             tried = "\n".join(f"{how}: {fmt_size(size)}" for how, size in result.tried)
             self._set_cell(row, COL_STATUS, result.how, tip=f"{result.how}\n\nTried:\n{tried}" if tried else "")
-        self._refresh()
 
     def _on_finished(self, stopped):
         self._thread = self._worker = None
