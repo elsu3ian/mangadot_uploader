@@ -16,7 +16,7 @@ from mangadot_app import config as config_mod
 from mangadot_app import updates, version
 from mangadot_app.gui import update_ui, workers
 from mangadot_app.gui.widgets import StepStrip
-from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui.settings_dialog import SettingsDialog
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 
 INFO = updates.UpdateInfo("9.9.9", notes="## [9.9.9]\n\n- Better", file_name="x.zip", size=1, sha256="0" * 64,
@@ -60,7 +60,7 @@ class UpdateUiTest(unittest.TestCase):
         self.assertTrue(condition())
 
     def settings(self):
-        dialog = StartupSettingsDialog(stay_open_on_accept=True)
+        dialog = SettingsDialog()
         self.addCleanup(dialog.close)
         dialog.attach_updates(self.updater)
         return dialog
@@ -271,7 +271,7 @@ class BusyTest(unittest.TestCase):
 
     def setUp(self):
         self.window = main.MainWindow(SimpleNamespace(
-            launch_mode="dry_run", proxy_url=None, proxy_no_verify=False, debug_enabled=False, opt_mode="disabled"))
+            proxy_url=None, proxy_no_verify=False, debug_enabled=False, opt_mode="disabled"))
         self.addCleanup(self.window.close)
 
     def test_upload(self):

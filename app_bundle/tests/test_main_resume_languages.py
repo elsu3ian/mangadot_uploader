@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +20,6 @@ def _mock_settings():
         "S",
         (),
         {
-            "launch_mode": "dry_run",
             "opt_mode": "disabled",
             "proxy_url": None,
             "proxy_no_verify": False,
@@ -57,11 +57,12 @@ class MainResumeLanguagesTest(unittest.TestCase):
         }
 
         mw = main.MainWindow(_mock_settings())
-        mw.session = MagicMock()
+        mw._account = SimpleNamespace(username="alice", user_id=1, session=MagicMock(), label="", detail="")
         try:
             class _FakeMsgBox:
                 YesRole = 0
                 NoRole = 1
+                RejectRole = 2
                 Question = 0
 
                 def __init__(self, *a, **kw):

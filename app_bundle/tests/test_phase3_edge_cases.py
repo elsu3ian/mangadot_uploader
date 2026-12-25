@@ -87,13 +87,6 @@ class Phase3EdgeCasesTest(unittest.TestCase):
             screen.close()
 
     def test_workers_handle_exceptions_and_none_session_gracefully(self):
-        pw = main._ProfileFetchWorker(MagicMock(), "tester")
-        pw_out = []
-        pw.finished.connect(pw_out.append)
-        with patch("main.net.fetch_profile_stats", side_effect=RuntimeError("boom")):
-            pw.run()
-        self.assertEqual(pw_out, [None])
-
         sw = main._SummaryDetailsWorker(MagicMock(), 1, "chapter", 2)
         sw_out = []
         sw.finished.connect(lambda *args: sw_out.append(args))

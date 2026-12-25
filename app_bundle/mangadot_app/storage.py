@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 
 from . import config as config_mod
-from . import image_cache, reminders, tokens, version
+from . import reminders, tokens, version
 
 logger = logging.getLogger(__name__)
 
@@ -121,8 +121,7 @@ def _vacuum_state_db():
 
 def _clear_temporary(browser_in_use) -> bool:
     done = [_remove_log(p) for p in _files(*_LOG_PATTERNS)]
-    with image_cache._manifest_lock:
-        done.append(_remove_files(*_IMAGE_PATTERNS))
+    done.append(_remove_files(*_IMAGE_PATTERNS))
     if not browser_in_use:
         done += [_remove_folder(f) for f in _browser_cache_folders()]
     return all(done)

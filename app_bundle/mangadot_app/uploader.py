@@ -589,8 +589,8 @@ def _upload_volume_cover_with_retry(req_session, manga_id, f_info, attempts=3, d
 
 
 def _upload_one(req_session, file_info, *args, compress, resume_hint, on_offset, abort_event,
-                pause_event, file_control, progress_callback, **kwargs):
-    """upload_file_tus, with MangaDot's compression in front of it."""
+                pause_event, file_control, progress_callback, stitch=None, **kwargs):
+    """upload_file_tus, with MangaDot's compression and the picked double pages in front of it."""
     name = file_info["filename"]
 
     def cancelled():
@@ -601,7 +601,7 @@ def _upload_one(req_session, file_info, *args, compress, resume_hint, on_offset,
                 or (file_control is not None and file_control.is_paused()))
 
     def compressing(done, total):
-        progress_callback(name, f"Compressing {done}/{total}", 0.0)
+        progress_callback(name, f"{'Compressing' if compress else 'Stitching'} {done}/{total}", 0.0)
 
     def send(info, hint, offset_changed):
         return upload_file_tus(req_session, info, *args, resume_hint=hint, on_offset=offset_changed,
@@ -610,7 +610,7 @@ def _upload_one(req_session, file_info, *args, compress, resume_hint, on_offset,
 
     return compressor.upload_with_copy(
         file_info, config_mod.upload_copies_dir(), send, enabled=compress, resume_hint=resume_hint,
-        on_offset=on_offset, progress=compressing, stop=stop, cancelled=cancelled)
+        on_offset=on_offset, progress=compressing, stop=stop, cancelled=cancelled, stitch=stitch)
 
 
 class _NoOpProgress:
@@ -1730,6 +1730,8 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             "language": resolved_language,
                         }
 
+                        server_stitches, stitch = compressor.stitch_choice(
+                            stitch_spreads, f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"]))
                         future = executor.submit(
                             _upload_one, req_session, f, manga_id,
                             resolved_group_ids,
@@ -1740,7 +1742,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             upload_session=shared_upload_session, progress_callback=progress_callback,
                             pause_event=pause_event, resume_hint=resume_hint, file_control=fc,
                             skip_verification=True, thread_count=thread_count,
-                            stitch_spreads=stitch_spreads, on_offset=on_file_offset,
+                            stitch_spreads=server_stitches, stitch=stitch, on_offset=on_file_offset,
                             compress=compress,
                             defer_verification=(not skip_verification and verify_timeout > 0),
                             auth_guard=auth_guard,

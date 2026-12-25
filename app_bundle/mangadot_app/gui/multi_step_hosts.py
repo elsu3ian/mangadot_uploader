@@ -404,7 +404,7 @@ class MultiReviewScreen(QWidget):
                 self._on_series_selected(idx)
                 return
             job.review_files = list(validated)
-            job.stitch_spreads = bool(getattr(scr, "stitch_spreads", False))
+            job.stitch_spreads = getattr(scr, "stitch_spreads", False)
             job.auto_volume_cover = bool(getattr(scr, "auto_volume_cover", False))
         self.review_finished.emit(list(self.jobs))
 
@@ -524,7 +524,7 @@ class MultiUploadHostScreen(QWidget):
             "current_user_id": self.current_user_id,
             "is_group_upload": gc.get("is_group_upload"),
             "skip_verification": self.skip_verification,
-            "stitch_spreads": bool(job.stitch_spreads),
+            "stitch_spreads": job.stitch_spreads,
             "auto_volume_cover": bool(job.auto_volume_cover),
             "queue_state": self._build_queue_context(),
         }
@@ -790,7 +790,7 @@ class MultiSummaryScreen(QWidget):
         self.upload_again_button = action_button("Upload again", "secondary", "refresh")
         self.upload_again_button.clicked.connect(self.upload_again_requested.emit)
         self.footer.add_left(self.upload_again_button)
-        self.close_button = action_button("Close", "primary", "check")
+        self.close_button = action_button("Done", "primary", "check")
         self.close_button.setMinimumWidth(120)
         self.close_button.clicked.connect(self.done_requested.emit)
         self.footer.addWidget(self.close_button)

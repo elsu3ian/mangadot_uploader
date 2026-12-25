@@ -1,7 +1,7 @@
 """Group/scanlator attribution"""
 import os
 
-from PySide6.QtCore import Qt, Signal, QObject
+from PySide6.QtCore import Qt, Signal, QObject, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
@@ -14,10 +14,9 @@ from .. import parser as parser_mod
 from .. import net
 from .. import uploader
 from . import thread_is_running, workers
-from .widgets import (Card, heading, section_label, hint_label, make_primary, make_flat_link, GlassBox,
+from .widgets import (Card, heading, section_label, hint_label, make_primary, make_flat_link,
                       GroupPillWidget, FlowLayout, action_button, back_button, continue_button, choice_tile,
                       ResponsiveRow, FooterBar, glyph_icon, icon_family, TitledCard)
-from . import theme
 from .theme import Color
 
 _UNTAGGED_TARGET = "[Untagged files]"
@@ -131,7 +130,6 @@ class GroupConfigScreen(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
         root_layout.addWidget(scroll, 1)
 
         content = QWidget()
@@ -146,9 +144,9 @@ class GroupConfigScreen(QWidget):
         # ---- who gets the credit: two choice tiles ----
         mode_row = QHBoxLayout()
         mode_row.setSpacing(12)
-        self.group_radio = choice_tile("Upload as a group", "people", "Credit a scan group from MangaDot's directory")
-        self.individual_radio = choice_tile("Upload as an individual scanlator", "person",
-                                            "Credit a name you type in yourself")
+        self.group_radio = choice_tile("Upload as a group", "people", "Credit a scan group on MangaDot")
+        self.individual_radio = choice_tile("Upload as a scanlator", "person",
+                                            "Credit a name you type in")
         self.group_radio.setChecked(True)
         mode_group = QButtonGroup(self)
         mode_group.addButton(self.group_radio)
@@ -192,12 +190,8 @@ class GroupConfigScreen(QWidget):
 
         self.detected_list = QListWidget()
         self.detected_list.setMinimumHeight(150)
-        self.detected_list.setStyleSheet(
-            f"QListWidget {{ background-color: {theme.INPUT_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
-            f"QListWidget::item {{ padding: 7px 8px; }}"
-            f"QListWidget::item:hover {{ background-color: {Color.ACCENT_SOFT}; }}"
-        )
+        self.detected_list.setIconSize(QSize(22, 16))
+        self.detected_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.detected_list.itemClicked.connect(self._on_detected_name_clicked)
         left_col.addWidget(self.detected_list, 1)
 
@@ -243,24 +237,20 @@ class GroupConfigScreen(QWidget):
 
         self.search_results_list = QListWidget()
         self.search_results_list.setMinimumHeight(150)
+        self.search_results_list.setWordWrap(True)
+        self.search_results_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.search_results_list.setToolTip("Double-click a group to assign it")
         self.search_results_list.itemDoubleClicked.connect(self._on_search_result_picked)
-        self.search_results_list.setStyleSheet(
-            f"QListWidget {{ background-color: {theme.INPUT_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
-        )
         right_col.addWidget(self.search_results_list, 1)
 
         self.assigned_section = QWidget()
-        self.assigned_section.setStyleSheet("background: transparent;")
         assigned_lay = QVBoxLayout(self.assigned_section)
         assigned_lay.setContentsMargins(0, 2, 0, 0)
         assigned_lay.setSpacing(6)
-        self.assigned_pills_label = section_label("Assigned group(s):")
+        self.assigned_pills_label = section_label("Assigned groups")
         assigned_lay.addWidget(self.assigned_pills_label)
 
         self.pills_container = QWidget()
-        self.pills_container.setStyleSheet("background: transparent;")
         self.pills_layout = FlowLayout(self.pills_container, margin=0, hSpacing=6, vSpacing=6)
         assigned_lay.addWidget(self.pills_container)
         self.assigned_section.setVisible(False)
@@ -448,37 +438,13 @@ class GroupConfigScreen(QWidget):
         item = self._detected_list_item_for(name)
         if item is None:
             return
-        if name == _UNTAGGED_TARGET:
-            count = len(self._untagged_files)
-            if self._force_single_group:
-                status = f"\u2014 Untagged files ({count} chapters)  (ignored \u2014 one group applies to all files)"
-                item.setText(status)
-                item.setForeground(QColor(Color.TEXT_MUTED))
-                return
-            if _UNTAGGED_TARGET in self._name_to_groups and self._name_to_groups[_UNTAGGED_TARGET]:
-                groups = self._name_to_groups[_UNTAGGED_TARGET]
-                names_str = " + ".join(g.get("name") or f"ID {g.get('id')}" for g in groups)
-                status = f"✓ Untagged files ({count})  →  {names_str}"
-            else:
-                status = f"⚠ Untagged files ({count} chapters)  (no group assigned — click to select)"
-            if name == self._active_target_name:
-                status += "   ← editing this"
-            item.setText(status)
-            item.setForeground(QColor(Color.TEXT_PRIMARY))
-            return
-
-        folder_prefix = "\U0001F4C1 " if name in self._folder_names else ""
-        if name in self._skipped_folders and not self._force_single_group:
-            item.setText(f"\u2014 {folder_prefix}{name}  (skipped \u2014 not uploaded)"
-                         + ("   \u2190 editing this" if name == self._active_target_name else ""))
-            item.setForeground(QColor(Color.TEXT_MUTED))
-            return
-        if name in self._folder_scanlator and not self._force_single_group:
-            item.setText(f"\u2713 {folder_prefix}{name}  \u2192  scanlator '{self._folder_scanlator[name]}'"
-                         + ("   \u2190 editing this" if name == self._active_target_name else ""))
-            item.setForeground(QColor(Color.TEXT_PRIMARY))
-            return
-
+        muted, warning, success = Color.TEXT_MUTED, Color.WARNING, Color.SUCCESS
+        groups = self._name_to_groups.get(name) or []
+        credited = " + ".join(g.get("name") or f"ID {g.get('id')}" for g in groups)
+        untagged = name == _UNTAGGED_TARGET
+        folder = name in self._folder_names
+        label = f"Untagged files ({len(self._untagged_files)})" if untagged else name
+        active = name == self._active_target_name
         if self._force_single_group:
             # Background resolution keeps running even while the override
             # is active (there's no cheap way to cancel an in-flight
@@ -486,24 +452,28 @@ class GroupConfigScreen(QWidget):
             # a tag the user has explicitly said to ignore is actively
             # misleading - it looks like something is still pending or
             # broken, when actually nothing about it matters anymore.
-            status = f"\u2014 {name}  (ignored \u2014 one group applies to all files)"
-            item.setText(status)
-            item.setForeground(QColor(Color.TEXT_MUTED))
-            return
-        if name in self._name_to_groups and self._name_to_groups[name]:
-            groups = self._name_to_groups[name]
-            names_str = " + ".join(g.get("name") or f"ID {g.get('id')}" for g in groups)
-            status = f"✓ {folder_prefix}{name}  →  {names_str}"
-        elif self._pending_resolutions > 0 and (name not in self._name_to_groups or not self._name_to_groups[name]):
-            status = f"⏳ {folder_prefix}{name}  (searching…)"
-        elif folder_prefix:
-            status = f"⚠ {folder_prefix}{name}  (no matching group — click to search, credit as scanlator, or skip)"
+            state, color, active = "ignored, one group applies to all files", muted, False
+        elif name in self._skipped_folders:
+            state, color = "skipped, not uploaded", muted
+        elif name in self._folder_scanlator:
+            state, color = f"scanlator '{self._folder_scanlator[name]}'", success
+        elif groups:
+            state, color = credited, success
+        elif untagged:
+            state, color = "no group, click to select one", warning
+        elif self._pending_resolutions > 0:
+            state, color = "searching…", muted
+        elif folder:
+            state, color = "no matching group. Click to search, credit a scanlator, or skip", warning
         else:
-            status = f"⚠ {name}  (unresolved — click to search a match)"
-        if name == self._active_target_name:
-            status += "   ← editing this"
-        item.setText(status)
-        item.setForeground(QColor(Color.TEXT_PRIMARY))
+            state, color = "no matching group, click to search", warning
+        item.setText(f"{label}  →  {state}" if color == success else f"{label}  ({state})")
+        item.setIcon(glyph_icon("folder" if folder else "tag", color, 16, 6))
+        item.setToolTip(item.text())
+        item.setForeground(QColor(muted if color == muted and state != "searching…" else Color.TEXT_PRIMARY))
+        font = item.font()
+        font.setBold(active)
+        item.setFont(font)
 
     def _refresh_assigned_pills(self):
         if not hasattr(self, "pills_layout"):
@@ -628,14 +598,12 @@ class GroupConfigScreen(QWidget):
             self.search_target_label.setText(
                 f"Target: Untagged files ({count} chapters). Search or enter ID below to assign group."
             )
-            self.search_target_label.setStyleSheet(f"color: {Color.ACCENT}; font-weight: 500;")
             if hasattr(self, "assigned_pills_label"):
                 self.assigned_pills_label.setText(f"Assigned group(s) for untagged files ({count} chapters):")
         elif self._active_target_name:
             self.search_target_label.setText(
                 f"Tag: '{self._active_target_name}'. Double-click a candidate or search/enter ID below to add groups."
             )
-            self.search_target_label.setStyleSheet(f"color: {Color.ACCENT}; font-weight: 500;")
             if hasattr(self, "assigned_pills_label"):
                 self.assigned_pills_label.setText(f"Assigned group(s) for '{self._active_target_name}':")
         else:
@@ -643,7 +611,6 @@ class GroupConfigScreen(QWidget):
                 "No specific tag selected — search below to pick a fallback group "
                 "for the whole upload, or click an unresolved tag on the left."
             )
-            self.search_target_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY};")
             if hasattr(self, "assigned_pills_label"):
                 self.assigned_pills_label.setText("Assigned fallback group(s) for all files:")
         self._refresh_assigned_pills()
@@ -683,7 +650,6 @@ class GroupConfigScreen(QWidget):
                 "Detected tag(s) will be ignored. Search below to pick ONE group "
                 "for every file in this upload."
             )
-            self.search_target_label.setStyleSheet(f"color: {Color.ACCENT};")
         else:
             # Re-arm targeting at whatever's still unresolved, same
             # starting point _finalize_auto_detection would have left it

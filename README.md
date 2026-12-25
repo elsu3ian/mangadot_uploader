@@ -8,8 +8,11 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 
 ### Desktop GUI
 
+![Start Page](docs/screenshots/gui-start-page.jpg)
+*Start page: upload chapters, compress files, or go on with what you did last.*
+
 ![Settings](docs/screenshots/gui-settings-themes.jpg)
-*Settings: 15 color themes, Clear cache and updates. Tokens, proxy and compression are here too.*
+*Settings: 15 color themes and window glass. Tokens, compression, proxy and updates are here too.*
 
 ![Multi-Series Picker and Preview](docs/screenshots/gui-picker-queue.jpg)
 *Manga Picker: drop one or more series folders, search MangaDot and check the cover and details before you continue.*
@@ -54,7 +57,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 - **Broader Archive Support (GUI & CLI)**: Supports `.cbz`, `.cb7`, `.cbr`, `.zip`, `.7z`, and `.rar` archives with magic-byte validation and a 900 MiB per-archive ceiling.
 - **Bracket Tag & Group Subfolder Attribution**: Assigns scanlator groups automatically from `[Bracket]` tags or group subfolders (e.g., `Solo Leveling/Asura Scans [EN]/`), filters technical tags (`[1080p]`), queries `/api/groups/lookup` (with `filters=off` search fallback), and prompts cleanly for untagged chapters or unresolved folders.
 - **Folder & Per-File Languages**: Reads language tags from subfolder names (`Asura Scans [EN]`, `Asura Scans (French)`, `Asura Scans - es`) or prompts interactively; override individual chapter languages or scanlator credits during review.
-- **Skip Existing, Auto Volume Cover & Spread Stitching**: Pre-checks published, pending, and queued numbers on MangaDot (`--skip-existing`), auto-uploads page 1 as volume cover (`--volume-cover`), and enables double-page spread stitching (`--stitch-spreads`).
+- **Skip Existing, Auto Volume Cover & Spread Stitching**: Pre-checks published, pending, and queued numbers on MangaDot (`--skip-existing`), auto-uploads page 1 as volume cover (`--volume-cover`), and enables double-page spread stitching (`--stitch-spreads`). In the GUI you can see every page first and pick which ones are stitched.
 
 ### Review, Upload Engine & Compression
 - **Pre-Upload Title & Number Review**: Sortable/editable chapter table (GUI) and interactive review menu (CLI) with live bulk find-and-replace previews, range syntax (`103-108,110,115-117`), duplicate-number highlights, and homoglyph normalization for Cyrillic/Greek look-alikes.
@@ -66,14 +69,15 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ### Desktop GUI Experience
 - **Modern Glass Shell & 15 Live Themes**: Collapsible sidebar navigation, persistent window geometry with reset option, DPI-aware narrow-window wrapping, Unicode font fallbacks, and **15 selectable color themes**:
   - `abyss`, `crimson_forge`, `twilight_prism`, `verdant_pulse`, `ivory_daybreak`, `amoled`, `catppuccin_mocha`, `catppuccin_macchiato`, `catppuccin_latte`, `dracula`, `nord`, `tokyo_night`, `gruvbox_dark`, `rose_pine`, `aquatic_glass`
-- **Glass Windows**: On Windows 11 every theme can be see-through: Blur, Acrylic, Mica or Mica Alt, under Settings -> Network & App -> Window glass.
-- **My Uploads Hub & Upload Reminders**: Two-tab `My uploads` view (accessible anytime from the sidebar or Startup Settings -> Upload History):
+- **Start Page**: Upload, compress, preview or resume from one place. It signs in with your saved token in the background, and you can come back to it during an upload. Your name opens your MangaDot profile, which is also shown once after signing in (Settings -> Account turns that off).
+- **Glass Windows**: On Windows 11 every theme can be see-through: Blur, Acrylic, Mica or Mica Alt, under Settings -> Appearance.
+- **My Uploads Hub & Upload Reminders**: Two-tab `My uploads` view (accessible anytime from the start page or the sidebar):
   - **Uploaded series**: Syncs your library and site approval/pending/rejected stats via `/api/uploads/mine/series` with a live rotating sync icon, debounced search, and 100-row pagination.
   - **Reminders**: Schedule daily, interval, or weekday upload reminders with source links and Windows tray notifications when due.
-- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), image cache manifest (`image_manifest.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files.
-- **Saved Choices**: The manga picker and review screen remember what you picked last time (type, language, threads, naming mode, verification and spread stitching).
+- **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files.
+- **Saved Choices**: The manga picker and review screen remember what you picked last time (type, language, threads, naming mode, verification, spread stitching and its preview).
 - **In-App Updates & What's New**: Tells you when a new version is out and can install it for you. What's new above `My uploads` shows the latest release and the full changelog.
-- **Clear Cache**: Settings -> Network & App -> Clear cache. Pick what to remove: temporary files, paused upload, upload history, reminders, settings or saved logins.
+- **Clear Cache**: Settings -> Updates and data -> Clear cache. Pick what to remove: temporary files, paused upload, upload history, reminders, settings or saved logins.
 
 ### CLI-Specific Features
 - **Rich Terminal Dashboard**: Live multi-bar progress display, animated spinners, real-time speed/ETA meters, and optional inline cover art via `chafa`.
@@ -101,7 +105,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 The GUI checks for a new version once a day and shows a banner when there is one. Click **Update and restart** and it does the rest. If the new version doesn't start, the old one comes back.
 
 - Your chapters, settings, `runtime/`, `.venv/` and your own files are not touched. The old program files are kept in `.update\backup`, and the log is in `.update\helper.log`.
-- You can check by hand or turn off the daily check in Settings -> Network & App. No token, cookie or account data is sent, and it uses the proxy you entered.
+- You can check by hand or turn off the daily check in Settings -> Updates and data. No token, cookie or account data is sent, and it uses the proxy you entered.
 - If you cloned with git, use `git pull`. `.exe` builds only show a link to the new version.
 - 3.0.0 and older don't have the updater. Download 3.1.0 or newer by hand once.
 
@@ -135,8 +139,8 @@ This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` +
 
 ### GUI Flow
 1. Double-click **`Start MangaDot GUI.bat`** (or run `python app_bundle/main.py`).
-2. **Settings (optional before login)**: Configure Upload Tokens, 15 themes, proxy/SSL debugging, compression, or open **My uploads -> Open** straight from Settings using your active token.
-3. **Sign in**: Select or add an Upload Token (`mdot_...`), or click **Sign in with In-App Browser**.
+2. **Start page**: Click **Upload chapters** or drop a folder on it. **Preview without uploading** shows how your files are read without an account. Themes, tokens, proxy and compression are under **Settings**.
+3. **Sign in**: Happens by itself with a saved Upload Token. The first time, add one (`mdot_...`) or click **Sign in with In-App Browser**.
 4. **Manga Picker**: Browse or drag & drop a series folder (or a multi-series parent folder), match each queued series on MangaDot (or create via MangaBaka), and configure chapter naming + spread stitching / volume cover / skip-existing options.
 5. **Attribution -> Subset -> Review -> Upload -> Summary**: Assign group folders or `[Bracket]` tags, optionally filter chapter ranges, clean titles/numbers in the review grid, and upload sequentially across your queued series.
 

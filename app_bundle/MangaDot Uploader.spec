@@ -11,6 +11,7 @@ hiddenimports = [
     'PySide6.QtNetwork',
     'mangadot_app.compressor_jpeg',      # loaded by name
     'mangadot_app.compressor_video',
+    'mangadot_app.compressor_stitch',
 ]
 for package in ('mozjpeg_lossless_optimization', 'oxipng'):
     tmp_ret = collect_all(package)

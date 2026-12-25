@@ -17,7 +17,7 @@ from mangadot_app import config as config_mod
 from mangadot_app import tokens
 from mangadot_app.gui import web_login_dialog
 from mangadot_app.gui.login_screen import LoginScreen
-from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui.settings_dialog import SettingsDialog
 from mangadot_app.gui.upload_progress_screen import (
     UploadProgressScreen,
     _MidUploadAuthRecoveryDialog,
@@ -60,7 +60,7 @@ class WebLoginAndAutoRefreshTest(unittest.TestCase):
         self.assertFalse(config_mod.get_auto_refresh_web_session())
         self.assertFalse(config_mod.get_auto_refresh_web_prompted())
 
-        dlg = StartupSettingsDialog(stay_open_on_accept=True)
+        dlg = SettingsDialog()
         try:
             self.assertFalse(dlg.auto_refresh_web_checkbox.isChecked())
             dlg.auto_refresh_web_checkbox.setChecked(True)
@@ -70,7 +70,7 @@ class WebLoginAndAutoRefreshTest(unittest.TestCase):
         finally:
             dlg.close()
 
-        dlg2 = StartupSettingsDialog(stay_open_on_accept=True)
+        dlg2 = SettingsDialog()
         try:
             self.assertTrue(dlg2.auto_refresh_web_checkbox.isChecked())
         finally:

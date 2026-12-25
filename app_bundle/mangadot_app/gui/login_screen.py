@@ -1,24 +1,17 @@
 """Login screen — Upload Token primary auth with explicit In-App Browser fallback."""
-from pathlib import Path
-
 from PySide6.QtCore import Qt, QThread, Signal, QObject, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QComboBox, QFrame
 )
-from PySide6.QtSvgWidgets import QSvgWidget
 
 from .. import net
 from .. import tokens
 from .. import util
 from . import glass, thread_is_running
 from . import web_login_dialog
-from .widgets import heading, action_button, glyph_label, section_label, hint_label
-from . import theme
+from .widgets import BrandLogo, heading, action_button, continue_button, glyph_label, section_label, hint_label
 from .theme import Color
-
-_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
-_LOGO_PATH = _ASSETS_DIR / "mangadotnet-purple.svg"
 
 
 class _TokenVerifyWorker(QObject):
@@ -74,11 +67,12 @@ class _TokenAddWorker(QObject):
 class LoginScreen(QDialog):
     login_succeeded = Signal(str, object, object)
     content_resized = Signal()
+    input_needed = Signal()             # the saved token is missing or didn't work
 
     def __init__(self, parent=None, proxy_url=None, proxy_no_verify=False, debug_enabled=False):
         super().__init__(parent)
-        self.setWindowTitle("Signing in\u2026")
-        self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.CustomizeWindowHint)
+        self.setWindowTitle("Sign in")
+        self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         glass.attach(self)
         self.setModal(False)
         self.setFixedWidth(560)
@@ -93,6 +87,7 @@ class LoginScreen(QDialog):
         self._token_thread = None
         self._token_worker = None
         self._stopped = False
+        self.needs_input = False
 
         self._auth_mode = "token"
         self._auth_label = ""
@@ -108,15 +103,13 @@ class LoginScreen(QDialog):
         outer.setSpacing(12)
 
         brand_row = QHBoxLayout()
-        brand = QSvgWidget(str(_LOGO_PATH))
-        brand.setFixedSize(140, 28)
-        brand_row.addWidget(brand)
+        brand_row.addWidget(BrandLogo(28))
         brand_row.addStretch(1)
         outer.addLayout(brand_row)
 
         outer.addWidget(heading(
             "Sign in",
-            "Upload Token auth is primary. In-App Browser sign-in only opens if you choose fallback."
+            "Paste an upload token from mangadot.net, or sign in with the in-app browser."
         ))
 
         # Live status strip
@@ -131,21 +124,20 @@ class LoginScreen(QDialog):
         status_row.addWidget(self.status_label, 1)
         outer.addWidget(status_box)
 
-        dark_style = theme.dark_input_style()
 
         # Saved Upload Tokens row (switch + re-verify)
         self.token_row = QFrame()
-        self.token_row.setProperty("glass", "true")
+        self.token_row.setProperty("section", "true")
         tr_outer = QVBoxLayout(self.token_row)
-        tr_outer.setContentsMargins(12, 10, 12, 10)
+        tr_outer.setContentsMargins(0, 12, 0, 4)
         tr_outer.setSpacing(8)
-        tr_outer.addWidget(section_label("Saved Upload Tokens"))
+        tr_outer.addWidget(section_label("Saved upload tokens"))
 
         tr_controls = QHBoxLayout()
         tr_controls.setSpacing(8)
         self.token_combo = QComboBox()
         self.token_combo.setMinimumHeight(34)
-        self.verify_token_button = action_button("Verify & Sign in", "primary", "refresh")
+        self.verify_token_button = action_button("Verify && Sign in", "primary", "refresh")
         self.verify_token_button.clicked.connect(self._on_verify_selected_token)
         tr_controls.addWidget(self.token_combo, 1)
         tr_controls.addWidget(self.verify_token_button)
@@ -155,26 +147,24 @@ class LoginScreen(QDialog):
 
         # Add Upload Token card
         self.add_token_box = QFrame()
-        self.add_token_box.setProperty("glass", "true")
+        self.add_token_box.setProperty("section", "true")
         add_outer = QVBoxLayout(self.add_token_box)
-        add_outer.setContentsMargins(12, 10, 12, 10)
+        add_outer.setContentsMargins(0, 12, 0, 4)
         add_outer.setSpacing(8)
-        add_outer.addWidget(section_label("Add Upload Token"))
+        add_outer.addWidget(section_label("Add an upload token"))
 
         inputs_row = QHBoxLayout()
         inputs_row.setSpacing(8)
         self.token_name_input = QLineEdit()
-        self.token_name_input.setPlaceholderText("Site token name (e.g. Main)")
-        self.token_name_input.setStyleSheet(dark_style)
+        self.token_name_input.setPlaceholderText("Name, e.g. Main")
         self.token_name_input.setMinimumHeight(34)
 
         self.token_secret_input = QLineEdit()
         self.token_secret_input.setPlaceholderText("Paste mdot_... token")
         self.token_secret_input.setEchoMode(QLineEdit.Password)
-        self.token_secret_input.setStyleSheet(dark_style)
         self.token_secret_input.setMinimumHeight(34)
 
-        self.add_token_button = action_button("Add & Verify", "secondary", "forward")
+        self.add_token_button = action_button("Add && Verify", "secondary", "forward")
         self.add_token_button.clicked.connect(self._on_add_token_clicked)
 
         inputs_row.addWidget(self.token_name_input, 2)
@@ -186,11 +176,11 @@ class LoginScreen(QDialog):
 
         # Explicit In-App Browser fallback controls
         self.fallback_box = QFrame()
-        self.fallback_box.setProperty("glass", "true")
+        self.fallback_box.setProperty("section", "true")
         fb_outer = QVBoxLayout(self.fallback_box)
-        fb_outer.setContentsMargins(12, 10, 12, 10)
+        fb_outer.setContentsMargins(0, 12, 0, 4)
         fb_outer.setSpacing(8)
-        fb_outer.addWidget(section_label("In-App Browser Sign-In (Fallback)"))
+        fb_outer.addWidget(section_label("Sign in with the in-app browser"))
 
         fb_row = QHBoxLayout()
         fb_row.setSpacing(10)
@@ -214,14 +204,24 @@ class LoginScreen(QDialog):
         bottom_row = QHBoxLayout(self.continue_box)
         bottom_row.setContentsMargins(0, 4, 0, 0)
         bottom_row.addStretch(1)
-        self.continue_button = action_button("  Continue", "primary", "forward")
-        self.continue_button.setLayoutDirection(Qt.RightToLeft)
+        self.continue_button = continue_button()
         self.continue_button.setMinimumWidth(140)
         self.continue_button.setEnabled(False)
         self.continue_button.clicked.connect(self._on_continue)
         bottom_row.addWidget(self.continue_button)
         self.continue_box.setVisible(False)
         outer.addWidget(self.continue_box)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._resize_to_content()           # only now do the controls have their real height
+        self.content_resized.emit()
+
+    def _resize_to_content(self):
+        """As high as the content needs. adjustSize() measures the wrapped texts for
+        another width, which cut off the buttons."""
+        self.layout().activate()
+        self.resize(self.width(), self.layout().totalHeightForWidth(self.width()))
 
     def _refresh_token_combo(self, select_id=None):
         self.token_combo.clear()
@@ -243,8 +243,10 @@ class LoginScreen(QDialog):
         self.add_token_box.setVisible(True)
         self.fallback_box.setVisible(True)
         self._set_inputs_enabled(True)
-        self.adjustSize()
+        self._resize_to_content()
         self.content_resized.emit()
+        self.needs_input = True
+        self.input_needed.emit()
 
     def _set_inputs_enabled(self, enabled):
         for w in (
@@ -411,8 +413,6 @@ class LoginScreen(QDialog):
             f"{reason} Add/select an Upload Token above or try In-App Browser again."
         )
         self._show_auth_options()
-        self.adjustSize()
-        self.content_resized.emit()
 
     def _complete_browser_login(self, winner):
         self._auth_mode = "browser"

@@ -4,14 +4,14 @@ import logging
 import shiboken6
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QMenu, QDialog, QDialogButtonBox, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QAbstractItemView,
     QInputDialog, QStyledItemDelegate, QHeaderView, QSizePolicy, QComboBox,
     QFrame, QScrollArea, QCheckBox
 )
 from PySide6.QtGui import QColor, QAction, QFont
-from .widgets import Card, heading, section_label, hint_label, make_flat, GlassBox, make_flat_link, DialogSafeLineEdit, attach_combo_dots_overlay, GroupPillWidget
+from .widgets import Card, align_headers, heading, section_label, hint_label, make_flat, make_flat_link, DialogSafeLineEdit, GroupPillWidget
 from .widgets import (action_button, back_button, continue_button, FooterBar, glyph_icon,
                       glyph_label, ResponsiveRow)
 from .. import parser as parser_mod
@@ -19,6 +19,7 @@ from .. import util
 from .. import config as config_mod
 from .. import net
 from . import glass, theme
+from .stitch_dialog import StitchDialog
 from .theme import Color
 from . import thread_is_running, workers
 from .group_config_dialog import _ManualSearchWorker
@@ -93,7 +94,7 @@ class _FindReplaceDialog(QDialog):
         layout.addWidget(self.summary_label)
 
         buttons = QDialogButtonBox()
-        buttons.addButton(QDialogButtonBox.Ok)
+        buttons.addButton(QDialogButtonBox.Ok).setProperty("variant", "primary")
         buttons.addButton(QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
@@ -176,7 +177,7 @@ class _CandidatePickerDialog(QDialog):
         layout.addWidget(self.list_widget)
 
         buttons = QDialogButtonBox()
-        buttons.addButton(QDialogButtonBox.Ok)
+        buttons.addButton(QDialogButtonBox.Ok).setProperty("variant", "primary")
         buttons.addButton(QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._on_ok)
         buttons.rejected.connect(self.reject)
@@ -288,7 +289,7 @@ class _GroupPickerDialog(QDialog):
 
         layout.addWidget(hint_label(f"Applies to: {targets_description}"))
 
-        layout.addWidget(section_label("Assigned group(s)"))
+        layout.addWidget(section_label("Assigned groups"))
 
         self.pills_container = QWidget()
         self.pills_layout = QHBoxLayout(self.pills_container)
@@ -299,14 +300,14 @@ class _GroupPickerDialog(QDialog):
         self.pills_scroll = QScrollArea()
         self.pills_scroll.setWidgetResizable(True)
         self.pills_scroll.setFrameShape(QFrame.NoFrame)
+        self.pills_scroll.setObjectName("pills")
         self.pills_scroll.setStyleSheet(
-            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 8px;"
-        )
+            f"QScrollArea#pills {{ background-color: {theme.SUBTLE_BG}; border: none; border-radius: 12px; }}")
         self.pills_scroll.setFixedHeight(48)
         self.pills_scroll.setWidget(self.pills_container)
         layout.addWidget(self.pills_scroll)
 
-        layout.addWidget(section_label("Search MangaDot directory to add group"))
+        layout.addWidget(section_label("Add a group from MangaDot"))
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
         self.search_input = DialogSafeLineEdit()
@@ -336,13 +337,12 @@ class _GroupPickerDialog(QDialog):
         layout.addWidget(self.feedback_label)
 
         buttons = QDialogButtonBox()
-        accept_button = buttons.addButton("Apply group(s)", QDialogButtonBox.AcceptRole)
+        accept_button = buttons.addButton("Apply groups", QDialogButtonBox.AcceptRole)
         accept_button.setAutoDefault(False)
         accept_button.setDefault(False)
+        accept_button.setProperty("variant", "primary")
 
-        clear_btn = QPushButton("Clear all")
-        clear_btn.setStyleSheet(f"color: {Color.TEXT_MUTED}; background: transparent; border: none; font-size: 12px; margin-right: 12px;")
-        clear_btn.setCursor(Qt.PointingHandCursor)
+        clear_btn = action_button("Clear all", "flat")
         clear_btn.clicked.connect(self._on_clear_all)
         buttons.addButton(clear_btn, QDialogButtonBox.ActionRole)
 
@@ -363,7 +363,7 @@ class _GroupPickerDialog(QDialog):
 
         if not self.selected_groups:
             empty_lbl = QLabel("No groups assigned (upload with no group credit)")
-            empty_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px; font-style: italic; background: transparent;")
+            empty_lbl.setProperty("role", "hint")
             self.pills_layout.addWidget(empty_lbl)
         else:
             for g in self.selected_groups:
@@ -489,30 +489,19 @@ class _ScanlatorPickerDialog(QDialog):
         layout.setSpacing(10)
 
         layout.addWidget(hint_label(f"Applies to: {targets_description}"))
-        layout.addWidget(section_label("SCANLATOR NAME"))
+        layout.addWidget(section_label("Scanlator name"))
 
         self.name_input = DialogSafeLineEdit()
         self.name_input.setPlaceholderText("Enter scanlator / uploader name")
-        self.name_input.setStyleSheet(f"""
-            QLineEdit {{
-                background-color: {theme.INPUT_BG};
-                border: 1px solid {Color.ACCENT_SOFT_BORDER};
-                border-radius: 6px;
-                padding: 6px 8px;
-                color: {Color.TEXT_PRIMARY};
-            }}
-            QLineEdit:focus {{
-                border: 1px solid {Color.ACCENT};
-            }}
-        """)
         self.name_input.returnPressed.connect(self._on_accept)
         layout.addWidget(self.name_input)
         layout.addStretch(1)
 
         buttons = QDialogButtonBox()
-        accept_button = buttons.addButton("Set Scanlator", QDialogButtonBox.AcceptRole)
+        accept_button = buttons.addButton("Set scanlator", QDialogButtonBox.AcceptRole)
         accept_button.setAutoDefault(False)
         accept_button.setDefault(False)
+        accept_button.setProperty("variant", "primary")
         cancel_button = buttons.addButton(QDialogButtonBox.Cancel)
         cancel_button.setAutoDefault(False)
         cancel_button.setDefault(False)
@@ -552,27 +541,10 @@ class _LanguagePickerDialog(QDialog):
         layout.addWidget(hint_label(f"Applies to: {targets_description}"))
         if current_language:
             layout.addWidget(hint_label(f"Current: {current_language}"))
-        layout.addWidget(section_label("LANGUAGE"))
+        layout.addWidget(section_label("Language"))
 
         self.lang_combo = QComboBox()
         self.lang_combo.setEditable(True)
-        self.lang_combo.setStyleSheet(f"""
-            QComboBox {{
-                background-color: {theme.INPUT_BG};
-                border: 1px solid {Color.ACCENT_SOFT_BORDER};
-                border-radius: 6px;
-                padding: 6px 30px 6px 8px;
-                color: {Color.TEXT_PRIMARY};
-            }}
-            QComboBox::down-arrow, QComboBox::down-arrow:editable {{
-                image: none;
-                width: 0px;
-                height: 0px;
-            }}
-            QComboBox:focus {{
-                border: 1px solid {Color.ACCENT};
-            }}
-        """)
         for code, name in util.LANGUAGES:
             self.lang_combo.addItem(f"{name} ({code})", code)
 
@@ -588,18 +560,13 @@ class _LanguagePickerDialog(QDialog):
                 self.lang_combo.setEditText(current_language)
 
         layout.addWidget(self.lang_combo)
-        # Same overlay used for the Manga step's lang_combo/upload_type_combo
-        # (attach_combo_dots_overlay) - without it this combo was missing
-        # both the visual "..." indicator AND whatever underlying arrow-
-        # rendering issue that helper actually exists to fix ("invisible
-        # arrow bug" per its docstring), not just the dots themselves.
-        attach_combo_dots_overlay(self.lang_combo)
         layout.addStretch(1)
 
         buttons = QDialogButtonBox()
-        accept_button = buttons.addButton("Set Language", QDialogButtonBox.AcceptRole)
+        accept_button = buttons.addButton("Set language", QDialogButtonBox.AcceptRole)
         accept_button.setAutoDefault(False)
         accept_button.setDefault(False)
+        accept_button.setProperty("variant", "primary")
         cancel_button = buttons.addButton(QDialogButtonBox.Cancel)
         cancel_button.setAutoDefault(False)
         cancel_button.setDefault(False)
@@ -643,6 +610,8 @@ class TitleReviewScreen(QWidget):
         self.preview_only = preview_only
         self.manga_id = manga_id
         self.language = language
+        self._stitches = None               # what was picked in the stitch preview
+        self._stitch_memory = None          # what that preview starts with the next time
         self._build_ui()
         self._populate_table()
         self._apply_initial_column_widths()
@@ -655,15 +624,34 @@ class TitleReviewScreen(QWidget):
 
     @property
     def stitch_spreads(self):
-        if hasattr(self, "stitch_spreads_check"):
-            return self.stitch_spreads_check.isChecked()
-        return False
+        """False, True, or what was picked in the preview: see compressor.stitch_choice()."""
+        if not hasattr(self, "stitch_spreads_check") or not self.stitch_spreads_check.isChecked():
+            return False
+        if self.stitch_preview_check.isChecked() and self._stitches is not None:
+            return self._stitches
+        return True
 
     @property
     def auto_volume_cover(self):
         if hasattr(self, "auto_volume_cover_check") and self.upload_type == "volume":
             return self.auto_volume_cover_check.isChecked()
         return False
+
+    def _sync_stitch_options(self):
+        on = self.stitch_spreads_check.isChecked()
+        self.stitch_preview_check.setVisible(on)
+        self.stitch_pick_button.setVisible(on and self.stitch_preview_check.isChecked())
+
+    def _pick_stitches(self, title=""):
+        """Shows the stitch preview. False when it was cancelled."""
+        dialog = StitchDialog(self.files, title, self._stitch_memory, self)
+        accepted = dialog.exec() == QDialog.Accepted
+        if accepted:
+            self._stitches, self._stitch_memory = dialog.choice(), dialog.memory()
+            count = dialog.count()
+            self.stitch_pick_button.setText(f"Pick pages ({count} stitched)" if count else "Pick pages (none stitched)")
+        dialog.deleteLater()
+        return accepted
 
     def _start_remote_existing_check(self):
         if not self.session or not self.manga_id or self.preview_only:
@@ -720,7 +708,7 @@ class TitleReviewScreen(QWidget):
 
         title = "Preview parsed files" if self.preview_only else "Review before uploading"
         subtitle = (
-            "Dry run — nothing will be uploaded. This is exactly how MangaDot will see your files."
+            "Preview: nothing will be uploaded. This is exactly how MangaDot will see your files."
             if self.preview_only else
             "Double-click a title to edit it, right-click for more options, or use the tools below."
         )
@@ -728,9 +716,8 @@ class TitleReviewScreen(QWidget):
 
         # summary on the left, title tools on the right, wrapping on narrow widths
         tools = QFrame()
-        tools.setProperty("glass", "true")
         tools_layout = QVBoxLayout(tools)
-        tools_layout.setContentsMargins(14, 8, 10, 8)
+        tools_layout.setContentsMargins(0, 2, 0, 2)
         tools_layout.setSpacing(0)
 
         stats_row = ResponsiveRow(breakpoint=780, spacing=8)
@@ -741,7 +728,7 @@ class TitleReviewScreen(QWidget):
         summary_box.addWidget(glyph_label("library", Color.ACCENT, 16))
         self.summary_label = QLabel("")
         self.summary_label.setMinimumWidth(0)
-        self.summary_label.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
+        self.summary_label.setProperty("role", "name")
         summary_box.addWidget(self.summary_label)
         summary_box.addStretch(1)
         stats_row.addWidget(summary_wrap, 1)
@@ -771,17 +758,16 @@ class TitleReviewScreen(QWidget):
         self.warning_label = QLabel("")
         self.warning_label.setWordWrap(True)
         self.warning_label.setProperty("role", "warning")
-        self.warning_label.setStyleSheet(
-            f"background-color: rgba(251, 191, 36, 18); border: 1px solid rgba(251, 191, 36, 90);"
-            f" border-radius: {theme.RADIUS_MD}px; padding: 9px 12px;")
+        self.warning_label.setProperty("notice", "warning")
         self.warning_label.setVisible(False)
         outer.addWidget(self.warning_label)
 
         self.table = QTableWidget()
         self.table.setColumnCount(6)
         self.table.setHorizontalHeaderLabels(["Filename", "Number", "Title", "Language", "Group", "Size"])
+        align_headers(self.table, left=(COL_FILENAME, COL_TITLE, COL_LANGUAGE, COL_GROUP), right=(COL_SIZE,))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         self.table.setShowGrid(False)
@@ -831,6 +817,21 @@ class TitleReviewScreen(QWidget):
             self.stitch_spreads_check.toggled.connect(lambda v: config_mod.remember_setting_force("stitch_spreads", bool(v)))
             options_row.addWidget(self.stitch_spreads_check)
 
+            self.stitch_preview_check = QCheckBox("Preview and pick the pages")
+            self.stitch_preview_check.setCursor(Qt.PointingHandCursor)
+            self.stitch_preview_check.setToolTip("Shows every page before the upload, so you decide which ones are stitched.\n"
+                                                 "Off: MangaDot looks for the double pages itself.")
+            self.stitch_preview_check.setChecked(bool(config_mod.load_config().get("stitch_preview", False)))
+            self.stitch_preview_check.toggled.connect(lambda v: config_mod.remember_setting_force("stitch_preview", bool(v)))
+            options_row.addWidget(self.stitch_preview_check)
+            self.stitch_pick_button = action_button("Pick pages", "secondary", "book", "Open the preview now")
+            self.stitch_pick_button.setAutoDefault(False)
+            self.stitch_pick_button.clicked.connect(lambda: self._pick_stitches())
+            options_row.addWidget(self.stitch_pick_button)
+            for box in (self.stitch_spreads_check, self.stitch_preview_check):
+                box.toggled.connect(self._sync_stitch_options)
+            self._sync_stitch_options()
+
             self.auto_volume_cover_check = QCheckBox("Auto-set first page as volume cover")
             self.auto_volume_cover_check.setCursor(Qt.PointingHandCursor)
             self.auto_volume_cover_check.setChecked(True)
@@ -843,19 +844,7 @@ class TitleReviewScreen(QWidget):
             self.skip_existing_button = action_button("Skip files already on MangaDot", "secondary", "filter")
             self.skip_existing_button.setAutoDefault(False)
             self.skip_existing_button.setIcon(glyph_icon("filter", Color.WARNING, 16))
-            self.skip_existing_button.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: rgba(251, 191, 36, 18);
-                    color: {Color.WARNING};
-                    border: 1px solid rgba(251, 191, 36, 120);
-                    border-radius: {theme.RADIUS_MD}px;
-                    padding: 6px 14px;
-                    font-weight: 600;
-                }}
-                QPushButton:hover {{
-                    background-color: rgba(251, 191, 36, 35);
-                }}
-            """)
+            self.skip_existing_button.setProperty("variant", "warning")
             self.skip_existing_button.setVisible(False)
             self.skip_existing_button.clicked.connect(self._on_skip_existing_clicked)
             options_row.addWidget(self.skip_existing_button)
@@ -1048,7 +1037,7 @@ class TitleReviewScreen(QWidget):
             messages.append(f"Duplicate {term}(s): {dup_desc} (highlighted below)")
 
         if messages:
-            self.warning_label.setText("\u26a0  " + "   \u00b7   ".join(messages))
+            self.warning_label.setText("   \u00b7   ".join(messages))
             self.warning_label.setVisible(True)
         else:
             self.warning_label.setVisible(False)
@@ -1410,6 +1399,10 @@ class TitleReviewScreen(QWidget):
             if msg.clickedButton() != yes_btn:
                 return None
 
+        # shown on the way to the upload, unless the pages were picked with the button already
+        if self.stitch_spreads is True and self.stitch_preview_check.isChecked() and self.files and not self._pick_stitches(
+                series_prefix.strip(" []")):
+            return None
         return self.files
 
     def _on_proceed(self):

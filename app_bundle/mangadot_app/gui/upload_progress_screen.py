@@ -19,8 +19,8 @@ from .. import parser as parser_mod
 from .. import tokens
 from .. import util
 from . import thread_is_running, workers, theme, web_login_dialog
-from .widgets import heading, StatCard, StatusPill, make_flat_link, GlassBox, IconButton, SegmentedToggle
-from .widgets import (action_button, back_button, continue_button, FooterBar, TitledCard,
+from .widgets import heading, StatCard, StatusPill, make_flat_link, IconButton, SegmentedToggle
+from .widgets import (action_button, align_headers, back_button, continue_button, FooterBar, TitledCard,
                       glyph_label, ResponsiveRow, section_label)
 from .theme import Color
 
@@ -586,9 +586,8 @@ class UploadProgressScreen(QWidget):
 
         # ---- overall progress panel ----
         progress_panel = QFrame()
-        progress_panel.setProperty("glass", "true")
         panel = QVBoxLayout(progress_panel)
-        panel.setContentsMargins(12, 8, 10, 8)
+        panel.setContentsMargins(0, 4, 0, 6)
         panel.setSpacing(6)
 
         status_row = QHBoxLayout()
@@ -600,7 +599,6 @@ class UploadProgressScreen(QWidget):
 
         self.overall_bytes_label = QLabel("")
         self.overall_bytes_label.setProperty("role", "hint")
-        self.overall_bytes_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 12px;")
         status_row.addWidget(self.overall_bytes_label)
 
         # Global pause/resume: set_kind() flips it between 'pause' and
@@ -691,6 +689,7 @@ class UploadProgressScreen(QWidget):
         self.table.setMinimumHeight(40)
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels(["Filename", "Title", "Status", "Progress", "Speed", "ETA", ""])
+        align_headers(self.table, left=(COL_FILENAME, COL_TITLE), right=(COL_SPEED, COL_ETA))
         # ExtendedSelection (not the old NoSelection) is what gives
         # range-select for free: click a row, shift-click another row to
         # select the whole range between them (or ctrl-click to build up
@@ -700,7 +699,7 @@ class UploadProgressScreen(QWidget):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.setShowGrid(False)
@@ -856,7 +855,6 @@ class UploadProgressScreen(QWidget):
         bar.setRange(0, 100)
         pct = int(max(0.0, min(1.0, state["fraction"])) * 100)
         bar.setValue(pct)
-        bar.setFixedHeight(16)
         bar.setTextVisible(False)
         if pct >= 100 and kind == "success":
             bar.setProperty("state", "success")
@@ -2622,22 +2620,21 @@ class _MidUploadAuthRecoveryDialog(QDialog):
                 "Select or add an Upload Token, or use the In-App Browser."
             )
 
-        outer.addWidget(heading("Uploads refused by MangaDot" if self.login_ok else "Mid-upload auth recovery", sub))
+        outer.addWidget(heading("Uploads refused by MangaDot" if self.login_ok else "Sign in again to continue", sub))
 
         self.status_label = QLabel("Choose a recovery method below to resume.")
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY};")
+        self.status_label.setProperty("role", "subheading")
         outer.addWidget(self.status_label)
 
-        dark_style = theme.dark_input_style()
 
         # 1. Saved tokens
         tok_card = QFrame()
-        tok_card.setProperty("glass", "true")
+        tok_card.setProperty("section", "true")
         tok_layout = QVBoxLayout(tok_card)
-        tok_layout.setContentsMargins(12, 10, 12, 10)
+        tok_layout.setContentsMargins(0, 12, 0, 4)
         tok_layout.setSpacing(6)
-        tok_layout.addWidget(section_label("Use Saved Upload Token"))
+        tok_layout.addWidget(section_label("Use a saved upload token"))
 
         tok_row = QHBoxLayout()
         tok_row.setSpacing(8)
@@ -2652,22 +2649,20 @@ class _MidUploadAuthRecoveryDialog(QDialog):
 
         # 2. Add new token
         add_card = QFrame()
-        add_card.setProperty("glass", "true")
+        add_card.setProperty("section", "true")
         add_layout = QVBoxLayout(add_card)
-        add_layout.setContentsMargins(12, 10, 12, 10)
+        add_layout.setContentsMargins(0, 12, 0, 4)
         add_layout.setSpacing(6)
-        add_layout.addWidget(section_label("Add New Upload Token"))
+        add_layout.addWidget(section_label("Add an upload token"))
 
         add_row = QHBoxLayout()
         add_row.setSpacing(8)
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("Site token name")
-        self.name_input.setStyleSheet(dark_style)
+        self.name_input.setPlaceholderText("Name, e.g. Main")
         self.name_input.setMinimumHeight(34)
         self.secret_input = QLineEdit()
         self.secret_input.setPlaceholderText("Paste mdot_... token")
         self.secret_input.setEchoMode(QLineEdit.Password)
-        self.secret_input.setStyleSheet(dark_style)
         self.secret_input.setMinimumHeight(34)
         self.add_token_button = action_button("Add && Resume", "secondary", "forward")
         self.add_token_button.clicked.connect(self._on_add_and_resume)
@@ -2679,11 +2674,11 @@ class _MidUploadAuthRecoveryDialog(QDialog):
 
         # 3. In-App Browser fallback
         fb_card = QFrame()
-        fb_card.setProperty("glass", "true")
+        fb_card.setProperty("section", "true")
         fb_layout = QVBoxLayout(fb_card)
-        fb_layout.setContentsMargins(12, 10, 12, 10)
+        fb_layout.setContentsMargins(0, 12, 0, 4)
         fb_layout.setSpacing(6)
-        fb_layout.addWidget(section_label("In-App Browser Sign-In"))
+        fb_layout.addWidget(section_label("Sign in with the in-app browser"))
 
         fb_row = QHBoxLayout()
         fb_row.setSpacing(8)
@@ -2696,7 +2691,7 @@ class _MidUploadAuthRecoveryDialog(QDialog):
 
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        self.cancel_button = action_button("Keep Paused", "flat")
+        self.cancel_button = action_button("Keep paused", "flat")
         self.cancel_button.clicked.connect(self.reject)
         bottom.addWidget(self.cancel_button)
         outer.addLayout(bottom)

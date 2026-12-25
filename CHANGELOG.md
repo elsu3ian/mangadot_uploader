@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Start Page (GUI):** The app opens on a start page instead of the Settings window. Upload chapters, compress or convert files, resume a paused upload and see what you uploaded last. You can drop a folder on it to start right away.
+  - It signs in by itself with your saved token. The sign-in window only opens when it is needed, and has a close button now.
+  - "Start page" in the sidebar takes you back at any time. Your upload goes on, and one click returns to it.
+  - New window (Ctrl+N) uploads another series at the same time.
+- **Pick Which Pages to Stitch (GUI):** Tick "Preview and pick the pages" next to "Stitch double-page spreads" on the review screen, and you see every page before the upload. Double pages that were cut in two are found and stitched already. Click a page to stitch it to the next one, or click a pair to take it apart.
+  - The reading direction, right to left or left to right, is found out by itself and can be changed.
+  - Only what you picked is stitched, on your PC, and your files are never changed. With the preview off, MangaDot looks for the double pages itself, as before.
+  - Works with cbz and zip, and with cbr, rar, cb7 and 7z if 7-Zip is installed. The choice is remembered, and paused uploads keep your picks.
 - **MangaDot Compression (GUI & CLI):** Every chapter now goes through MangaDot's own image settings before it is uploaded: WebP at quality 82, lossless for black and white pages, metadata removed. Pages that are already WebP or AVIF are only compressed losslessly, so they never lose quality a second time. A page that wouldn't get smaller is uploaded as it is, and if the whole chapter doesn't get smaller the original file is sent. Your files are never changed.
   - It is on by default. Turn it off in Settings -> Compression, or with `--no-mangadot-compression` in the CLI.
   - Works with cbz and zip, and with cbr, rar, cb7 and 7z if 7-Zip is installed. Those four are sent as cbz.
@@ -29,10 +37,15 @@ All notable changes to this project will be documented in this file.
   - Results go to a `compressed` folder, or to one you choose, with the subfolders kept. Replacing the originals is possible too: it is off by default, asks first and moves the originals to the Recycle Bin.
   - `Image Compressor.bat` opens it as an app of its own, without the uploader.
   - The options are on four pages, and a dot marks the pages where you changed something. Ctrl+O adds files, Ctrl+Enter starts, Enter compares and Ctrl+1 to Ctrl+4 switch pages.
-- **Glass Windows (GUI):** Windows can show what is behind them, blurred. Choose Blur, Acrylic, Mica or Mica Alt under Settings -> Network & App -> Window glass. It works with every color theme and needs Windows 11.
+- **Glass Windows (GUI):** Windows can show what is behind them, blurred. Choose Blur, Acrylic, Mica or Mica Alt under Settings -> Appearance. It works with every color theme and needs Windows 11.
 - **Aquatic Glass Theme (GUI):** A deep sea theme that comes with acrylic glass.
 
 ### Changed
+- **New Look (GUI):** Every screen matches the start page now: open pages with thin lines between the parts instead of boxes inside boxes, plain titles, flat buttons and tables that are easier to read. A long line sets the sidebar apart from the page. Everything is still where it was.
+- **Profile Page (GUI):** Shown once after signing in, before your first upload, with your cover, picture, level and numbers. Click your name on the start page to open it at any time. Turn it off with "Show my profile after signing in" under Settings -> Account. If you had it off, it stays off.
+- **New Settings Window (GUI):** Five pages with a list on the left: Account, Appearance, Compression, Network, and Updates and data. Themes and glass are pictures you click. Everything is saved at once, only a proxy waits for Done.
+- **Preview Without Uploading (GUI):** The new name for Dry run. It ends on the start page.
+- **Paused Uploads (GUI):** Resume, delete it, or choose "Not now" and keep it.
 - **Automatic Setup (GUI & CLI):** The launchers check your PC for Python and every package. If anything is missing they install it all into the `runtime` folder without asking, and leave your PC's own Python alone.
 - **One Compression Tab (GUI):** Replaces the CBZ Optimizer tab in Settings. The compressor does what the optimizer did, for more kinds of files.
 - **CLI Optimizer:** `--optimize` and `--optimize-only` use the new compressor, so PNG and WebP pages can come out smaller than before.
@@ -42,6 +55,8 @@ All notable changes to this project will be documented in this file.
 - **Pingo (GUI & CLI):** The built-in compressor makes files as small or smaller, so `pingo.exe` is gone and the download is 2.9 MB smaller. `--pingo` is still accepted and uses the built-in compressor.
 
 ### Fixed
+- **Cut Off Buttons (GUI):** The buttons in the sign-in window, in the list of upload reminders and in the upload table were cut off at the edge.
+- **Logo (GUI):** The white part of the logo could not be seen in light themes.
 - **Theme Switch (GUI):** Button icons and two titles in Settings could not be seen after switching from a dark to a light theme.
 - **Animated Pages (GUI & CLI):** The optimizer cut animated WebP and PNG pages down to one frame. They are left alone now.
 

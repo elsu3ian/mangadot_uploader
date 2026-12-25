@@ -20,7 +20,6 @@ class MainTitleReviewTest(unittest.TestCase):
 
     def _create_mock_window(self):
         mock_settings = MagicMock()
-        mock_settings.launch_mode = "dry_run"
         mock_settings.opt_mode = "off"
         return main.MainWindow(mock_settings)
 

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 
 from .. import parser as parser_mod
 from . import theme
-from .widgets import (Card, heading, section_label, hint_label, make_flat_link, GlassBox, StatusPill,
+from .widgets import (Card, heading, section_label, hint_label, make_flat_link, StatusPill,
                       TitledCard, StatCard, choice_tile, back_button, continue_button, FooterBar)
 from .theme import Color
 from .title_review_screen import _CandidatePickerDialog
@@ -67,7 +67,6 @@ class SubsetPickerScreen(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
         root.addWidget(scroll, 1)
         content = QWidget()
         scroll.setWidget(content)
@@ -95,10 +94,10 @@ class SubsetPickerScreen(QWidget):
         span = f"{_fmt(min(numbers))} – {_fmt(max(numbers))}" if numbers else "–"
         stats = QHBoxLayout()
         stats.setSpacing(12)
-        self._stat_files = StatCard(str(len(self.parsed_files)), f"{unit_plural} found", "accent",
+        self._stat_files = StatCard(str(len(self.parsed_files)), f"{unit_plural.capitalize()} found", "accent",
                                     glyph="library", clickable=False)
-        self._stat_patterns = StatCard("–", "naming patterns", "neutral", glyph="tag", clickable=False)
-        self._stat_span = StatCard(span, f"{unit} numbers", "neutral", glyph="list", clickable=False)
+        self._stat_patterns = StatCard("–", "Naming patterns", "neutral", glyph="tag", clickable=False)
+        self._stat_span = StatCard(span, f"{unit.capitalize()} numbers", "neutral", glyph="list", clickable=False)
         for card in (self._stat_files, self._stat_patterns, self._stat_span):
             stats.addWidget(card, 1)
         outer.addLayout(stats)
@@ -156,14 +155,12 @@ class SubsetPickerScreen(QWidget):
         self.subset_pages.setStyleSheet("QStackedWidget { background: transparent; }")
 
         all_page = QWidget()
-        all_page.setStyleSheet("background: transparent;")
         all_layout = QVBoxLayout(all_page)
         all_layout.setContentsMargins(0, 4, 0, 0)
         all_layout.addWidget(hint_label("Every detected file will be queued for upload."))
         self.subset_pages.addWidget(all_page)
 
         range_page = QWidget()
-        range_page.setStyleSheet("background: transparent;")
         range_layout = QVBoxLayout(range_page)
         range_layout.setContentsMargins(0, 4, 0, 0)
         range_layout.setSpacing(8)
@@ -271,7 +268,6 @@ class SubsetPickerScreen(QWidget):
         unit_label = f"{unit}{'s' if count != 1 else ''}"
 
         row = QWidget()
-        row.setStyleSheet("background: transparent;")
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(10, 0, 10, 0)
         row_layout.setSpacing(12)

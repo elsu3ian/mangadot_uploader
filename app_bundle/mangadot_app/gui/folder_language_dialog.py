@@ -7,41 +7,21 @@ from PySide6.QtWidgets import (
 
 from .. import util
 from ..parser import LOOSE_FILES_KEY
-from . import glass, theme
+from . import glass
 from .theme import Color
-from .widgets import (hint_label, section_label, attach_combo_dots_overlay, heading, action_button,
+from .widgets import (hint_label, section_label, heading, action_button,
                       back_button, continue_button, glyph_label, TitledCard)
 
-
-_COMBO_STYLE = f"""
-    QComboBox {{
-        background-color: {theme.INPUT_BG};
-        border: 1px solid {Color.ACCENT_SOFT_BORDER};
-        border-radius: 8px;
-        padding: 7px 30px 7px 10px;
-        color: {Color.TEXT_PRIMARY};
-    }}
-    QComboBox::down-arrow {{
-        image: none;
-        width: 0px;
-        height: 0px;
-    }}
-    QComboBox:focus {{
-        border: 1px solid {Color.ACCENT};
-    }}
-"""
 
 
 def _language_combo(selected):
     combo = QComboBox()
-    combo.setStyleSheet(_COMBO_STYLE)
     combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(10)
     for code, name in util.LANGUAGES:
         combo.addItem(f"{name} ({code})", code)
     idx = combo.findData(selected)
     combo.setCurrentIndex(idx if idx >= 0 else 0)
-    attach_combo_dots_overlay(combo)
     return combo
 
 
@@ -108,7 +88,6 @@ class FolderLanguageDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
         scroll.setWidget(rows)
         card.addWidget(scroll)
         layout.addWidget(card, 1)

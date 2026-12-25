@@ -138,7 +138,6 @@ def _dialog_body(dialog):
     layout = QVBoxLayout(backdrop)
     layout.setContentsMargins(14, 14, 14, 12)
     layout.setSpacing(10)
-    dialog.setStyleSheet(theme.dark_input_style())
     return layout
 
 
@@ -608,7 +607,6 @@ class HistoryDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setShowGrid(False)
-        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         for col in range(5):

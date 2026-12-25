@@ -13,8 +13,9 @@ The source file is only ever replaced when process_file() is told to. Pillow is
 required, 7-Zip for rar and 7z comics, and ffmpeg for videos. mozjpeg, oxipng,
 pillow-heif and pillow-jxl-plugin are used when they are installed.
 
-Two parts are in files of their own: compressor_jpeg.py turns and crops a JPEG
-without loss, and compressor_video.py runs ffmpeg.
+Three parts are in files of their own: compressor_jpeg.py turns and crops a JPEG
+without loss, compressor_video.py runs ffmpeg, and compressor_stitch.py finds and
+joins double pages.
 """
 import argparse
 import concurrent.futures as futures
@@ -58,6 +59,7 @@ def _part(name):
 
 
 compressor_jpeg, compressor_video = _part("compressor_jpeg"), _part("compressor_video")
+compressor_stitch = _part("compressor_stitch")
 VideoOptions = compressor_video.VideoOptions
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".avif", ".jxl", ".heic", ".heif", ".tif", ".tiff")
@@ -1589,10 +1591,11 @@ def _count_stems(names):
     return stems
 
 
-def _rewrite_zip(source: Path, target: Path, page_fn, progress=None, stop=None):
+def _rewrite_zip(source: Path, target: Path, page_fn, progress=None, stop=None, pairs=(), join_fn=None):
     """Copies a zip, passing every image through page_fn(data, name) ->
     (data, ext, changed), or a list of (data, ext) when it was cut into parts.
-    Everything else is copied as it is.
+    Both images of each of the `pairs` become one: join_fn((data, name), (data, name))
+    -> (data, ext), in the place of the first. Everything else is copied as it is.
     Returns (pages, pages changed)."""
     with zipfile.ZipFile(source) as zin:
         infos = zin.infolist()
@@ -1601,15 +1604,26 @@ def _rewrite_zip(source: Path, target: Path, page_fn, progress=None, stop=None):
         if len({i.filename for i in infos}) != len(infos):
             raise CompressorError("The archive has two files with the same name.")
         stems = _count_stems(i.filename for i in infos if not i.is_dir())
+        partner = {first: second for first, second in pairs}
+        seconds = set(partner.values())
+        if len(seconds) != len(pairs) or seconds & set(partner) or not (seconds | set(partner)) <= {i.filename for i in infos}:
+            raise CompressorError("The pages to stitch are not the ones in this chapter any more.")
         total = sum(1 for i in infos if _is_image(i.filename))
         done = changed = 0
 
         def load():
             for info in infos:
-                yield info, b"" if info.is_dir() else zin.read(info)
+                if info.filename in partner:
+                    yield info, (zin.read(info), zin.read(partner[info.filename]))
+                elif info.filename not in seconds:
+                    yield info, b"" if info.is_dir() else zin.read(info)
 
         def work(item):
             info, data = item
+            if info.filename in partner:
+                data, ext = join_fn((data[0], info.filename), (data[1], partner[info.filename]))
+                name = _page_name(info.filename, ext, stems) or f"{os.path.splitext(info.filename)[0]}_stitched{ext}"
+                return info, [(name, data)], True
             as_it_is = info, [(info.filename, data)], False
             if info.is_dir() or not _is_image(info.filename):
                 return as_it_is
@@ -1632,7 +1646,7 @@ def _rewrite_zip(source: Path, target: Path, page_fn, progress=None, stop=None):
                         else zipfile.ZIP_DEFLATED
                     zout.writestr(_entry_like(info, name), data, compress_type=method)
                 if _is_image(info.filename):
-                    done += 1
+                    done += 2 if info.filename in partner else 1
                     changed += was_changed
                     if progress is not None:
                         progress(done, total)
@@ -1640,6 +1654,21 @@ def _rewrite_zip(source: Path, target: Path, page_fn, progress=None, stop=None):
 
 
 # ------------------------------------------------------------------ MangaDot's compression
+
+def _in_srgb(im, icc):
+    """(picture, profile it still needs). Metadata is stripped, so the colours have to be
+    right without the profile."""
+    if not _has_other_profile(icc):
+        return im, None
+    try:
+        from PIL import ImageCms
+        if "A" in im.mode:
+            raise ValueError("a profile with transparency")
+        made = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(icc)), ImageCms.createProfile("sRGB"), outputMode="RGB")
+        return made.convert("L") if im.mode == "L" else made, None
+    except Exception:
+        return im, icc
+
 
 def mangadot_page(data: bytes, name: str):
     """One page through MangaDot's own settings. Returns (data, ext, changed); the
@@ -1664,21 +1693,8 @@ def mangadot_page(data: bytes, name: str):
             icc = opened.info.get("icc_profile")
             im = _plain(ImageOps.exif_transpose(opened))
         bw = is_black_and_white(im)
-        extra = {}
-        if _has_other_profile(icc):
-            # Metadata is stripped, so the colours have to be right without the profile.
-            try:
-                from PIL import ImageCms
-                mode = "RGBA" if "A" in im.mode else "RGB"
-                if "A" in im.mode:
-                    raise ValueError("a profile with transparency")
-                grey = im.mode == "L"
-                im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
-                                               ImageCms.createProfile("sRGB"), outputMode=mode)
-                if grey:
-                    im = im.convert("L")
-            except Exception:
-                extra["icc_profile"] = icc
+        im, icc = _in_srgb(im, icc)
+        extra = {"icc_profile": icc} if icc else {}
         encoded = _save(im, "WEBP", lossless=bw, quality=MANGADOT_QUALITY, method=MANGADOT_EFFORT, **extra)
         if len(encoded) >= len(data):
             return keep
@@ -1689,6 +1705,26 @@ def mangadot_page(data: bytes, name: str):
     except Exception:
         logger.debug("MangaDot compression left %r as it is", name, exc_info=True)
         return keep
+
+
+def _stitched(first, second, right_to_left, compress):
+    """Two pages, each (data, name), as one WebP. With MangaDot's settings if `compress` is on
+    and no page is WebP or AVIF already, without any loss otherwise."""
+    from PIL import ImageOps
+    pictures, lossless = [], not compress
+    for data, name in (first, second):
+        with _open(data, os.path.splitext(name)[1]) as opened:
+            if getattr(opened, "n_frames", 1) > 1:
+                raise CompressorError(f"{name} is animated.")
+            lossless = lossless or opened.format in ("WEBP", "AVIF")
+            opened.load()
+            pictures.append(_in_srgb(_plain(ImageOps.exif_transpose(opened)), opened.info.get("icc_profile"))[0])
+    im = compressor_stitch.join(*pictures, right_to_left)
+    if max(im.size) > WEBP_MAX_SIDE:
+        return _save(im, "PNG", optimize=True), ".png"
+    if lossless:
+        return _encode_lossless(im, "webp", {}, "fast"), ".webp"
+    return _save(im, "WEBP", lossless=is_black_and_white(im), quality=MANGADOT_QUALITY, method=MANGADOT_EFFORT), ".webp"
 
 
 _COPY_AGE_LIMIT = 7 * 24 * 3600
@@ -1710,34 +1746,58 @@ def _copy_name(source) -> str:
     return source.name if source.suffix.lower() in (".cbz", ".zip") else source.stem + ".cbz"
 
 
-def make_upload_copy(source, folder, progress=None, stop=None) -> Path | None:
+def make_upload_copy(source, folder, progress=None, stop=None, stitch=None, compress=True) -> Path | None:
     """A cbz copy of the comic with MangaDot's compression, in its own folder under
     `folder`. None means: upload the original (no saving, a rar or 7z without
-    7-Zip, or any problem). Raises Stopped when stop() turns true."""
+    7-Zip, or any problem). Raises Stopped when stop() turns true.
+
+    stitch: {"pairs": [[first page, second page]], "rtl": right to left} makes one page of
+    each pair. There is always a copy then, or a CompressorError."""
     source, folder = Path(source), Path(folder)
+    pairs = (stitch or {}).get("pairs") or ()
     if not available():
+        if pairs:
+            raise CompressorError("Pillow is not installed.")
         return None
     home = folder / uuid.uuid4().hex
     try:
         kind = _archive_kind(source)
         if not kind or (kind == "packed" and _find_7z() is None):
+            if pairs:
+                raise CompressorError("7-Zip is needed for this archive." if kind else "This is not a comic archive.")
             return None
         home.mkdir(parents=True)
         copy, zipped, work = home / _copy_name(source), source, home / "unpacked"
         if kind == "packed":
             work.mkdir()
             zipped = _to_zip(source, work, stop)
-        _pages, changed = _rewrite_zip(zipped, copy, mangadot_page, progress, stop)
+        _pages, changed = _rewrite_zip(
+            zipped, copy, mangadot_page if compress else lambda data, name: (data, os.path.splitext(name)[1], False), progress, stop,
+            pairs, lambda first, second: _stitched(first, second, stitch.get("rtl", True), compress))
         _remove_folder(work)
-        if changed and copy.stat().st_size < source.stat().st_size:
+        if pairs or changed and copy.stat().st_size < source.stat().st_size:
             return copy
     except Stopped:
         _remove_folder(home)
         raise
     except Exception as e:
+        if pairs:
+            _remove_folder(home)
+            raise e if isinstance(e, CompressorError) else CompressorError(str(e) or type(e).__name__) from e
         logger.info("uploading %s without compression: %s", source.name, e)
     _remove_folder(home)
     return None
+
+
+def stitch_choice(choice, path):
+    """What a batch's stitching choice means for one file: (MangaDot looks for the double pages
+    itself, the picked pages for make_upload_copy or None).
+
+    choice is False, True (MangaDot looks for them) or, when the pages were picked, a dictionary
+    from the file's norm_filepath to its picks, or to True. A file that isn't in it stays as it is."""
+    if isinstance(choice, dict):
+        choice = choice.get(path, False)
+    return (False, choice) if isinstance(choice, dict) else (bool(choice), None)
 
 
 def _remove_folder(path):
@@ -1785,14 +1845,15 @@ def copy_for_location(location, source, folder):
 
 
 def upload_with_copy(file_info, folder, send, *, enabled, resume_hint=None, on_offset=None,
-                     progress=None, stop=None, cancelled=None) -> dict:
+                     progress=None, stop=None, cancelled=None, stitch=None) -> dict:
     """Uploads one file through MangaDot's compression. Used by the GUI and the CLI.
 
     send(file_info, resume_hint, on_offset) does the upload and returns its result.
     When there is a compressed copy, the file_info it gets has "send_path" (the
     file to read) and the copy's "size". The copy is deleted as soon as no resume
     can need it. An upload that already started always goes on with the bytes it
-    started with, whatever `enabled` says."""
+    started with, whatever `enabled` says. With `stitch` (see make_upload_copy) there is
+    a copy even if `enabled` is off."""
     copy, started = None, False
     location = (resume_hint or {}).get("upload_location")
     if location:
@@ -1803,9 +1864,13 @@ def upload_with_copy(file_info, folder, send, *, enabled, resume_hint=None, on_o
         else:
             logger.info("%s: its compressed copy is gone, starting the upload over", file_info["filename"])
             resume_hint = None
-    if enabled and not resume_hint:
-        with contextlib.suppress(Stopped):      # send() reports the pause or cancel itself
-            copy = make_upload_copy(file_info["filepath"], folder, progress, stop)
+    if (enabled or stitch) and not resume_hint:
+        try:
+            copy = make_upload_copy(file_info["filepath"], folder, progress, stop, stitch, enabled)
+        except Stopped:                         # send() reports the pause or cancel itself
+            pass
+        except CompressorError as e:            # never upload it without the pages that were picked
+            return {"key": file_info["filename"], "success": False, "error": f"The pages could not be stitched: {e}"}
     info = file_info
     if copy is not None:
         info = {**file_info, "send_path": str(copy), "size": copy.stat().st_size}
@@ -1889,11 +1954,14 @@ def _pack(folder: Path, files, target: Path, stop=None) -> Path:
     return target
 
 
+def _name_order(name):
+    """Sorts names with 2 before 10."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", name.lower())]
+
+
 def _folder_pages(folder) -> list[Path]:
     """The images directly in a folder, with 2 before 10."""
-    def order(path):
-        return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", path.name.lower())]
-    return sorted((p for p in Path(folder).iterdir() if p.is_file() and _is_image(p.name)), key=order)
+    return sorted((p for p in Path(folder).iterdir() if p.is_file() and _is_image(p.name)), key=lambda p: _name_order(p.name))
 
 
 def _free_name(folder: Path, stem: str, ext: str) -> Path:
@@ -2310,6 +2378,30 @@ def change_map(a, b, colours=False):
     dimmed = a.convert("L").point(lambda v: 40 + v * 90 // 255).convert("RGB")
     strength = most.point(lambda v: 0 if v == 0 else min(255, 15 + v * 12))
     return Image.composite(Image.new("RGB", a.size, (255, 60, 60)), dimmed, strength)
+
+
+def small_pages(path, height, stop=None):
+    """(name, (width, height), small picture) of every page of a zip comic, in reading order.
+    Size and picture are None for a page that can't be read, or that is animated."""
+    from PIL import ImageOps
+    with zipfile.ZipFile(path) as z:
+        for name in sorted((i.filename for i in z.infolist() if _is_image(i.filename)), key=_name_order):
+            if stop is not None and stop():
+                raise Stopped
+            size = small = None
+            try:
+                with _open(z.read(name), os.path.splitext(name)[1]) as im:
+                    if getattr(im, "n_frames", 1) == 1:
+                        turned = im.getexif().get(274, 1) >= 5
+                        size = im.size[::-1] if turned else im.size
+                        im.draft("RGB", (height * 4, height * 2) if turned else (height * 2, height * 2))
+                        im = _plain(im)
+                        im.thumbnail((height * 8, height) if not turned else (height, height * 8), _pil().Resampling.BOX)
+                        small = ImageOps.exif_transpose(im).convert("RGB")
+            except Exception as e:
+                logger.debug("page %r can't be shown: %s", name, e)
+                size = small = None
+            yield name, size, small
 
 
 def comic_as_zip(path, work) -> Path:

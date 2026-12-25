@@ -16,9 +16,8 @@ from PySide6.QtSvgWidgets import QSvgWidget
 from .. import parser as parser_mod
 from ..parser import norm_filepath
 from .. import util
-from . import theme
-from .widgets import heading, StatCard, hint_label, GlassBox, make_flat_link
-from .widgets import (action_button, FooterBar, TitledCard, SegmentedToggle)
+from .widgets import heading, StatCard, hint_label, make_flat_link
+from .widgets import (action_button, align_headers, FooterBar, TitledCard, SegmentedToggle)
 from .theme import Color
 
 COL_NUMBER = 0
@@ -173,7 +172,6 @@ class SummaryScreen(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
         root.addWidget(scroll, 1)
         content = QWidget()
         scroll.setWidget(content)
@@ -220,9 +218,7 @@ class SummaryScreen(QWidget):
             )
             fail_label.setWordWrap(True)
             fail_label.setToolTip("\n".join(sorted(self.failed_set)))
-            fail_label.setStyleSheet(
-                f"color: {Color.DANGER}; background-color: rgba(248, 113, 113, 18);"
-                f" border: 1px solid rgba(248, 113, 113, 90); border-radius: {theme.RADIUS_MD}px; padding: 9px 12px;")
+            fail_label.setProperty("notice", "danger")
             outer.addWidget(fail_label)
 
         # ---- the manga: cover, details, links ----
@@ -234,10 +230,7 @@ class SummaryScreen(QWidget):
         self.cover_label.setFixedSize(96, 136)
         self.cover_label.setScaledContents(False)
         self.cover_label.setAlignment(Qt.AlignCenter)
-        self.cover_label.setStyleSheet(
-            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
-            f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 11px;"
-        )
+        self.cover_label.setProperty("role", "picture")
         self.cover_label.setText("Loading…")
         cover_meta_hbox.addWidget(self.cover_label, 0, Qt.AlignTop)
 
@@ -313,11 +306,11 @@ class SummaryScreen(QWidget):
         self.uploaded_table = QTableWidget()
         self.uploaded_table.setColumnCount(3)
         self.uploaded_table.setHorizontalHeaderLabels(["Number", "Title", "Group"])
+        align_headers(self.uploaded_table, left=(COL_NUMBER, COL_TITLE, COL_GROUP))
         self.uploaded_table.verticalHeader().setVisible(False)
         self.uploaded_table.verticalHeader().setDefaultSectionSize(34)
         self.uploaded_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.uploaded_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.uploaded_table.setAlternatingRowColors(True)
         self.uploaded_table.setShowGrid(False)
         self.uploaded_table.setMinimumHeight(180)
         self.uploaded_table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -339,7 +332,7 @@ class SummaryScreen(QWidget):
         self.upload_again_button = action_button("Upload again", "secondary", "refresh")
         self.upload_again_button.clicked.connect(self.upload_again_requested.emit)
         self.footer.add_left(self.upload_again_button)
-        self.close_button = action_button("Close", "primary", "check")
+        self.close_button = action_button("Done", "primary", "check")
         self.close_button.setMinimumWidth(120)
         self.close_button.setAutoDefault(False)
         self.close_button.clicked.connect(self.done_requested.emit)

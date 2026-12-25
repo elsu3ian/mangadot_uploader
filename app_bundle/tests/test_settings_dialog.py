@@ -1,4 +1,4 @@
-"""Unit tests for StartupSettingsDialog dry-run and confirm behavior."""
+"""Unit tests for what Done and closing do in the Settings window."""
 import os
 import sys
 import tempfile
@@ -11,11 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtWidgets import QApplication, QDialog
 from mangadot_app import config as config_mod
-from mangadot_app import tokens
-from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui.settings_dialog import SettingsDialog
 
 
-class StartupSettingsDialogTest(unittest.TestCase):
+class SettingsDialogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -34,65 +33,39 @@ class StartupSettingsDialogTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_dry_run_emits_settings_confirmed_when_stay_open_on_accept(self):
-        dlg = StartupSettingsDialog(stay_open_on_accept=True)
-        confirmed = []
-        finished = []
-        dlg.settings_confirmed.connect(lambda: confirmed.append(True))
-        dlg.finished.connect(finished.append)
+    def dialog(self):
+        dialog = SettingsDialog()
+        self.addCleanup(dialog.close)
+        self.confirmed = []
+        dialog.settings_confirmed.connect(lambda: self.confirmed.append(True))
+        return dialog
 
-        dlg.dry_run_button.click()
+    def test_done_checks_the_proxy_and_then_uses_it(self):
+        dialog = self.dialog()
+        dialog.proxy_input.setText("http://127.0.0.1:8888")
+        dialog.no_verify_checkbox.setChecked(True)
+        with patch("mangadot_app.gui.settings_dialog.workers.run_callable",
+                   lambda fn, *a, on_finished, **k: (on_finished((True, None)), (None, None))[1]):
+            dialog.done_button.click()
+        self.assertEqual((dialog.proxy_url, dialog.proxy_no_verify), ("http://127.0.0.1:8888", True))
+        self.assertEqual(self.confirmed, [True])
+        self.assertEqual(dialog.result(), QDialog.Accepted)
 
-        self.assertEqual(dlg.launch_mode, "dry_run")
-        self.assertEqual(confirmed, [True])
-        self.assertEqual(finished, [])
-        dlg.close()
+    def test_closing_without_done_keeps_the_connection(self):
+        dialog = self.dialog()
+        dialog.show()
+        dialog.proxy_input.setText("http://127.0.0.1:8888")
+        dialog.debug_checkbox.setChecked(True)
+        dialog.close()
+        self.assertEqual((dialog.proxy_url, dialog.debug_enabled, self.confirmed), (None, False, []))
+        self.assertEqual((dialog.proxy_input.text(), dialog.debug_checkbox.isChecked()), ("", False))
 
-    def test_dry_run_accepts_modal_dialog_when_not_stay_open(self):
-        dlg = StartupSettingsDialog(stay_open_on_accept=False)
-        confirmed = []
-        finished = []
-        dlg.settings_confirmed.connect(lambda: confirmed.append(True))
-        dlg.finished.connect(finished.append)
-
-        dlg.dry_run_button.click()
-
-        self.assertEqual(dlg.launch_mode, "dry_run")
-        self.assertEqual(confirmed, [])
-        self.assertEqual(finished, [QDialog.Accepted])
-        dlg.close()
-
-    def test_open_upload_history_from_settings_uses_active_token_and_proxy(self):
-        tokens.add_token("Primary", "mdot_settings_hist_9999", verify=False)
-        toks = tokens.list_tokens()
-        data = tokens.load_tokens()
-        data["tokens"][toks[0]["id"]]["username"] = "elsu"
-        data["tokens"][toks[0]["id"]]["status"] = "valid"
-        tokens.save_tokens(data)
-
-        dlg = StartupSettingsDialog(stay_open_on_accept=True)
-        self.addCleanup(dlg.close)
-        dlg.proxy_input.setText("http://127.0.0.1:8888")
-
-        captured = {}
-
-        class _FakeHistoryDialog:
-            def __init__(self, parent=None, session=None, username=None):
-                captured["session"] = session
-                captured["username"] = username
-
-            def exec(self):
-                return QDialog.Accepted
-
-        with patch("mangadot_app.gui.upload_history_dialog.UploadHistoryDialog", _FakeHistoryDialog):
-            dlg._on_open_upload_history()
-
-        sess = captured.get("session")
-        self.assertIsNotNone(sess)
-        self.assertEqual(sess.headers.get("Authorization"), "Bearer mdot_settings_hist_9999")
-        self.assertIn("Mozilla/", sess.headers.get("User-Agent", ""))
-        self.assertEqual(sess.proxies.get("https"), "http://127.0.0.1:8888")
-        self.assertEqual(captured.get("username"), "elsu")
+    def test_switches_are_saved_at_once(self):
+        dialog = self.dialog()
+        dialog.auto_refresh_web_checkbox.setChecked(True)
+        dialog.mangadot_compression_cb.setChecked(False)
+        self.assertTrue(config_mod.get_auto_refresh_web_session())
+        self.assertFalse(config_mod.get_mangadot_compression())
 
 
 if __name__ == "__main__":

@@ -199,7 +199,6 @@ class MainWindowMyUploadsTest(_TempFile):
     def test_open_and_back(self):
         import main
         settings = MagicMock()
-        settings.launch_mode = "dry_run"
         settings.opt_mode = "off"
         with patch("mangadot_app.reminders.default_path", return_value=self.path):
             window = main.MainWindow(settings)

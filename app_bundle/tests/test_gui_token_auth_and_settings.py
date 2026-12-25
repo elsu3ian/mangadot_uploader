@@ -1,10 +1,11 @@
-"""Offline GUI tests for Upload Token LoginScreen, 3-tab StartupSettingsDialog,
-MainWindow geometry/skip-profile, and mid-upload recovery.
+"""Offline GUI tests for Upload Token LoginScreen, SettingsDialog,
+MainWindow geometry, and mid-upload recovery.
 """
 import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +20,8 @@ import main
 from mangadot_app import config as config_mod
 from mangadot_app import tokens
 from mangadot_app.gui.login_screen import LoginScreen
-from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui import settings_dialog
+from mangadot_app.gui.settings_dialog import SettingsDialog
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
 
 
@@ -83,18 +85,13 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
                 ls.stop_background_work()
                 ls.close()
 
-    def test_settings_dialog_has_3_tabs_skip_profile_and_window_reset(self):
-        dlg = StartupSettingsDialog(stay_open_on_accept=True)
+    def test_settings_pages_and_window_reset(self):
+        dlg = SettingsDialog()
         try:
-            self.assertEqual(dlg.tabs.count(), 3)
-            self.assertIn("Account", dlg.tabs.tabText(0))
-            self.assertIn("Network", dlg.tabs.tabText(1))
-            self.assertIn("Compression", dlg.tabs.tabText(2))
-
-            # Skip profile toggle persists on accept
-            dlg.skip_profile_checkbox.setChecked(True)
-            dlg._finish_accept("", (True, None))
-            self.assertTrue(config_mod.get_skip_profile_screen())
+            self.assertEqual(dlg.pages.count(), len(settings_dialog.PAGES))
+            for i, (name, _label, _glyph) in enumerate(settings_dialog.PAGES):
+                dlg.show_page(name)
+                self.assertEqual((dlg.pages.currentIndex(), dlg._page_buttons.checkedId()), (i, i))
 
             # Window size reset clears saved geometry and emits signal
             config_mod.save_window_geometry(1100, 700, maximized=True)
@@ -106,21 +103,9 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
         finally:
             dlg.close()
 
-    def test_main_window_geometry_memory_clamping_reset_and_skip_profile(self):
+    def test_main_window_geometry_memory_clamping_and_reset(self):
         config_mod.save_window_geometry(99999, 99999, maximized=False)
-        settings = type(
-            "S", (),
-            {
-                "launch_mode": "normal",
-                "opt_mode": "disabled",
-                "proxy_url": None,
-                "proxy_no_verify": False,
-                "debug_enabled": False,
-                "skip_profile_screen": True,
-            },
-        )()
-        with patch.object(LoginScreen, "_start_initial_auth", lambda self: None):
-            mw = main.MainWindow(settings)
+        mw = main.MainWindow(SimpleNamespace(proxy_url=None, proxy_no_verify=False, debug_enabled=False))
         try:
             screen = self.app.primaryScreen()
             avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
@@ -130,22 +115,6 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
             # Reset window size clears saved geometry and calls _fit_to_screen
             mw.reset_window_size()
             self.assertIsNone(config_mod.get_window_geometry())
-
-            # Skip profile screen advances straight to PickerScreen
-            mw.login_screen._auth_mode = "token"
-            mw.login_screen._auth_label = "Token: Main (mdot_abcd...wxyz)"
-            mw.login_screen._winner = {"username": "alice", "user_id": 12, "auth_mode": "token"}
-            with patch("main.config_mod.load_paused_upload", return_value=None), \
-                 patch("main.PickerScreen") as mock_picker_cls:
-                from PySide6.QtWidgets import QWidget
-                stub_picker = QWidget()
-                stub_picker.picker_finished = MagicMock()
-                mock_picker_cls.return_value = stub_picker
-
-                mw._on_login_succeeded("alice", 12, mw.login_screen.session)
-                mock_picker_cls.assert_called_once()
-                self.assertIn("alice", mw.step_strip.account.text())
-                self.assertIn("mdot_abcd...wxyz", mw.step_strip.account.text())
         finally:
             mw.close()
 
@@ -159,7 +128,6 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
         settings = type(
             "S", (),
             {
-                "launch_mode": "dry_run",
                 "opt_mode": "disabled",
                 "proxy_url": None,
                 "proxy_no_verify": False,
@@ -169,6 +137,7 @@ class GuiTokenAuthAndSettingsTest(unittest.TestCase):
             },
         )()
         mw = main.MainWindow(settings)
+        mw._start_preview()
         files = [{
             "filepath": r"C:\comics\ch01.cbz",
             "filename": "ch01.cbz",

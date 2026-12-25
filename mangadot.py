@@ -8503,7 +8503,6 @@ def main():
     # --- Text-only profile status line (#4) — cheap, no images, just level/rank/series ---
     try:
         with console.status("[dim]Fetching profile info...[/dim]", spinner="dots"):
-            # Reuse the GUI's fetch_profile_stats scrapers if available; fall back to validate_session already did.
             # We do a lightweight profile fetch here for the status line.
             prof_res = req_session.get(f"{BASE_URL}/api/profile", timeout=(5, 15))
             if prof_res.status_code == 200:

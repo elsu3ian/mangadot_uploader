@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QHBoxLayout, QMessageBox, QVBoxLayout
 
 from .. import storage, util
-from . import glass, theme, web_login_dialog
+from . import glass, web_login_dialog
 from .widgets import Backdrop, action_button, heading, hint_label
 
 
@@ -28,7 +28,6 @@ class ClearCacheDialog(QDialog):
         self.boxes = {}
         for part, label, detail in storage.PARTS:
             box = QCheckBox(label)
-            box.setStyleSheet(theme.dark_input_style())
             box.toggled.connect(self._refresh)
             hint = hint_label(detail)
             hint.setContentsMargins(26, 0, 0, 4)

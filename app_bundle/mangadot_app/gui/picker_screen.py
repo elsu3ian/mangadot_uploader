@@ -24,8 +24,8 @@ from . import glass, thread_is_running, workers
 from . import theme
 from .theme import Color
 from .widgets import (
-    heading, section_label, hint_label, make_flat_link, GlassBox, attach_combo_dots_overlay,
-    action_button, glyph_icon, glyph_tile, icon_family, Card, EmptyState, ResponsiveRow, FooterBar,
+    heading, section_label, hint_label, make_flat_link,
+    action_button, continue_button, glyph_icon, GlyphTile, icon_family, Card, EmptyState, ResponsiveRow, FooterBar,
     TitledCard, SeriesSwitcherBar, FlowLayout, prompt_folder_structure_choice,
 )
 
@@ -127,15 +127,15 @@ def _search_manga_by_kind(session, kind, value):
 
 
 def web_label(text):
-    lbl = QLabel(text.upper())
-    lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-weight: 700; font-size: 11px; letter-spacing: 0.5px;")
+    lbl = QLabel(text)
+    lbl.setProperty("role", "hint")
     return lbl
 
 
 class _CreateFromMangaBakaDialog(QDialog):
     _THUMB_W, _THUMB_H = 40, 56
 
-    def __init__(self, session, dark_input_style, prefill_query="", parent=None):
+    def __init__(self, session, prefill_query="", parent=None):
         super().__init__(parent)
         glass.attach(self)
         self.session = session
@@ -154,7 +154,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         self._selected_genres = set()
         self._genre_btns = {}
         self._alt_titles = []
-        self._dark_input_style = dark_input_style
 
         self.setWindowTitle("Create manga from MangaBaka")
         
@@ -169,7 +168,6 @@ class _CreateFromMangaBakaDialog(QDialog):
 
         top_widget = QWidget()
         top_widget.setObjectName("TopWidget")
-        top_widget.setStyleSheet(f"QWidget#TopWidget {{ background-color: transparent; border: none; }}")
         top_layout = QVBoxLayout(top_widget)
         top_layout.setContentsMargins(20, 20, 20, 10)
         top_layout.setSpacing(10)
@@ -182,7 +180,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         self.mb_search_input.setPlaceholderText("Series title\u2026")
         if prefill_query and not prefill_query.strip().lower().startswith(("http://", "https://")):
             self.mb_search_input.setText(prefill_query.strip())
-        self.mb_search_input.setStyleSheet(self._dark_input_style)
         self.mb_search_input.returnPressed.connect(self._on_mangabaka_search)
         
         self.mb_search_glass = QWidget()   # plain holder for the Search button
@@ -209,39 +206,18 @@ class _CreateFromMangaBakaDialog(QDialog):
 
         self.search_container = QWidget()
         self.search_container.setObjectName("SearchContainer")
-        self.search_container.setStyleSheet(f"QWidget#SearchContainer {{ background-color: transparent; border: none; }}")
         search_layout = QVBoxLayout(self.search_container)
         search_layout.setContentsMargins(20, 0, 20, 20)
         search_layout.setSpacing(8)
         
-        self.results_label = section_label("RESULTS")
+        self.results_label = section_label("Results")
         search_layout.addWidget(self.results_label)
         
         self.mb_results_list = QListWidget()
         self.mb_results_list.setFrameShape(QFrame.NoFrame)
-        self.mb_results_list.setObjectName("ResultsList")
+        self.mb_results_list.setObjectName("TransparentList")
         self.mb_results_list.itemClicked.connect(self._on_mangabaka_result_clicked)
         self.mb_results_list.setSpacing(8)
-        self.mb_results_list.setStyleSheet(f"""
-            QListWidget#ResultsList {{
-                background-color: transparent;
-                border: none;
-                outline: none;
-            }}
-            QListWidget#ResultsList::item {{
-                background-color: {theme.GLASS_PANEL};
-                border: 1px solid {theme.GLASS_BORDER};
-                border-radius: {theme.RADIUS_MD}px;
-            }}
-            QListWidget#ResultsList::item:hover {{
-                background-color: {theme.GLASS_BG_HOVER};
-                border-color: {Color.ACCENT_SOFT_BORDER};
-            }}
-            QListWidget#ResultsList::item:selected {{
-                background-color: {Color.ACCENT_SOFT};
-                border: 1px solid {Color.ACCENT};
-            }}
-        """)
         search_layout.addWidget(self.mb_results_list)
 
         self.form_scroll = QScrollArea()
@@ -258,16 +234,13 @@ class _CreateFromMangaBakaDialog(QDialog):
 
         self.footer_widget = QWidget()
         self.footer_widget.setObjectName("FooterWidget")
-        self.footer_widget.setStyleSheet(f"QWidget#FooterWidget {{ background-color: transparent; border: none; }}")
         footer_layout = QHBoxLayout(self.footer_widget)
         footer_layout.setContentsMargins(20, 10, 20, 20)
         footer_layout.setSpacing(16)
         
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.cancel_btn = action_button("Cancel", "flat")
         self.cancel_btn.setAutoDefault(False)
         self.cancel_btn.clicked.connect(self.reject)
-        self.cancel_btn.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 6px 18px;")
         
         self.create_glass = QWidget()   # plain holder for the Create button
         self.create_glass.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -332,11 +305,10 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         card_frame = QFrame()
         card_frame.setObjectName("MetadataOuterCard")
-        card_frame.setStyleSheet(f"QFrame#MetadataOuterCard {{ background-color: {theme.GLASS_PANEL}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}")
         base_layout.addWidget(card_frame)
 
         form_layout = QHBoxLayout(card_frame)
-        form_layout.setContentsMargins(24, 24, 24, 24)
+        form_layout.setContentsMargins(4, 12, 4, 12)
         form_layout.setSpacing(32)
 
         left_col = QVBoxLayout()
@@ -345,7 +317,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         left_widget = QWidget()
         left_widget.setObjectName("LeftColumnWidget")
-        left_widget.setStyleSheet("QWidget#LeftColumnWidget { background-color: transparent; border: none; }")
         left_widget.setFixedWidth(220)
         left_widget.setLayout(left_col)
         left_col.setContentsMargins(0, 0, 0, 0)
@@ -355,32 +326,30 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         cover_header_row = QHBoxLayout()
         cover_header_row.setContentsMargins(0, 0, 0, 0)
-        cover_header_row.addWidget(web_label("COVER"))
+        cover_header_row.addWidget(web_label("Cover"))
         cover_header_row.addStretch(1)
-        clear_cover_btn = make_flat_link(QPushButton("CLEAR"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        clear_cover_btn = make_flat_link(QPushButton("Clear"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
         clear_cover_btn.clicked.connect(lambda: self.cover_url_input.setText(""))
         cover_header_row.addWidget(clear_cover_btn)
         cover_layout.addLayout(cover_header_row)
         
-        self.cover_preview_box = QLabel("NO COVER URL")
+        self.cover_preview_box = QLabel("No cover")
         self.cover_preview_box.setObjectName("CoverPreview")
         self.cover_preview_box.setAlignment(Qt.AlignCenter)
         self.cover_preview_box.setFixedSize(220, 310)
         self.cover_preview_box.setScaledContents(True)
-        self.cover_preview_box.setStyleSheet(f"QLabel#CoverPreview {{ background-color: {theme.INPUT_BG}; color: {Color.TEXT_MUTED}; border: 1px dashed {Color.BORDER_SOFT}; border-radius: {theme.RADIUS_MD}px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}")
+        self.cover_preview_box.setProperty("role", "picture")
         cover_layout.addWidget(self.cover_preview_box)
         
         cover_actions_row = QHBoxLayout()
-        cover_url_btn = make_flat_link(QPushButton("FROM URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        cover_url_btn = make_flat_link(QPushButton("From URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
         cover_url_btn.setIcon(glyph_icon("link", Color.TEXT_MUTED, 14))
-        cover_url_btn.setStyleSheet(cover_url_btn.styleSheet() + " font-size: 10px; font-weight: 700;")
         cover_actions_row.addWidget(cover_url_btn)
         cover_actions_row.addStretch(1)
         cover_layout.addLayout(cover_actions_row)
 
         self.cover_url_input = QLineEdit()
         self.cover_url_input.setPlaceholderText("https://...")
-        self.cover_url_input.setStyleSheet(self._dark_input_style)
         self.cover_url_input.textChanged.connect(lambda text: self._trigger_image_fetch("cover", text))
         cover_layout.addWidget(self.cover_url_input)
         cover_url_btn.clicked.connect(self.cover_url_input.setFocus)
@@ -391,32 +360,30 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         banner_header_row = QHBoxLayout()
         banner_header_row.setContentsMargins(0, 0, 0, 0)
-        banner_header_row.addWidget(web_label("BANNER"))
+        banner_header_row.addWidget(web_label("Banner"))
         banner_header_row.addStretch(1)
-        clear_banner_btn = make_flat_link(QPushButton("CLEAR"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        clear_banner_btn = make_flat_link(QPushButton("Clear"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
         clear_banner_btn.clicked.connect(lambda: self.banner_url_input.setText(""))
         banner_header_row.addWidget(clear_banner_btn)
         banner_layout.addLayout(banner_header_row)
         
-        self.banner_preview_box = QLabel("NO BANNER URL")
+        self.banner_preview_box = QLabel("No banner")
         self.banner_preview_box.setObjectName("BannerPreview")
         self.banner_preview_box.setAlignment(Qt.AlignCenter)
         self.banner_preview_box.setFixedSize(220, 80)
         self.banner_preview_box.setScaledContents(True)
-        self.banner_preview_box.setStyleSheet(f"QLabel#BannerPreview {{ background-color: {theme.INPUT_BG}; color: {Color.TEXT_MUTED}; border: 1px dashed {Color.BORDER_SOFT}; border-radius: {theme.RADIUS_MD}px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}")
+        self.banner_preview_box.setProperty("role", "picture")
         banner_layout.addWidget(self.banner_preview_box)
         
         banner_actions_row = QHBoxLayout()
-        banner_url_btn = make_flat_link(QPushButton("FROM URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
+        banner_url_btn = make_flat_link(QPushButton("From URL"), color=Color.TEXT_MUTED, hover_color=Color.TEXT_PRIMARY)
         banner_url_btn.setIcon(glyph_icon("link", Color.TEXT_MUTED, 14))
-        banner_url_btn.setStyleSheet(banner_url_btn.styleSheet() + " font-size: 10px; font-weight: 700;")
         banner_actions_row.addWidget(banner_url_btn)
         banner_actions_row.addStretch(1)
         banner_layout.addLayout(banner_actions_row)
 
         self.banner_url_input = QLineEdit()
         self.banner_url_input.setPlaceholderText("https://...")
-        self.banner_url_input.setStyleSheet(self._dark_input_style)
         self.banner_url_input.textChanged.connect(lambda text: self._trigger_image_fetch("banner", text))
         banner_layout.addWidget(self.banner_url_input)
 
@@ -433,7 +400,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         title_layout.setSpacing(6)
         title_layout.addWidget(web_label("Title"))
         self.title_input = QLineEdit()
-        self.title_input.setStyleSheet(self._dark_input_style)
         title_layout.addWidget(self.title_input)
         right_col.addLayout(title_layout)
 
@@ -443,18 +409,14 @@ class _CreateFromMangaBakaDialog(QDialog):
         status_col.addWidget(web_label("Status"))
         self.status_combo = QComboBox()
         self.status_combo.addItems(["Ongoing", "Completed", "Hiatus", "Cancelled", "Unknown"])
-        self.status_combo.setStyleSheet(self._dark_input_style)
-        attach_combo_dots_overlay(self.status_combo)
         status_col.addWidget(self.status_combo)
         status_origin_layout.addLayout(status_col, 1)
 
         origin_col = QVBoxLayout()
         origin_col.setSpacing(6)
-        origin_col.addWidget(web_label("Country of Origin"))
+        origin_col.addWidget(web_label("Country of origin"))
         self.origin_combo = QComboBox()
         self.origin_combo.addItems(["Unknown", "Japan (JP)", "South Korea (KR)", "China (CN)", "Taiwan (TW)"])
-        self.origin_combo.setStyleSheet(self._dark_input_style)
-        attach_combo_dots_overlay(self.origin_combo)
         origin_col.addWidget(self.origin_combo)
         status_origin_layout.addLayout(origin_col, 1)
         right_col.addLayout(status_origin_layout)
@@ -463,7 +425,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         desc_layout.setSpacing(6)
         desc_layout.addWidget(web_label("Description"))
         self.desc_input = QTextEdit()
-        self.desc_input.setStyleSheet(f"background-color: {theme.INPUT_BG}; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 7px;")
         self.desc_input.setMinimumHeight(100)
         self.desc_input.setMaximumHeight(140) 
         desc_layout.addWidget(self.desc_input)
@@ -475,41 +436,37 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         self.genre_chips_widget = QWidget()
         self.genre_chips_widget.setObjectName("GenreChipsWidget")
-        self.genre_chips_widget.setStyleSheet("QWidget#GenreChipsWidget { background-color: transparent; border: none; }")
         self.genre_chips_layout = FlowLayout(margin=0, hSpacing=6, vSpacing=6)
         self.genre_chips_widget.setLayout(self.genre_chips_layout)
         genres_layout.addWidget(self.genre_chips_widget)
 
         self.genre_search_input = QLineEdit()
         self.genre_search_input.setPlaceholderText("Search genres...")
-        self.genre_search_input.setStyleSheet(self._dark_input_style)
         genres_layout.addWidget(self.genre_search_input)
 
         genre_scroll = QScrollArea()
         genre_scroll.setWidgetResizable(True)
         genre_scroll.setMaximumHeight(200)
         genre_scroll.setObjectName("GenreScrollArea")
-        genre_scroll.setStyleSheet("QScrollArea#GenreScrollArea { border: none; background-color: transparent; }")
         
         genre_grid_container = QWidget()
         genre_grid_container.setObjectName("GenreGridContainer")
-        genre_grid_container.setStyleSheet("QWidget#GenreGridContainer { background-color: transparent; border: none; }")
         genre_grid_layout = QVBoxLayout(genre_grid_container)
         genre_grid_layout.setContentsMargins(10, 10, 10, 10)
         genre_grid_layout.setSpacing(12)
         
         for group, tags in net.GENRE_TAXONOMY.items():
             grp_lbl = QLabel(group)
-            grp_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-weight: 600; font-size: 11px;")
+            grp_lbl.setProperty("role", "hint")
             genre_grid_layout.addWidget(grp_lbl)
             
             flow = FlowLayout(margin=0, hSpacing=6, vSpacing=6)
             for tag in tags:
                 btn = QPushButton(tag)
+                btn.setProperty("chip", "true")
                 btn.setCheckable(True)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.toggled.connect(lambda checked, t=tag, b=btn: self._on_genre_toggled(t, b, checked))
-                self._update_tag_btn_style(btn, False)
                 flow.addWidget(btn)
                 if tag not in self._genre_btns:
                     self._genre_btns[tag] = []
@@ -517,7 +474,6 @@ class _CreateFromMangaBakaDialog(QDialog):
             
             flow_widget = QWidget()
             flow_widget.setObjectName("GenreFlowWidget")
-            flow_widget.setStyleSheet("QWidget#GenreFlowWidget { background-color: transparent; border: none; }")
             flow_widget.setLayout(flow)
             genre_grid_layout.addWidget(flow_widget)
             
@@ -527,11 +483,10 @@ class _CreateFromMangaBakaDialog(QDialog):
 
         alt_layout = QVBoxLayout()
         alt_layout.setSpacing(6)
-        alt_layout.addWidget(web_label("Alt Titles"))
+        alt_layout.addWidget(web_label("Other titles"))
         
         self.alt_chips_widget = QWidget()
         self.alt_chips_widget.setObjectName("AltChipsWidget")
-        self.alt_chips_widget.setStyleSheet("QWidget#AltChipsWidget { background-color: transparent; border: none; }")
         self.alt_chips_layout = FlowLayout(margin=0, hSpacing=6, vSpacing=6)
         self.alt_chips_widget.setLayout(self.alt_chips_layout)
         alt_layout.addWidget(self.alt_chips_widget)
@@ -539,27 +494,10 @@ class _CreateFromMangaBakaDialog(QDialog):
         alt_input_row = QHBoxLayout()
         self.alt_input = QLineEdit()
         self.alt_input.setPlaceholderText("Add alt title...")
-        self.alt_input.setStyleSheet(self._dark_input_style)
         self.alt_input.returnPressed.connect(self._add_alt_title_from_input)
         
-        self.alt_add_btn = QPushButton("+ Add")
-        self.alt_add_btn.setCursor(Qt.PointingHandCursor)
+        self.alt_add_btn = action_button("Add", "secondary", "add")
         self.alt_add_btn.setAutoDefault(False)
-        self.alt_add_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {theme.GLASS_BG};
-                color: {Color.TEXT_PRIMARY};
-                border: 1px solid {theme.GLASS_BORDER};
-                border-radius: {theme.RADIUS_SM}px;
-                padding: 7px 14px;
-                font-weight: 600;
-            }}
-            QPushButton:hover {{
-                background-color: {theme.GLASS_BG_HOVER};
-                border-color: {Color.ACCENT};
-                color: {Color.ACCENT};
-            }}
-        """)
         self.alt_add_btn.clicked.connect(self._add_alt_title_from_input)
         
         alt_input_row.addWidget(self.alt_input, 1)
@@ -573,7 +511,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         auth_col.setSpacing(6)
         auth_col.addWidget(web_label("Authors"))
         self.authors_input = QLineEdit()
-        self.authors_input.setStyleSheet(self._dark_input_style)
         auth_col.addWidget(self.authors_input)
         auth_art_layout.addLayout(auth_col, 1)
 
@@ -581,7 +518,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         art_col.setSpacing(6)
         art_col.addWidget(web_label("Artists"))
         self.artists_input = QLineEdit()
-        self.artists_input.setStyleSheet(self._dark_input_style)
         art_col.addWidget(self.artists_input)
         auth_art_layout.addLayout(art_col, 1)
         
@@ -591,9 +527,8 @@ class _CreateFromMangaBakaDialog(QDialog):
         
         al_col = QVBoxLayout()
         al_col.setSpacing(6)
-        al_col.addWidget(web_label("Anilist ID"))
+        al_col.addWidget(web_label("AniList ID"))
         self.anilist_input = QLineEdit()
-        self.anilist_input.setStyleSheet(self._dark_input_style)
         al_col.addWidget(self.anilist_input)
         id_layout.addLayout(al_col, 1)
 
@@ -601,7 +536,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         mu_col.setSpacing(6)
         mu_col.addWidget(web_label("MangaUpdates ID"))
         self.mu_input = QLineEdit()
-        self.mu_input.setStyleSheet(self._dark_input_style)
         mu_col.addWidget(self.mu_input)
         id_layout.addLayout(mu_col, 1)
         
@@ -611,7 +545,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         src_layout.setSpacing(6)
         src_layout.addWidget(web_label("Source URL (optional)"))
         self.source_input = QLineEdit()
-        self.source_input.setStyleSheet(self._dark_input_style)
         src_layout.addWidget(self.source_input)
         right_col.addLayout(src_layout)
 
@@ -628,10 +561,10 @@ class _CreateFromMangaBakaDialog(QDialog):
         if not url:
             if target == "cover":
                 self.cover_preview_box.setPixmap(QPixmap())
-                self.cover_preview_box.setText("NO COVER URL")
+                self.cover_preview_box.setText("No cover")
             else:
                 self.banner_preview_box.setPixmap(QPixmap())
-                self.banner_preview_box.setText("NO BANNER URL")
+                self.banner_preview_box.setText("No banner")
             return
 
         def _dispatch():
@@ -671,12 +604,6 @@ class _CreateFromMangaBakaDialog(QDialog):
                 self.banner_preview_box.setText("")
                 self.banner_preview_box.setPixmap(pixmap)
 
-    def _update_tag_btn_style(self, btn, checked):
-        if checked:
-            btn.setStyleSheet(f"background-color: {Color.ACCENT}; color: {Color.TEXT_ON_ACCENT}; border: 1px solid {Color.ACCENT}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
-        else:
-            btn.setStyleSheet(f"background-color: {theme.GLASS_BG}; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px;")
-
     def _on_genre_toggled(self, tag, btn, checked):
         if checked:
             self._selected_genres.add(tag)
@@ -686,7 +613,6 @@ class _CreateFromMangaBakaDialog(QDialog):
         for b in self._genre_btns.get(tag, []):
             b.blockSignals(True)
             b.setChecked(checked)
-            self._update_tag_btn_style(b, checked)
             b.blockSignals(False)
             
         self._refresh_genre_chips()
@@ -700,7 +626,6 @@ class _CreateFromMangaBakaDialog(QDialog):
             for b in btns:
                 b.blockSignals(True)
                 b.setChecked(checked)
-                self._update_tag_btn_style(b, checked)
                 b.blockSignals(False)
                 
         self._refresh_genre_chips()
@@ -714,7 +639,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         for tag in sorted(self._selected_genres):
             chip = QPushButton(f"{tag}  ✕")
             chip.setCursor(Qt.PointingHandCursor)
-            chip.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
+            chip.setProperty("chip", "true")
             chip.clicked.connect(lambda _, t=tag: self._on_genre_toggled(t, None, False))
             self.genre_chips_layout.addWidget(chip)
 
@@ -739,7 +664,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         for title in self._alt_titles:
             chip = QPushButton(f"{title}  ✕")
             chip.setCursor(Qt.PointingHandCursor)
-            chip.setStyleSheet(f"background-color: transparent; color: {Color.TEXT_PRIMARY}; border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_SM}px; padding: 4px 10px; font-weight: 600;")
+            chip.setProperty("chip", "true")
             chip.clicked.connect(lambda _, t=title: self._remove_alt_title(t))
             self.alt_chips_layout.addWidget(chip)
 
@@ -805,7 +730,6 @@ class _CreateFromMangaBakaDialog(QDialog):
 
         row_widget = QWidget()
         row_widget.setObjectName("ResultRowWidget")
-        row_widget.setStyleSheet("QWidget#ResultRowWidget { background-color: transparent; border: none; }")
         
         row_layout = QHBoxLayout(row_widget)
         row_layout.setContentsMargins(16, 0, 16, 0)
@@ -814,10 +738,7 @@ class _CreateFromMangaBakaDialog(QDialog):
         cover_label = QLabel()
         cover_label.setFixedSize(self._THUMB_W, self._THUMB_H)
         cover_label.setAlignment(Qt.AlignCenter)
-        cover_label.setStyleSheet(
-            f"background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; "
-            f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 9px;"
-        )
+        cover_label.setProperty("role", "picture")
         cover_label.setText("\u2026")
         
         row_layout.addWidget(cover_label, alignment=Qt.AlignVCenter)
@@ -830,14 +751,13 @@ class _CreateFromMangaBakaDialog(QDialog):
             title = title[:70].rsplit(" ", 1)[0] + "\u2026"
         title_label = QLabel(title)
         title_label.setWordWrap(True)
-        title_label.setStyleSheet("font-weight: 600; background-color: transparent;")
+        title_label.setProperty("role", "name")
         text_col.addWidget(title_label)
 
         status = str(manga.get("status") or "").strip()
         if status and status.lower() != "unknown":
             status_label = QLabel(status.title())
             status_label.setProperty("role", "muted")
-            status_label.setStyleSheet("background-color: transparent;")
             text_col.addWidget(status_label)
 
         row_layout.addLayout(text_col, 1)
@@ -912,9 +832,9 @@ class _CreateFromMangaBakaDialog(QDialog):
             self.cover_url_input.setText("")
             self.banner_url_input.setText("")
             self.cover_preview_box.setPixmap(QPixmap())
-            self.cover_preview_box.setText("NO COVER URL")
+            self.cover_preview_box.setText("No cover")
             self.banner_preview_box.setPixmap(QPixmap())
-            self.banner_preview_box.setText("NO BANNER URL")
+            self.banner_preview_box.setText("No banner")
             
             self.create_btn.setEnabled(True)
             self._switch_to_review()
@@ -1068,80 +988,12 @@ class PickerScreen(QWidget):
         saved_lang = cfg.get("language", "en")
         saved_threads = cfg.get("threads", 5)
 
-        muted_color = Color.TEXT_MUTED.replace("#", "%23")
-        
-        self._dark_input_style = f"""
-            QComboBox, QLineEdit, QSpinBox {{
-                background-color: {theme.INPUT_BG};
-                color: {Color.TEXT_PRIMARY};
-                border: 1px solid {theme.GLASS_BORDER};
-                border-radius: {theme.RADIUS_SM}px;
-                padding: 7px 10px;
-                selection-background-color: {Color.ACCENT_SOFT};
-            }}
-            QComboBox:hover, QLineEdit:hover, QSpinBox:hover {{
-                border-color: {Color.ACCENT_SOFT_BORDER};
-            }}
-            QComboBox:focus, QLineEdit:focus, QSpinBox:focus {{
-                border: 1px solid {Color.ACCENT};
-            }}
-            QComboBox::drop-down, QComboBox::drop-down:editable {{
-                subcontrol-origin: padding;
-                subcontrol-position: top right;
-                width: 28px;
-                border-left: 1px solid {theme.GLASS_BORDER};
-                background-color: {theme.GLASS_BG};
-                border-top-right-radius: {theme.RADIUS_SM}px;
-                border-bottom-right-radius: {theme.RADIUS_SM}px;
-            }}
-            QComboBox::drop-down:hover {{
-                background-color: {theme.GLASS_BG_HOVER};
-            }}
-            QComboBox::down-arrow, QComboBox::down-arrow:editable {{
-                image: none;
-                width: 0px;
-                height: 0px;
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: {Color.BG_RAISED};
-                border: 1px solid {Color.BORDER};
-                border-radius: {theme.RADIUS_SM}px;
-                color: {Color.TEXT_PRIMARY};
-                selection-background-color: {Color.ACCENT_SOFT};
-                selection-color: {Color.TEXT_PRIMARY};
-                outline: none;
-                padding: 4px;
-            }}
-            QComboBox QAbstractItemView QScrollBar:vertical {{
-                background: transparent;
-                width: 12px;
-                margin: 2px;
-            }}
-            QComboBox QAbstractItemView QScrollBar::handle:vertical {{
-                background: {Color.BORDER};
-                min-height: 24px;
-                border-radius: 5px;
-            }}
-            QComboBox QAbstractItemView QScrollBar::handle:vertical:hover {{
-                background: {Color.ACCENT_SOFT_BORDER};
-            }}
-            QComboBox QAbstractItemView QScrollBar::add-line:vertical,
-            QComboBox QAbstractItemView QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            QComboBox QAbstractItemView QScrollBar::add-page:vertical,
-            QComboBox QAbstractItemView QScrollBar::sub-page:vertical {{
-                background: none;
-            }}
-        """
-
         outer_screen_layout = QVBoxLayout(self)
         outer_screen_layout.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
         # NOT setAlignment(Qt.AlignHCenter) - that flag's job is purely
         # horizontal centering of `content` when it's narrower than the
         # viewport, but combined with setWidgetResizable(True) it's a
@@ -1173,21 +1025,21 @@ class PickerScreen(QWidget):
         self.btn_upload_history.setVisible(False)
         outer.addWidget(self.btn_upload_history)
 
-        # ---- Source folder: one glass strip (browse or drag & drop) ----
+        # ---- Source folder: one row (browse or drag & drop) ----
         self.folder_card = Card()
         self.folder_card.setObjectName("folderCard")
         self.folder_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.folder_card.layout().setContentsMargins(16, 12, 12, 12)
+        self.folder_card.layout().setContentsMargins(0, 4, 0, 4)
         folder_row = QHBoxLayout()
         folder_row.setSpacing(14)
         if icon_family():
-            folder_tile = glyph_tile("folder", Color.ACCENT, 20, 40)
+            folder_tile = GlyphTile("folder", pixel_size=20, size=42)
             folder_row.addWidget(folder_tile, 0, Qt.AlignVCenter)
         folder_text = QVBoxLayout()
         folder_text.setSpacing(2)
         folder_text.addWidget(section_label("Source folder"))
         self.folder_label = QLabel("No folder selected yet \u2014 click Browse or drag & drop folder(s) here.")
-        self.folder_label.setProperty("role", "muted")
+        self.folder_label.setProperty("role", "subheading")
         self.folder_label.setWordWrap(True)
         folder_text.addWidget(self.folder_label)
         folder_row.addLayout(folder_text, 1)
@@ -1218,7 +1070,6 @@ class PickerScreen(QWidget):
         search_row.setSpacing(8)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Title, numeric ID, or a mangadot.net/manga/... link")
-        self.search_input.setStyleSheet(self._dark_input_style)
         self.search_input.setMinimumHeight(38)
         self.search_input.setClearButtonEnabled(True)
         if icon_family():
@@ -1247,38 +1098,10 @@ class PickerScreen(QWidget):
         self.results_list = QListWidget()
         self.results_list.setMinimumHeight(170)
         self.results_list.itemClicked.connect(self._on_manga_selected)
-        self.results_list.setStyleSheet(f"""
-            QListWidget {{
-                background-color: {theme.INPUT_BG};
-                border: 1px solid {theme.GLASS_BORDER};
-                border-radius: {theme.RADIUS_MD}px;
-                color: {Color.TEXT_PRIMARY};
-                outline: none;
-                padding: 4px;
-            }}
-            QListWidget::item {{
-                padding: 8px 10px;
-                border-radius: {theme.RADIUS_SM}px;
-                margin: 1px 2px;
-                border: 1px solid transparent;
-            }}
-            QListWidget::item:hover {{
-                background-color: {Color.ROW_HOVER};
-            }}
-            QListWidget::item:selected {{
-                background-color: {Color.ACCENT_SOFT};
-                border: 1px solid {Color.ACCENT_SOFT_BORDER};
-            }}
-        """)
         # an empty list shows a hint instead of a blank box
         self._results_stack = QStackedWidget()
         self._results_empty = EmptyState("search", "Search for the manga",
                                          "Type a title, an ID or a link above. Choosing a folder fills this in for you.")
-        self._results_empty.setObjectName("resultsEmpty")
-        self._results_empty.setStyleSheet(
-            f"QWidget#resultsEmpty {{ background-color: {theme.INPUT_BG}; border: 1px dashed {theme.GLASS_BORDER};"
-            f" border-radius: {theme.RADIUS_MD}px; }}")
-        self._results_empty.setAttribute(Qt.WA_StyledBackground, True)
         self._results_stack.addWidget(self._results_empty)
         self._results_stack.addWidget(self.results_list)
         # switched by explicit _sync_results_empty() calls, not model signals:
@@ -1286,10 +1109,8 @@ class PickerScreen(QWidget):
         left_col.addWidget(self._results_stack, 1)
         split_row.addWidget(results_wrap, 1)
 
-        preview_box = QGroupBox("PREVIEW")
-        preview_box.setObjectName("previewBox")
-        preview_box.setStyleSheet(
-            f"QGroupBox#previewBox {{ background-color: {theme.INPUT_BG}; padding: 36px 12px 10px 12px; }}")
+        preview_box = QGroupBox("Preview")
+        preview_box.setProperty("quiet", "true")
         right_col = QVBoxLayout(preview_box)
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(6)
@@ -1304,10 +1125,7 @@ class PickerScreen(QWidget):
         self.cover_label.setFixedSize(92, 132)
         self.cover_label.setScaledContents(False)
         self.cover_label.setAlignment(Qt.AlignCenter)
-        self.cover_label.setStyleSheet(
-            f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; "
-            f"border-radius: {theme.RADIUS_SM}px; color: {Color.TEXT_MUTED}; font-size: 11px;"
-        )
+        self.cover_label.setProperty("role", "picture")
         self.cover_label.setText("No cover")
         self._cover_pixmap_source = None
         preview_top_row.addWidget(self.cover_label, 0)
@@ -1373,15 +1191,12 @@ class PickerScreen(QWidget):
         self.upload_type_combo.addItems(["chapter", "volume"])
         self.upload_type_combo.setCurrentIndex(max(0, self.upload_type_combo.findText(str(cfg.get("upload_type", "chapter")))))
         self.upload_type_combo.currentTextChanged.connect(self._on_upload_type_changed)
-        self.upload_type_combo.setStyleSheet(self._dark_input_style)
         self.upload_type_combo.setMinimumWidth(140)
-        self.upload_type_combo_dots = attach_combo_dots_overlay(self.upload_type_combo)
 
         # Editable Language ComboBox
         self.lang_combo = QComboBox()
         self.lang_combo.setEditable(True)
         self.lang_combo.setMinimumWidth(180)
-        self.lang_combo.setStyleSheet(self._dark_input_style)
         # The popup for an editable QComboBox is promoted to its own
         # top-level window. On some Windows/Qt combos, a styled
         # QAbstractItemView on that popup ends up with WA_TranslucentBackground
@@ -1397,7 +1212,6 @@ class PickerScreen(QWidget):
         popup_window.setAttribute(Qt.WA_TranslucentBackground, False)
         popup_window.setAutoFillBackground(True)
 
-        self.lang_combo_dots = attach_combo_dots_overlay(self.lang_combo)
 
         for code, name in util.LANGUAGES:
             self.lang_combo.addItem(f"{name} ({code})", code)
@@ -1421,7 +1235,6 @@ class PickerScreen(QWidget):
 
         self.thread_spinner = QSpinBox()
         self.thread_spinner.setRange(1, self.THREAD_CAP_MAX if saved_unlocked else self.THREAD_CAP_SAFE)
-        self.thread_spinner.setStyleSheet(self._dark_input_style)
         self.thread_spinner.setFixedWidth(76)
         try:
             self.thread_spinner.setValue(int(saved_threads))
@@ -1430,12 +1243,11 @@ class PickerScreen(QWidget):
         self.thread_spinner.valueChanged.connect(lambda v: config_mod.remember_setting_force("threads", v))
 
         self.thread_unlock_cb = QCheckBox("Unlock up to 90")
-        self.thread_unlock_cb.setStyleSheet(self._compact_checkbox_style())
         self.thread_unlock_cb.setToolTip(
             f"Raises the thread cap from {self.THREAD_CAP_SAFE} to {self.THREAD_CAP_MAX}. High thread counts can trigger rate-limiting "
             "or get your account flagged for abuse — only do this if you know what you're doing."
         )
-        self.thread_warning_label = QLabel("⚠️ High thread counts risk rate-limits / account flags")
+        self.thread_warning_label = QLabel("High thread counts risk rate limits or a flagged account.")
         self.thread_warning_label.setProperty("role", "warning")
         self.thread_warning_label.setWordWrap(True)
         self.thread_warning_label.setVisible(saved_unlocked)
@@ -1455,12 +1267,10 @@ class PickerScreen(QWidget):
             self.timeout_spinner.setValue(60)
         self.timeout_spinner.valueChanged.connect(lambda v: config_mod.remember_setting_force("verify_timeout", v))
         self.timeout_spinner.setSuffix(" s")
-        self.timeout_spinner.setStyleSheet(self._dark_input_style)
         self.timeout_spinner.setFixedWidth(84)
         self.timeout_spinner.setToolTip("How long to wait for MangaDot to confirm each upload")
 
         self.skip_verify_cb = QCheckBox("Skip verification")
-        self.skip_verify_cb.setStyleSheet(self._compact_checkbox_style())
         self.skip_verify_cb.setToolTip(
             "Mark each file done as soon as it finishes uploading, without polling MangaDot "
             "to confirm it landed under the right chapter/group. Faster and avoids "
@@ -1562,8 +1372,7 @@ class PickerScreen(QWidget):
         # ---- Footer: always visible under the scrolling page ----
         self.footer = FooterBar("Next: check the chapter list and the group credit.")
         footer = self.footer
-        self.continue_btn = action_button("  Continue", "primary", "forward")
-        self.continue_btn.setLayoutDirection(Qt.RightToLeft)      # arrow after the text
+        self.continue_btn = continue_button()      # arrow after the text
         self.continue_btn.setMinimumWidth(150)
         self.continue_btn.setEnabled(False)
         self.continue_btn.clicked.connect(self._on_continue)
@@ -1632,48 +1441,6 @@ class PickerScreen(QWidget):
         self.timeout_spinner.setEnabled(not checked)
         config_mod.remember_setting_force("skip_verification", bool(checked))
 
-    def _compact_checkbox_style(self) -> str:
-        """Smaller indicator box + smaller, dimmer, two-line label text
-        than the shared _dark_input_style checkboxes. Used for the two
-        secondary opt-in toggles crammed into row1 (thread unlock, skip
-        verification) - at full single-line size that row was wide
-        enough to push "Skip verification" past the right edge of the
-        window (see screenshot). Labels are passed as "Word1\\nWord2"
-        (see the two QCheckBox(...) calls above) and stacked here rather
-        than left on one line, since a single-line shrink alone wasn't
-        enough width savings - two short lines is a much narrower
-        footprint than one long line even at a smaller font. These are
-        advanced/occasional-use options, not primary controls, so
-        visually receding them is also the more honest hierarchy - the
-        main knobs (type, language, threads, timeout) stay full size."""
-        return f"""
-            QCheckBox {{
-                spacing: 8px;
-                color: {Color.TEXT_SECONDARY};
-                background: transparent;
-                font-size: 12px;
-            }}
-            QCheckBox:disabled {{
-                color: {Color.TEXT_DISABLED};
-            }}
-            QCheckBox::indicator {{
-                background-color: {theme.INPUT_BG};
-                border: 1px solid {Color.ACCENT_SOFT_BORDER};
-                border-radius: 4px;
-                width: 15px;
-                height: 15px;
-            }}
-            QCheckBox::indicator:checked {{
-                background-color: {Color.ACCENT};
-                border: 1px solid {Color.ACCENT};
-                image: url("{theme.ASSETS.as_posix()}/check.svg");
-            }}
-            QCheckBox::indicator:disabled {{
-                background-color: {theme.GLASS_PANEL};
-                border-color: {Color.BORDER};
-            }}
-        """
-
     def _current_lang_code(self) -> str:
         current_idx = self.lang_combo.currentIndex()
         if current_idx >= 0 and self.lang_combo.itemText(current_idx) == self.lang_combo.currentText():
@@ -1739,10 +1506,8 @@ class PickerScreen(QWidget):
         if not hasattr(self, "folder_card"):
             return
         if active:
-            r, g, b = theme._hex_to_rgb(Color.ACCENT)
             self.folder_card.setStyleSheet(
-                f"QFrame#folderCard {{ background-color: rgba({r}, {g}, {b}, 28); "
-                f"border: 1.5px dashed {Color.ACCENT}; border-radius: {theme.RADIUS_LG}px; }}"
+                f"QFrame#folderCard {{ background-color: {theme.accent_rgba(48)}; border: 1px solid {Color.ACCENT}; border-radius: {theme.RADIUS_LG}px; }}"
             )
         else:
             self.folder_card.setStyleSheet("")
@@ -2204,7 +1969,7 @@ class PickerScreen(QWidget):
         if not self.session:
             return
         dialog = _CreateFromMangaBakaDialog(
-            self.session, self._dark_input_style,
+            self.session,
             prefill_query=self.search_input.text(), parent=self
         )
         accepted = dialog.exec()

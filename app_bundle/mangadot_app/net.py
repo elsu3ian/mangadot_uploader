@@ -1074,16 +1074,9 @@ def fetch_profile_stats(session, username=None):
         "series": stats.get("series", profile.get("series", 0)),
         "tracked": stats.get("tracked", profile.get("tracked") or profile.get("manga_tracked", 0)),
         "read_here": stats.get("read_here", profile.get("read_here") or profile.get("chapters_read", 0)),
-        "chapters": stats.get("chapters", profile.get("chapters", 0)),
         "followers": stats.get("followers", profile.get("followers", 0)),
         "following": stats.get("following", profile.get("following", 0)),
-        # Kept for backward compatibility with anything still reading the
-        # old shape - the current site header no longer exposes these, so
-        # they'll stay 0 unless a future page brings them back.
-        "manga_tracked": stats.get("tracked") or profile.get("manga_tracked") or 0,
-        "chapters_read": stats.get("read_here") or profile.get("chapters_read", 0),
-        "manga_completed": stats.get("completed") or profile.get("manga_completed", 0),
-        "tracked_count": stats.get("tracked") or profile.get("tracked_count") or 0,
+        "completed": stats.get("completed") or profile.get("manga_completed", 0),
         "streak": stats.get("streak") or profile.get("streak", 0),
     }
 

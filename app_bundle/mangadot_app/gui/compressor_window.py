@@ -245,7 +245,7 @@ class _Pages(QWidget):
         bar.setObjectName("pageBar")
         bar.setStyleSheet(
             f"QFrame#pageBar {{ background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px; }}"
-            f"QPushButton {{ border: none; border-radius: 7px; background: transparent; color: {Color.TEXT_SECONDARY}; "
+            f"QPushButton {{ border: none; border-radius: 8px; background: transparent; color: {Color.TEXT_SECONDARY}; "
             f"font-size: 12px; font-weight: 600; padding: 6px 2px; }}"
             f"QPushButton:hover {{ color: {Color.TEXT_PRIMARY}; background-color: {theme.GLASS_BG}; }}"
             f"QPushButton:focus {{ border: 1px solid {theme.accent_rgba(140)}; }}"
@@ -408,7 +408,6 @@ class CompressorWindow(QWidget):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
-        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(_THUMB + 14)
         self.table.setIconSize(QSize(_THUMB, _THUMB))
@@ -479,13 +478,14 @@ class CompressorWindow(QWidget):
             tile.setCheckable(True)
             tile.setCursor(Qt.PointingHandCursor)
             tile.setToolTip(hint)
-            tile.setIcon(glyph_icon(glyph, Color.ACCENT, 16))
+            tile.setIcon(glyph_icon(glyph, Color.ACCENT, 16, 5))
+            tile.setIconSize(QSize(21, 16))
             tile.setMinimumHeight(40)
             tile.setStyleSheet(
                 f"QPushButton {{ text-align: left; padding: 6px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; "
-                f"color: {Color.TEXT_SECONDARY}; background-color: {theme.INPUT_BG}; border: 1px solid {theme.GLASS_BORDER}; }}"
-                f"QPushButton:hover {{ border-color: {theme.accent_rgba(140)}; }}"
-                f"QPushButton:checked {{ color: {Color.TEXT_PRIMARY}; background-color: {theme.accent_rgba(40)}; "
+                f"color: {Color.TEXT_SECONDARY}; background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; }}"
+                f"QPushButton:hover {{ border-color: {theme.accent_rgba(150)}; background-color: {theme.accent_rgba(18)}; }}"
+                f"QPushButton:checked {{ color: {Color.TEXT_PRIMARY}; background-color: {theme.accent_rgba(26)}; "
                 f"border: 1px solid {Color.ACCENT}; }}")
             self.mode_group.addButton(tile, i)
             self._mode_buttons[value] = tile
@@ -496,10 +496,10 @@ class CompressorWindow(QWidget):
 
     def _build_options(self):
         content = QFrame()
-        content.setProperty("glass", "true")
+        content.setProperty("section", "side")
         content.setFixedWidth(356)
         panel = QVBoxLayout(content)
-        panel.setContentsMargins(12, 12, 12, 12)
+        panel.setContentsMargins(16, 0, 0, 0)
         panel.setSpacing(7)
         self.pages = _Pages(_PAGES)
         panel.addWidget(self.pages, 1)
@@ -1257,7 +1257,6 @@ def open_compressor(files=()):
         window = None
     if window is None:
         window = app._compressor_window = CompressorWindow()
-        window.setStyleSheet(theme.dark_input_style())
     window.add_paths(files)
     window.showNormal()
     window.raise_()

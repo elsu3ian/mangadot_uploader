@@ -455,6 +455,10 @@ def remember_proxy_use(used):
     _update_prefs(update_proxy_in_use=bool(used))
 
 
+def proxy_was_used() -> bool:
+    return config_mod.load_config().get("update_proxy_in_use") is True
+
+
 def may_check_before_settings() -> bool:
     return config_mod.load_config().get("update_proxy_in_use") is False
 

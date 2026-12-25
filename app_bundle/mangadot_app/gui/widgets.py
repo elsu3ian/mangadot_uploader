@@ -6,59 +6,24 @@ identically instead of each screen inventing its own slightly
 different version.
 """
 import html
-import logging
 import os
-import threading
-import shiboken6
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QUrl, QObject, QByteArray, QSize, QBuffer, QPointF, QPoint
-from PySide6.QtGui import (QColor, QPainter, QPixmap, QIcon, QMovie, QPainterPath, QLinearGradient,
-                           QRadialGradient)
+from PySide6.QtCore import Qt, Signal, QByteArray, QSize, QPointF, QPoint
+from PySide6.QtGui import (QColor, QPainter, QPixmap, QIcon, QLinearGradient, QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtCore import QEvent, QRect
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QCursor, QFont, QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QFrame,
-    QGraphicsDropShadowEffect, QSizePolicy, QToolButton, QBoxLayout, QGroupBox,
-    QScrollArea, QMessageBox, QLayout, QStyle
+    QSizePolicy, QToolButton, QBoxLayout, QGroupBox,
+    QMessageBox, QLayout, QStyle
 )
 
-from . import glass, theme, thread_is_running, workers
+from . import glass, theme
 from .theme import Color
-from .. import net
-from .. import image_cache
-
-_GLOSSY_CYAN_BUTTON_STYLE = """
-QPushButton {
-    color: #eafffb;
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(103, 232, 249, 70), stop:1 rgba(103, 232, 249, 30));
-    border: 1px solid rgba(103, 232, 249, 120);
-    border-top: 1px solid rgba(190, 248, 255, 160);
-    border-radius: 10px;
-    font-weight: 600;
-    font-size: 13px;
-    padding: 6px 18px;
-}
-QPushButton:hover {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(103, 232, 249, 95), stop:1 rgba(103, 232, 249, 50));
-    border: 1px solid rgba(103, 232, 249, 180);
-    border-top: 1px solid rgba(210, 252, 255, 200);
-}
-QPushButton:pressed {
-    background-color: rgba(103, 232, 249, 85);
-    border: 1px solid rgba(103, 232, 249, 190);
-}
-QPushButton:disabled {
-    color: rgba(234, 255, 251, 90);
-    background-color: rgba(103, 232, 249, 14);
-    border: 1px solid rgba(103, 232, 249, 40);
-}
-"""
 
 
 class DialogSafeLineEdit(QLineEdit):
@@ -86,58 +51,6 @@ class DialogSafeLineEdit(QLineEdit):
             event.accept()
 
 
-def apply_glass_cyan_button(button):
-    r, g, b = theme._hex_to_rgb(Color.ACCENT)
-    hr, hg, hb = theme._hex_to_rgb(Color.ACCENT_HOVER)
-    light = theme.is_light_theme()
-    button.setStyleSheet(f"""
-QPushButton {{
-    color: {theme.PRIMARY_TEXT};
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba({r}, {g}, {b}, {225 if light else 70}), stop:1 rgba({r}, {g}, {b}, {195 if light else 30}));
-    border: 1px solid rgba({r}, {g}, {b}, {245 if light else 120});
-    border-top: 1px solid rgba({min(255, hr + 40)}, {min(255, hg + 40)}, {min(255, hb + 40)}, {200 if light else 160});
-    border-radius: 10px;
-    font-weight: 600;
-    font-size: 13px;
-    padding: 6px 18px;
-}}
-QPushButton:hover {{
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba({hr}, {hg}, {hb}, {245 if light else 95}), stop:1 rgba({hr}, {hg}, {hb}, {215 if light else 50}));
-    border: 1px solid rgba({hr}, {hg}, {hb}, {255 if light else 180});
-    border-top: 1px solid rgba({min(255, hr + 55)}, {min(255, hg + 55)}, {min(255, hb + 55)}, {230 if light else 200});
-}}
-QPushButton:pressed {{
-    background-color: rgba({r}, {g}, {b}, {210 if light else 85});
-    border: 1px solid rgba({r}, {g}, {b}, {255 if light else 190});
-}}
-QPushButton:disabled {{
-    color: {"rgba(255, 255, 255, 175)" if light else "rgba(234, 255, 251, 90)"};
-    background-color: rgba({r}, {g}, {b}, {70 if light else 14});
-    border: 1px solid rgba({r}, {g}, {b}, {90 if light else 40});
-}}
-""")
-    glow = QGraphicsDropShadowEffect(button)
-    glow.setBlurRadius(24)
-    glow.setOffset(0, 0)
-    glow.setColor(theme.accent_qcolor(130))
-    button.setGraphicsEffect(glow)
-
-    def _sync_glow(enabled, _glow=glow):
-        _glow.setColor(theme.accent_qcolor(130 if enabled else 25))
-
-    original_set_enabled = button.setEnabled
-
-    def _set_enabled(enabled, _orig=original_set_enabled):
-        _orig(enabled)
-        _sync_glow(enabled)
-
-    button.setEnabled = _set_enabled
-    _sync_glow(button.isEnabled())
-    return button
-
-
 # ==============================================================================
 # Icons from the Windows icon font (Segoe Fluent Icons on Windows 11, Segoe MDL2
 # Assets on Windows 10 - same code points). No image files; on a computer
@@ -153,8 +66,9 @@ GLYPHS = {
     "globe": "\uE774", "sync": "\uE895", "pause": "\uE769", "play": "\uE768", "stop": "\uE71A",
     "delete": "\uE74D", "filter": "\uE71C", "sort": "\uE8CB", "clock": "\uE823", "error": "\uE783",
     "tag": "\uE8EC", "book": "\uE82D", "image": "\uEB9F", "save": "\uE74E", "copy": "\uE8C8",
-    "cancel": "\uE711", "lightning": "\uE945", "bell": "\uEA8F", "calendar": "\uE787",
+    "cancel": "\uE711", "lightning": "\uE945", "bell": "\uEA8F", "calendar": "\uE787", "home": "\uE80F",
 }
+_LOGO = Path(__file__).resolve().parent.parent / "assets" / "mangadotnet-purple.svg"
 _ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 _icon_family = None
 _glyph_icon_cache = {}
@@ -177,22 +91,23 @@ def glyph_font(pixel_size):
     return f
 
 
-def glyph_icon(name, color=Color.TEXT_SECONDARY, size=16):
-    """A crisp QIcon drawn from the icon font (an empty QIcon without the font)."""
-    key = (name, color, size)
+def glyph_icon(name, color=Color.TEXT_SECONDARY, size=16, gap=0):
+    """A crisp QIcon drawn from the icon font (an empty QIcon without the font), with `gap`
+    empty pixels after it (before it when negative)."""
+    key = (name, color, size, gap)
     if key in _glyph_icon_cache:
         return _glyph_icon_cache[key]
     ic = QIcon()
     ch = GLYPHS.get(name)
     if ch and icon_family():
         scale = 2
-        pm = QPixmap(size * scale, size * scale)
+        pm = QPixmap((size + abs(gap)) * scale, size * scale)
         pm.fill(Qt.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.TextAntialiasing)
         painter.setFont(glyph_font(int(size * scale * 0.86)))
         painter.setPen(QColor(color))
-        painter.drawText(QRect(0, 0, size * scale, size * scale), Qt.AlignCenter, ch)
+        painter.drawText(QRect(max(0, -gap) * scale, 0, size * scale, size * scale), Qt.AlignCenter, ch)
         painter.end()
         pm.setDevicePixelRatio(scale)
         ic = QIcon(pm)
@@ -261,16 +176,21 @@ def glyph_label(name, color=Color.TEXT_SECONDARY, pixel_size=18):
     return lb
 
 
-def glyph_tile(name, color=None, pixel_size=20, size=40, round_=False):
-    """An icon in a small tinted glass tile (a circle when round_)."""
-    fg = color or Color.ACCENT
-    lb = glyph_label(name, fg, pixel_size)
-    lb.setFixedSize(size, size)
-    radius = size // 2 if round_ else max(8, size // 4)
-    lb.setStyleSheet(_glyph_css(fg, pixel_size) +
-                     f" border-radius: {radius}px; border: 1px solid {theme.accent_rgba(75)};"
-                     f" background-color: {theme.accent_rgba(22)};")
-    return lb
+class GlyphTile(QLabel):
+    """An icon on a softly tinted, rounded square. `color` is the name of a Color of the theme."""
+
+    def __init__(self, name, color="ACCENT", pixel_size=20, size=40, parent=None):
+        super().__init__(GLYPHS.get(name, "") if icon_family() else "", parent)
+        self._color, self._pixel_size = color, pixel_size
+        self.setAlignment(Qt.AlignCenter)
+        self.setFixedSize(size, size)
+        self.apply_theme_colors()
+
+    def apply_theme_colors(self):
+        color = getattr(Color, self._color)
+        r, g, b = theme._hex_to_rgb(color)
+        self.setStyleSheet(_glyph_css(color, self._pixel_size) + " border: none;"
+                           f" border-radius: {max(9, self.width() * 12 // 46)}px; background-color: rgba({r}, {g}, {b}, 34);")
 
 
 class _ActionButton(QPushButton):
@@ -279,41 +199,16 @@ class _ActionButton(QPushButton):
     _glyph = None
 
     def set_glyph(self, name, variant):
-        icon = glyph_icon(name, _button_icon_color(variant), 16)
+        gap = 0 if not self.text() else 4 if self.layoutDirection() == Qt.LeftToRight else -6
+        icon = glyph_icon(name, _button_icon_color(variant), 16, gap)
         if not icon.isNull():
             self.setIcon(icon)
-            self.setIconSize(QSize(16, 16))
+            self.setIconSize(QSize(16 + abs(gap), 16))
             self._glyph = name, variant, self.icon().cacheKey()
 
     def apply_theme_colors(self):
         if self._glyph and self.icon().cacheKey() == self._glyph[2]:
             self.set_glyph(*self._glyph[:2])
-
-
-class GlowButton(_ActionButton):
-    """Glossy primary button with a soft theme-tinted glow that dims while disabled
-    (follows the enabled state through changeEvent, no setEnabled patching)."""
-
-    def __init__(self, text="", parent=None):
-        super().__init__(text, parent)
-        self._glow = QGraphicsDropShadowEffect(self)
-        self._glow.setBlurRadius(22)
-        self._glow.setOffset(0, 0)
-        self.setGraphicsEffect(self._glow)
-        self._sync_glow()
-
-    def _sync_glow(self):
-        alpha = (150 if theme.is_light_theme() else 120) if self.isEnabled() else 0
-        self._glow.setColor(theme.accent_qcolor(alpha))
-
-    def apply_theme_colors(self):
-        super().apply_theme_colors()
-        self._sync_glow()
-
-    def changeEvent(self, event):
-        if event.type() == QEvent.EnabledChange:
-            self._sync_glow()
-        super().changeEvent(event)
 
 
 def _button_icon_color(variant):
@@ -327,9 +222,9 @@ def _button_icon_color(variant):
 
 
 def action_button(text, variant="secondary", glyph=None, tooltip=""):
-    """The one button system: variant 'primary' (glowing accent), 'secondary'
-    (glass), 'danger' (red glass) or 'flat' (text only); optional icon glyph."""
-    b = GlowButton(text) if variant == "primary" else _ActionButton(text)
+    """The one button system: variant 'primary' (accent), 'secondary', 'danger' (red)
+    or 'flat' (text only); optional icon glyph."""
+    b = _ActionButton(text)
     if variant != "secondary":
         b.setProperty("variant", variant)
     if glyph:
@@ -342,9 +237,10 @@ def action_button(text, variant="secondary", glyph=None, tooltip=""):
 
 
 def continue_button(text="Continue", glyph="forward"):
-    """The primary 'next step' button: glowing, with the arrow after the text."""
-    b = action_button("  " + text, "primary", glyph)
+    """The primary 'next step' button, with the arrow after the text."""
+    b = action_button(text, "primary")
     b.setLayoutDirection(Qt.RightToLeft)
+    b.set_glyph(glyph, "primary")
     b.setMinimumWidth(140)
     return b
 
@@ -354,16 +250,16 @@ def back_button(text="Back"):
 
 
 def choice_tile(text, glyph=None, subtitle=None):
-    """A radio button drawn as a selectable glass tile (QSS: QRadioButton[tile])."""
+    """A radio button drawn as a selectable card (QSS: QRadioButton[tile])."""
     from PySide6.QtWidgets import QRadioButton
     rb = QRadioButton(text if not subtitle else f"{text}\n{subtitle}")
     rb.setProperty("tile", "true")
     rb.setCursor(Qt.PointingHandCursor)
     if glyph:
-        ic = glyph_icon(glyph, Color.ACCENT, 18)
+        ic = glyph_icon(glyph, Color.ACCENT, 18, 8)
         if not ic.isNull():
             rb.setIcon(ic)
-            rb.setIconSize(QSize(18, 18))
+            rb.setIconSize(QSize(26, 18))
     rb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
     return rb
 
@@ -374,8 +270,25 @@ _HEADING_GLYPHS = (("sign in", "person"), ("before we start", "settings"), ("cre
                    ("choose", "select_all"), ("select", "select_all"))
 
 
+class BrandLogo(QSvgWidget):
+    """The MangaDot logo. Its white letters are dark in a light theme."""
+
+    def __init__(self, height):
+        super().__init__()
+        self.setStyleSheet("background: transparent;")
+        self.apply_theme_colors()
+        size = self.renderer().defaultSize()
+        self.setFixedSize(min(round(size.width() * height / max(1, size.height())), 160), height)
+
+    def apply_theme_colors(self):
+        picture = _LOGO.read_bytes()
+        if theme.is_light_theme():
+            picture = picture.replace(b'fill="white"', f'fill="{Color.TEXT_BRIGHT}"'.encode())
+        self.load(QByteArray(picture))
+
+
 def heading(text, subtitle=None, parent=None, glyph=None):
-    """A page header: a glowing icon tile, the title, and an optional muted
+    """A page header: an icon tile, the title, and an optional muted
     subtitle. The glyph is picked from the title's words when not given."""
     wrap = QWidget(parent)
     layout = QHBoxLayout(wrap)
@@ -383,7 +296,7 @@ def heading(text, subtitle=None, parent=None, glyph=None):
     layout.setSpacing(14)
 
     # title first: callers use wrap.findChild(QLabel) to reach the title label
-    title = QLabel(text)
+    title = QLabel(text, wrap)
     title.setProperty("role", "heading")
     title.setWordWrap(True)
     sub = None
@@ -396,19 +309,7 @@ def heading(text, subtitle=None, parent=None, glyph=None):
         low = (text or "").lower()
         glyph = next((g for key, g in _HEADING_GLYPHS if key in low), "upload")
     if icon_family():
-        tile = QFrame()
-        tile.setFixedSize(44, 44)
-        sr, sg, sb, _sa = theme.GLOW_SECONDARY
-        light = theme.is_light_theme()
-        tile.setStyleSheet(
-            f"QFrame {{ border-radius: 12px; border: 1px solid {theme.accent_rgba(180 if light else 90)};"
-            " background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
-            f" stop:0 {theme.accent_rgba(220 if light else 60)}, stop:1 rgba({sr}, {sg}, {sb}, {130 if light else 34})); }}"
-        )
-        tl = QVBoxLayout(tile)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(glyph_label(glyph, theme.PRIMARY_TEXT, 20))
-        layout.addWidget(tile, 0, Qt.AlignTop)
+        layout.addWidget(GlyphTile(glyph, pixel_size=22, size=44), 0, Qt.AlignTop)
 
     col = QVBoxLayout()
     col.setSpacing(2)
@@ -419,9 +320,16 @@ def heading(text, subtitle=None, parent=None, glyph=None):
     return wrap
 
 
+def align_headers(table, left=(), right=()):
+    """Puts the titles of these columns over their text, instead of in the middle."""
+    for columns, side in ((left, Qt.AlignLeft), (right, Qt.AlignRight)):
+        for col in columns:
+            table.horizontalHeaderItem(col).setTextAlignment(side | Qt.AlignVCenter)
+
+
 def section_label(text, parent=None):
-    """Small caps-style section label, e.g. 'NETWORK & DEBUGGING'."""
-    lbl = QLabel(text.upper(), parent)
+    """The title of a part of a card or dialog."""
+    lbl = QLabel(text, parent)
     lbl.setProperty("role", "section")
     return lbl
 
@@ -434,21 +342,13 @@ def hint_label(text, parent=None):
 
 
 class Card(QFrame):
-    """A softly elevated container used to group related controls."""
+    """Groups related controls right on the page background, without a box."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setProperty("card", "true")
         self._layout = QVBoxLayout(self)
-        
-        # Increased internal padding to match the softer, borderless aesthetic
-        self._layout.setContentsMargins(24, 20, 24, 20) 
+        self._layout.setContentsMargins(0, 4, 0, 4)
         self._layout.setSpacing(12)
-
-        # Glass look comes from QFrame[card="true"] in theme.stylesheet() (translucent
-        # fill + hairline border with a brighter top edge). No drop shadow: a shadow
-        # effect re-renders everything inside the card through a pixmap on every
-        # repaint, which blurs text on scaled screens and costs time on busy tables.
 
     def layout(self):
         return self._layout
@@ -527,14 +427,13 @@ class StatusPill(QLabel):
 
     @classmethod
     def _style_for(cls, kind):
-        light = theme.is_light_theme()
         styles = {
-            "neutral": (Color.BG_HOVER, Color.TEXT_SECONDARY, Color.BORDER),
-            "info":    (Color.ACCENT_SOFT, Color.ACCENT, Color.ACCENT_SOFT_BORDER),
-            "success": (Color.SUCCESS_SOFT, Color.SUCCESS, "#86efac" if light else "#215c3c"),
-            "warning": (Color.WARNING_SOFT, Color.WARNING, "#fcd34d" if light else "#5c4a1a"),
-            "danger":  (Color.DANGER_SOFT, Color.DANGER, "#fca5a5" if light else "#5c2c2c"),
-            "violet":  (Color.VIOLET_SOFT, Color.VIOLET, Color.VIOLET_SOFT_BORDER),
+            "neutral": (Color.BG_HOVER, Color.TEXT_SECONDARY),
+            "info":    (Color.ACCENT_SOFT, Color.ACCENT),
+            "success": (Color.SUCCESS_SOFT, Color.SUCCESS),
+            "warning": (Color.WARNING_SOFT, Color.WARNING),
+            "danger":  (Color.DANGER_SOFT, Color.DANGER),
+            "violet":  (Color.VIOLET_SOFT, Color.VIOLET),
         }
         return styles.get(kind, styles["neutral"])
 
@@ -546,6 +445,7 @@ class StatusPill(QLabel):
         super().__init__(parent)
         self.setAlignment(Qt.AlignCenter)
         self.setTextFormat(Qt.RichText)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self._kind = kind
         self._full_text = text
         self._detail = ""
@@ -605,10 +505,10 @@ class StatusPill(QLabel):
         return self._detail
 
     def _apply(self, kind):
-        bg, fg, border = self._style_for(kind)
+        bg, fg = self._style_for(kind)
         self.setStyleSheet(
-            f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
-            f"border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
+            f"background-color: {bg}; color: {fg}; border: none; "
+            f"border-radius: 9px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
         )
 
     def set_kind(self, kind, text=None, detail=None):
@@ -659,56 +559,30 @@ class StepBadge(QLabel):
     def set_state(self, state):
         # state: 'upcoming' | 'current' | 'done'
         self._state = state
-        light = theme.is_light_theme()
         if state == "done":
-            done_bg = "rgba(22, 163, 74, 34)" if light else "rgba(74, 222, 128, 40)"
-            done_fg = "#166534" if light else "#c9f7da"
-            done_bdr = "rgba(22, 163, 74, 150)" if light else "rgba(74, 222, 128, 150)"
-            self.setStyleSheet(
-                f"background-color: {done_bg}; color: {done_fg}; "
-                f"border: 1px solid {done_bdr}; border-radius: 12px; "
-                "font-weight: 700; font-size: 11px;"
-            )
-            self.setText("\u2713")
+            r, g, b = theme._hex_to_rgb(Color.SUCCESS)
+            bg, fg = f"rgba({r}, {g}, {b}, 38)", Color.SUCCESS
         elif state == "current":
-            r, g, b = theme._hex_to_rgb(Color.ACCENT)
-            hr, hg, hb = theme._hex_to_rgb(Color.ACCENT_HOVER)
-            self.setStyleSheet(
-                "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
-                f"stop:0 rgba({r}, {g}, {b}, {235 if light else 120}), stop:1 rgba({r}, {g}, {b}, {195 if light else 55})); "
-                f"color: {theme.PRIMARY_TEXT}; border: 1px solid rgba({min(255, hr + 40)}, {min(255, hg + 40)}, {min(255, hb + 40)}, 200); border-radius: 12px; "
-                "font-weight: 700; font-size: 11px;"
-            )
-            self.setText(str(self.number))
+            bg, fg = Color.ACCENT, Color.TEXT_ON_ACCENT
         else:
-            self.setStyleSheet(
-                f"background-color: {theme.GLASS_BG}; color: {Color.TEXT_MUTED}; "
-                f"border: 1px solid {theme.GLASS_BORDER}; border-radius: 12px; "
-                f"font-weight: 700; font-size: 11px;"
-            )
-            self.setText(str(self.number))
-        glow = self.graphicsEffect()
-        if state == "current":
-            if glow is None:
-                glow = QGraphicsDropShadowEffect(self)
-                glow.setBlurRadius(18)
-                glow.setOffset(0, 0)
-                self.setGraphicsEffect(glow)
-            glow.setColor(theme.accent_qcolor(150))
-        elif glow is not None:
-            glow.setColor(QColor(0, 0, 0, 0))
+            bg, fg = theme.GLASS_BG_HOVER, Color.TEXT_MUTED
+        self.setStyleSheet(f"background-color: {bg}; color: {fg}; border: none; border-radius: 12px;"
+                           " font-weight: 700; font-size: 11px;")
+        self.setText("\u2713" if state == "done" else str(self.number))
 
 
 class StepStrip(QFrame):
     """The window's left sidebar: MangaDot logo, the upload steps as a vertical
-    stepper (done = green check, current = glowing cyan, upcoming = muted),
+    stepper (done = green check, current = accent, upcoming = muted),
     and a footer with Upload History and the signed-in account.
 
     API kept from the old top strip: set_current(index), setVisible().
-    history_requested and whats_new_requested come from the footer's buttons."""
+    The other signals come from its buttons."""
     STEPS = ["Sign in", "Manga", "Attribution", "Review", "Upload", "Done"]
     HINTS = ["Your MangaDot account", "Folder and series", "Group or scanlator", "Titles and numbers",
              "Sending chapters", "Summary"]
+    home_requested = Signal()
+    settings_requested = Signal()
     history_requested = Signal()
     whats_new_requested = Signal()
     WIDE, COMPACT = 236, 72
@@ -722,27 +596,22 @@ class StepStrip(QFrame):
         outer.setContentsMargins(14, 18, 14, 14)
         outer.setSpacing(4)
 
-        logo = Path(__file__).resolve().parent.parent / "assets" / "mangadotnet-purple.svg"
         self._brand = QWidget()
         brow = QHBoxLayout(self._brand)
         brow.setContentsMargins(6, 0, 0, 0)
-        if logo.is_file():
-            brand = QSvgWidget(str(logo))
-            size = brand.renderer().defaultSize()
-            h = 26
-            w = int(size.width() * h / size.height()) if size.height() > 0 else 130
-            brand.setFixedSize(min(w, 160), h)
-            brand.setStyleSheet("background: transparent;")
-            brow.addWidget(brand)
+        brow.addWidget(BrandLogo(26))
         brow.addStretch(1)
         outer.addWidget(self._brand)
-        self._brand_sub = QLabel("UPLOADER")
-        self._brand_sub.setProperty("role", "section")
+        self._brand_sub = QLabel("Uploader")
+        self._brand_sub.setProperty("role", "hint")
         self._brand_sub.setContentsMargins(8, 2, 0, 14)
         outer.addWidget(self._brand_sub)
+        self.home_button = self._footer_button("Start page", "home", "Back to the start page. Your upload stays as it is.")
+        self.home_button.clicked.connect(self.home_requested)
+        outer.addWidget(self.home_button)
+        outer.addSpacing(6)
 
         self._badges = []
-        self._connectors = []
         self._rows = []
         for i, name in enumerate(self.STEPS):
             row = QFrame()
@@ -765,16 +634,12 @@ class StepStrip(QFrame):
             self._badges.append((badge, label))
             self._rows.append((row, label, hint))
             if i < len(self.STEPS) - 1:
-                conn = QFrame()
-                conn.setFixedSize(2, 10)
-                holder = QHBoxLayout()
-                holder.setContentsMargins(31, 0, 0, 0)
-                holder.addWidget(conn)
-                holder.addStretch(1)
-                outer.addLayout(holder)
-                self._connectors.append(conn)
+                outer.addSpacing(10)
         outer.addStretch(1)
 
+        self.settings_button = self._footer_button("Settings", "settings", "Settings (Ctrl+,)")
+        self.settings_button.clicked.connect(self.settings_requested)
+        outer.addWidget(self.settings_button)
         self.whats_new_button = self._footer_button("What's new", "info", "The newest release and the changelog")
         self.whats_new_button.clicked.connect(self.whats_new_requested)
         outer.addWidget(self.whats_new_button)
@@ -797,11 +662,9 @@ class StepStrip(QFrame):
         self._history_row.addWidget(self.due_badge, 0, Qt.AlignVCenter)
         outer.addLayout(self._history_row)
 
+        self._account_warn = False
         self.account = QLabel("")
         self.account.setWordWrap(True)
-        self.account.setStyleSheet(
-            f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px;"
-            f" padding: 8px 10px; color: {Color.TEXT_SECONDARY}; font-size: 12px;")
         self.account.hide()
         outer.addWidget(self.account)
         self.set_current(0)
@@ -812,29 +675,26 @@ class StepStrip(QFrame):
         button.setProperty("variant", "flat")
         button.setCursor(Qt.PointingHandCursor)
         button.setToolTip(tooltip)
-        ic = glyph_icon(glyph, Color.TEXT_SECONDARY, 16)
+        ic = glyph_icon(glyph, Color.TEXT_SECONDARY, 16, 6)
         if not ic.isNull():
             button.setIcon(ic)
+            button.setIconSize(QSize(22, 16))
         button.setStyleSheet("text-align: left; padding-left: 12px;")
         return button
 
     def apply_theme_colors(self):
         self.set_current(getattr(self, "_current_index", 0))
-        if hasattr(self, "account"):
-            color = Color.WARNING if getattr(self, "_account_warn", False) else Color.TEXT_SECONDARY
-            self.account.setStyleSheet(
-                f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px;"
-                f" padding: 8px 10px; color: {color}; font-size: 12px;"
-            )
+        self._style_account()
+
+    def _style_account(self):
+        self.account.setStyleSheet(
+            f"background: transparent; padding: 9px 12px; color: {Color.WARNING if self._account_warn else Color.TEXT_SECONDARY}; font-size: 12px;")
 
     def set_account(self, text, warn=False):
-        """Who is signed in (or 'Dry run - nothing is uploaded'), under the steps."""
+        """Who is signed in (or 'Preview: nothing is uploaded'), under the steps."""
         self._account_warn = bool(warn)
         self.account.setText(text)
-        color = Color.WARNING if warn else Color.TEXT_SECONDARY
-        self.account.setStyleSheet(
-            f"background-color: {theme.GLASS_BG}; border: 1px solid {theme.GLASS_BORDER}; border-radius: 10px;"
-            f" padding: 8px 10px; color: {color}; font-size: 12px;")
+        self._style_account()
         self.account.setVisible(bool(text) and not self.compact)
 
     def set_due_count(self, count):
@@ -854,10 +714,11 @@ class StepStrip(QFrame):
         for row, label, hint in self._rows:
             label.setVisible(not compact)
             hint.setVisible(not compact)
-        for button, text in ((self.whats_new_button, "What's new"), (self.history_button, "My uploads")):
+        for button, text in ((self.home_button, "Start page"), (self.settings_button, "Settings"),
+                             (self.whats_new_button, "What's new"), (self.history_button, "My uploads")):
             button.setText("" if compact else text)
             button.setStyleSheet(
-                "text-align: center; padding: 4px;" if compact else "text-align: left; padding-left: 12px;"
+                "text-align: center; padding: 4px 0 4px 6px;" if compact else "text-align: left; padding-left: 12px;"
             )
         self._history_row.setSpacing(2 if compact else 4)
         self.due_badge.setStyleSheet(
@@ -869,7 +730,6 @@ class StepStrip(QFrame):
 
     def set_current(self, index):
         self._current_index = index
-        light = theme.is_light_theme()
         for i, (badge, label) in enumerate(self._badges):
             row = self._rows[i][0]
             if i < index:
@@ -881,20 +741,12 @@ class StepStrip(QFrame):
                 badge.set_state("current")
                 label.setStyleSheet(f"color: {Color.TEXT_BRIGHT}; font-size: 13px; font-weight: 700;"
                                     " background: transparent;")
-                row.setStyleSheet(
-                    f"QFrame#stepRow {{ border-radius: 12px; border: 1px solid {theme.accent_rgba(120 if light else 90)};"
-                    " background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
-                    f" stop:0 {theme.accent_rgba(45 if light else 55)}, stop:1 {theme.accent_rgba(10)}); }}"
-                )
+                row.setStyleSheet(f"QFrame#stepRow {{ border: none; border-radius: 12px; background-color: {theme.accent_rgba(34)}; }}")
             else:
                 badge.set_state("upcoming")
                 label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 13px; font-weight: 600;"
                                     " background: transparent;")
                 row.setStyleSheet("QFrame#stepRow { background: transparent; border: none; }")
-        for i, conn in enumerate(self._connectors):
-            done_conn = "rgba(22, 163, 74, 150)" if light else "rgba(74, 222, 128, 150)"
-            color = done_conn if i < index else theme.GLASS_BORDER
-            conn.setStyleSheet(f"background-color: {color}; border-radius: 1px;")
 
 
 class EmptyState(QWidget):
@@ -909,8 +761,8 @@ class EmptyState(QWidget):
 
         if icon in GLYPHS:
             if icon_family():
-                icon_lbl = glyph_tile(icon, Color.ACCENT, 26, 58, round_=True)
-                layout.addWidget(icon_lbl, 0, Qt.AlignHCenter)
+                layout.addWidget(GlyphTile(icon, pixel_size=26, size=56), 0, Qt.AlignHCenter)
+                layout.addSpacing(6)
         elif icon:
             icon_lbl = QLabel(icon)
             icon_lbl.setAlignment(Qt.AlignCenter)
@@ -920,13 +772,13 @@ class EmptyState(QWidget):
         self.title_label = QLabel(title)
         self.title_label.setAlignment(Qt.AlignCenter)
         self.title_label.setWordWrap(True)
-        self.title_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-weight: 600; font-size: 13px;")
+        self.title_label.setProperty("role", "section")
         layout.addWidget(self.title_label)
 
         self.subtitle_label = QLabel(subtitle)
         self.subtitle_label.setAlignment(Qt.AlignCenter)
         self.subtitle_label.setWordWrap(True)
-        self.subtitle_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px;")
+        self.subtitle_label.setProperty("role", "hint")
         self.subtitle_label.setVisible(bool(subtitle))
         layout.addWidget(self.subtitle_label)
 
@@ -937,11 +789,10 @@ class EmptyState(QWidget):
 
 
 class TitledCard(QGroupBox):
-    """A glass card with an accent caption (the look comes from QGroupBox in
-    theme.stylesheet(): translucent fill, hairline border, bright top edge)."""
+    """A part of a page with a title and a thin line above it (see QGroupBox in theme.stylesheet())."""
 
     def __init__(self, title, object_name, parent=None):
-        super().__init__(title.upper(), parent)
+        super().__init__(title, parent)
         self.setObjectName(object_name)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -1011,15 +862,15 @@ class ResponsiveRow(QWidget):
 
 
 class FooterBar(QFrame):
-    """The glass bar along the bottom of a screen: a muted note on the left,
+    """The row along the bottom of a screen, under a thin line: a muted note on the left,
     the screen's main buttons on the right."""
 
     def __init__(self, note="", parent=None):
         super().__init__(parent)
-        self.setProperty("glass", "true")
+        self.setProperty("section", "true")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._row = QHBoxLayout(self)
-        self._row.setContentsMargins(16, 8, 10, 8)
+        self._row.setContentsMargins(0, 10, 0, 2)
         self._row.setSpacing(10)
         self.note = QLabel(note)
         self.note.setProperty("role", "muted")
@@ -1102,15 +953,15 @@ class SegmentedToggle(QWidget):
             btn.setChecked(active)
             if active:
                 btn.setStyleSheet(
-                    f"QToolButton {{ background-color: {Color.ACCENT_SOFT}; "
-                    f"color: {Color.ACCENT}; border: none; border-radius: 6px; "
-                    f"padding: 4px 10px; font-size: 11px; font-weight: 600; }}"
+                    f"QToolButton {{ background-color: {theme.accent_rgba(42)}; "
+                    f"color: {Color.TEXT_BRIGHT}; border: none; border-radius: 7px; "
+                    f"padding: 5px 11px; font-size: 12px; font-weight: 600; }}"
                 )
             else:
                 btn.setStyleSheet(
                     f"QToolButton {{ background-color: transparent; "
-                    f"color: {Color.TEXT_SECONDARY}; border: none; border-radius: 6px; "
-                    f"padding: 4px 10px; font-size: 11px; font-weight: 600; }}"
+                    f"color: {Color.TEXT_SECONDARY}; border: none; border-radius: 7px; "
+                    f"padding: 5px 11px; font-size: 12px; font-weight: 600; }}"
                     f"QToolButton:hover {{ color: {Color.TEXT_PRIMARY}; }}"
                 )
 
@@ -1146,6 +997,7 @@ class StatCard(QFrame):
     are untouched, so a card can be re-styled as active/inactive at any
     time without losing whatever count set_value() last drew there."""
     clicked = Signal()
+    _KINDS = {"success": "SUCCESS", "danger": "DANGER", "warning": "WARNING", "accent": "ACCENT"}
 
     def __init__(self, value="-", label="", kind="neutral", parent=None, glyph=None, clickable=True):
         super().__init__(parent)
@@ -1155,63 +1007,34 @@ class StatCard(QFrame):
         self._active = False
         if clickable:
             self.setCursor(Qt.PointingHandCursor)
-        self._apply_frame_style()
-
-        color = {
-            "success": Color.SUCCESS,
-            "danger": Color.DANGER,
-            "warning": Color.WARNING,
-            "accent": Color.ACCENT,
-        }.get(kind, Color.TEXT_PRIMARY)
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(8)
+        outer.setContentsMargins(12, 10, 10, 10)
+        outer.setSpacing(12)
         if glyph and icon_family():
-            outer.addWidget(glyph_tile(glyph, color, 16, 34, round_=True), 0, Qt.AlignVCenter)
+            outer.addWidget(GlyphTile(glyph, self._KINDS.get(kind, "TEXT_SECONDARY"), 17, 36), 0, Qt.AlignVCenter)
         layout = QVBoxLayout()
         layout.setSpacing(1)
         outer.addLayout(layout, 1)
 
         self.value_label = QLabel(value)
-        self.value_label.setStyleSheet(f"color: {color}; font-size: 22px; font-weight: 700;")
         layout.addWidget(self.value_label)
 
-        self.caption_label = QLabel(label.upper())
+        self.caption_label = QLabel(label)
         self.caption_label.setMinimumWidth(0)
-        self.caption_label.setStyleSheet(
-            f"color: {Color.TEXT_MUTED}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px;"
-        )
+        self.caption_label.setProperty("role", "hint")
         layout.addWidget(self.caption_label)
-
-    def _kind_color(self):
-        return {
-            "success": Color.SUCCESS,
-            "danger": Color.DANGER,
-            "warning": Color.WARNING,
-            "accent": Color.ACCENT,
-        }.get(self._kind, Color.TEXT_PRIMARY)
+        self.apply_theme_colors()
 
     def apply_theme_colors(self):
-        color = self._kind_color()
-        self.value_label.setStyleSheet(f"color: {color}; font-size: 22px; font-weight: 700;")
-        self.caption_label.setStyleSheet(
-            f"color: {Color.TEXT_MUTED}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px;"
-        )
+        color = getattr(Color, self._KINDS.get(self._kind, "TEXT_BRIGHT"))
+        self.value_label.setStyleSheet(f"color: {color}; font-size: 20px; font-weight: 700;")
         self._apply_frame_style()
 
     def _apply_frame_style(self):
-        if self._active:
-            self.setStyleSheet(
-                f"QFrame#statCard {{ background-color: {theme.accent_rgba(32)}; "
-                f"border: 1px solid {Color.ACCENT}; border-radius: 14px; }}"
-            )
-        else:
-            self.setStyleSheet(
-                f"QFrame#statCard {{ background-color: {theme.GLASS_PANEL}; "
-                f"border: 1px solid {theme.GLASS_BORDER}; border-top: 1px solid {theme.GLASS_HILITE}; "
-                f"border-radius: 14px; }}"
-            )
+        look = (f"background-color: {theme.accent_rgba(26)}; border: 1px solid {Color.ACCENT};" if self._active
+                else f"background-color: {theme.GLASS_PANEL}; border: 1px solid {theme.GLASS_BORDER};")
+        self.setStyleSheet(f"QFrame#statCard {{ {look} border-radius: {theme.RADIUS_LG}px; }}")
 
     def set_value(self, value):
         self.value_label.setText(str(value))
@@ -1226,138 +1049,6 @@ class StatCard(QFrame):
         if event.button() == Qt.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
-
-
-class _AvatarWorker(QObject):
-    finished = Signal(object)
-    
-    def __init__(self, url, session=None):
-        super().__init__()
-        self.url = url
-        self.session = session
-        
-    def run(self):
-        data = net.fetch_image_bytes(self.session, self.url)
-        self.finished.emit(data)
-
-
-class ProfileCardWidget(QFrame):
-    profile_ready = Signal()  
-    _AVATAR_SIZE = 72
-
-    def __init__(self, profile=None, fallback_username="", session=None, parent=None):
-        super().__init__(parent)
-        self.session = session 
-        self.setProperty("card", "true")
-        self.setObjectName("profileCard")
-        self.apply_theme_colors()
-        self.setMaximumWidth(640)
-        self._avatar_thread = None
-        self._avatar_worker = None
-        self._fallback_username = fallback_username
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(14)
-
-        top_row = QHBoxLayout()
-        top_row.setSpacing(14)
-
-    def apply_theme_colors(self):
-        self.setStyleSheet(
-            f"QFrame#profileCard {{ background-color: {theme.accent_rgba(20)}; "
-            f"border: 2px solid {Color.ACCENT_SOFT_BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
-        )
-
-        self.avatar_label = QLabel()
-        self.avatar_label.setFixedSize(self._AVATAR_SIZE, self._AVATAR_SIZE)
-        self.avatar_label.setAlignment(Qt.AlignCenter)
-        self.avatar_label.setStyleSheet(
-            f"background-color: {Color.BG_HOVER}; border-radius: {self._AVATAR_SIZE // 2}px;"
-        )
-        top_row.addWidget(self.avatar_label)
-
-        name_col = QVBoxLayout()
-        name_col.setSpacing(4)
-
-        self.name_label = QLabel(fallback_username or "Loading profile\u2026")
-        self.name_label.setStyleSheet(
-            f"color: {Color.TEXT_PRIMARY}; font-size: 18px; font-weight: 700;"
-        )
-        name_col.addWidget(self.name_label)
-
-        self.role_pill = StatusPill("", "violet")
-        self.role_pill.setVisible(False)
-        name_col.addWidget(self.role_pill, alignment=Qt.AlignLeft)
-
-        top_row.addLayout(name_col, 1)
-        top_row.setAlignment(Qt.AlignVCenter)
-        layout.addLayout(top_row)
-
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(10)
-        self.tracked_stat = StatCard("-", "Tracked")
-        self.chapters_stat = StatCard("-", "Chapters Read")
-        self.completed_stat = StatCard("-", "Completed")
-        self.streak_stat = StatCard("-", "Streak")
-        for card in (self.tracked_stat, self.chapters_stat, self.completed_stat, self.streak_stat):
-            stats_row.addWidget(card)
-        layout.addLayout(stats_row)
-
-        self.fallback_hint = hint_label(
-            "Signed in, but couldn't load your profile details right now. "
-            "You can still continue."
-        )
-        self.fallback_hint.setVisible(False)
-        layout.addWidget(self.fallback_hint)
-
-        if profile:
-            self.set_profile(profile)
-
-    def set_fetch_failed(self):
-        self.name_label.setText(self._fallback_username or "")
-        self.fallback_hint.setVisible(True)
-        self.profile_ready.emit()
-
-    def set_profile(self, profile):
-        """profile: dict shaped like net.fetch_profile_stats()'s return value."""
-        display_name = profile.get("display_name") or profile.get("username") or ""
-        self.name_label.setText(display_name)
-
-        role = profile.get("role") or ""
-        if role:
-            level = profile.get("level")
-            self.role_pill.setText(f"{role} \u00b7 Lv {level}" if level is not None else role)
-            self.role_pill.setVisible(True)
-        else:
-            self.role_pill.setVisible(False)
-
-        self.tracked_stat.set_value(profile.get("manga_tracked", 0))
-        self.chapters_stat.set_value(profile.get("chapters_read", 0))
-        self.completed_stat.set_value(profile.get("manga_completed", 0))
-        self.streak_stat.set_value(profile.get("streak", 0))
-        self.profile_ready.emit()
-
-        avatar_url = profile.get("avatar_url")
-        if avatar_url:
-            self._load_avatar(avatar_url)
-
-    def _load_avatar(self, url):
-        worker = _AvatarWorker(url, session=self.session)
-        self._avatar_thread, self._avatar_worker = workers.run_worker(
-            worker, on_finished=self._on_avatar_loaded
-        )
-
-    def stop_background_work(self):
-        if self._avatar_thread is not None and thread_is_running(self._avatar_thread):
-            self._avatar_thread.quit()
-            self._avatar_thread.wait(2000)
-
-    def _on_avatar_loaded(self, data):
-        if data:
-            pixmap = QPixmap()
-            if pixmap.loadFromData(data) and not pixmap.isNull():
-                self.avatar_label.setPixmap(circular_pixmap(pixmap, self._AVATAR_SIZE))
 
 
 def _repolish(widget):
@@ -1525,717 +1216,9 @@ class IconButton(QToolButton):
         self._refresh_icon()
 
 
-class GlassBox(QFrame):
-    """The bordered, translucent-tinted panel originally built for the Dry
-    Run callout - a QFrame with an rgba background tint and a 2px solid
-    border, corners rounded at RADIUS_MD. Reused for any button that should
-    sit inside this same box shape (Dry Run in crimson, Continue in cyan),
-    with only the tint/border color swapped between call sites so the two
-    boxes read as a matched pair rather than two different components.
-    """
-
-    def __init__(self, tint_rgba, border_color, parent=None):
-        super().__init__(parent)
-        self.setObjectName("glassBox")
-        self.setStyleSheet(f"""
-            QFrame#glassBox {{
-                background-color: {tint_rgba};
-                border: 2px solid {border_color};
-                border-radius: {theme.RADIUS_MD}px;
-            }}
-        """)
-
-
-def circular_pixmap(source: QPixmap, size: int) -> QPixmap:
-    """Returns a circular-cropped copy of source, scaled to size x size."""
-    scaled = source.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-    result = QPixmap(size, size)
-    result.fill(Qt.transparent)
-    painter = QPainter(result)
-    painter.setRenderHint(QPainter.Antialiasing)
-    path_rect = result.rect()
-    from PySide6.QtGui import QPainterPath
-    path = QPainterPath()
-    path.addEllipse(0, 0, size, size)
-    painter.setClipPath(path)
-    x = (size - scaled.width()) // 2
-    y = (size - scaled.height()) // 2
-    painter.drawPixmap(x, y, scaled)
-    painter.end()
-    return result
-
-def attach_combo_dots_overlay(combo):
-    """Injects the custom cyan dots overlay to fix the invisible arrow bug."""
-    dots = QLabel("\u22ef", combo)
-    dots.setAttribute(Qt.WA_TransparentForMouseEvents)
-    dots.setAlignment(Qt.AlignCenter)
-    dots.setStyleSheet(
-        f"color: {Color.ACCENT}; background: transparent; font-size: 15px; font-weight: 700;"
-    )
-
-    def _position_dots():
-        w = combo.width()
-        h = combo.height()
-        dots.setFixedSize(28, h)
-        dots.move(w - 28, 0)
-        dots.show()
-        dots.raise_()
-
-    class _ComboResizeFilter(QObject):
-        def eventFilter(_self, watched, event):
-            if event.type() in (event.Type.Resize, event.Type.Show, event.Type.Polish):
-                _position_dots()
-            return False
-
-    resize_filter = _ComboResizeFilter(combo)
-    combo._dots_resize_filter = resize_filter
-    combo.installEventFilter(resize_filter)
-    _position_dots()
-    return dots
-
-
 # ==============================================================================
 # Animated (WebP/GIF) image support
 # ==============================================================================
-
-def _looks_animated(data: bytes) -> bool:
-    """Cheap sniff for whether raw image bytes are an animated WebP or GIF,
-    without fully decoding them first. Static images (a plain PNG-in-WebP
-    frame, a JPEG, etc.) should never pay for a QMovie - a QPixmap is both
-    cheaper and doesn't leave a running timer around.
-    """
-    if not data:
-        return False
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        # An animated WebP carries an 'ANIM' chunk in its RIFF container.
-        return b"ANIM" in data[:200] or b"ANIM" in data
-    if data[:6] in (b"GIF87a", b"GIF89a"):
-        # Multiple Image Descriptor blocks (0x2C) => more than one frame.
-        return data.count(b"\x2c") > 1
-    return False
-
-
-class AnimatedImageLabel(QLabel):
-    """A QLabel that plays animated WebP/GIF bytes via QMovie, and falls
-    back to a plain QPixmap for static images. Supports an optional
-    rounded-rect (or fully circular) clip mask applied every frame.
-
-    This exists because the site's avatars and cover photos can be
-    animated WebPs, and Qt's default pixmap loading only ever shows the
-    first frame - QMovie is Qt's actual animation driver and (confirmed
-    on this PySide6 build) supports both 'gif' and 'webp'.
-    """
-
-    def __init__(self, width: int, height: int, radius: int = 0, parent=None):
-        super().__init__(parent)
-        self._w = width
-        self._h = height
-        self._radius = radius  # 0 = square corners, width//2 with width==height = circle
-        self._movie = None
-        self._raw_frame = None
-        self.setFixedSize(width, height)
-        self.setAlignment(Qt.AlignCenter)
-        self.setScaledContents(False)
-
-    def set_radius(self, radius: int):
-        self._radius = radius
-        if self._raw_frame is not None:
-            self._apply_frame(self._raw_frame)
-
-    def set_target_size(self, width: int, height: int):
-        """Update the size frames are scaled/cropped into, and re-render
-        the current frame at the new size. setFixedSize() alone only
-        changes the widget's on-screen size - it does NOT change what
-        size _apply_frame() scales into, so without this a resized label
-        keeps rendering into whatever size it was constructed with.
-        """
-        if width <= 0 or height <= 0:
-            return
-        self._w = width
-        self._h = height
-        self.setFixedSize(width, height)
-        if self._raw_frame is not None:
-            self._apply_frame(self._raw_frame)
-
-    def set_bytes(self, data: bytes):
-        """Load new image bytes, animated or static."""
-        self._stop_movie()
-
-        if not data:
-            self.clear()
-            self._raw_frame = None
-            return
-
-        if _looks_animated(data):
-            movie = QMovie(self)
-            fmt = b"WEBP" if data[:4] == b"RIFF" else b"GIF"
-            movie.setFormat(fmt)
-            self._movie_buffer = QByteArray(data)  # keep alive - QMovie doesn't own it
-            self._qbuffer = QBuffer(self._movie_buffer)
-            self._qbuffer.open(QBuffer.ReadOnly)
-            movie.setDevice(self._qbuffer)
-            movie.setCacheMode(QMovie.CacheAll)
-            # isValid() alone isn't enough - it can return True for data
-            # QMovie recognizes the container/header of but can't actually
-            # decode any frames from (confirmed: truncated/corrupt WebP
-            # bytes come back isValid()=True, frameCount()=0). A movie
-            # with zero frames would just show nothing while silently
-            # "succeeding", so frameCount() > 0 is the real check.
-            if movie.isValid() and movie.frameCount() != 0:
-                self._movie = movie
-                movie.frameChanged.connect(self._on_frame_changed)
-                movie.start()
-                logging.debug(
-                    "AnimatedImageLabel: playing %s animation, %d bytes, %d frame(s)",
-                    fmt.decode(), len(data), movie.frameCount(),
-                )
-                return
-            # QMovie rejected the data, or accepted it but found no
-            # frames - log why, then fall through to the static-image
-            # path as a best-effort fallback (it'll only show frame 1,
-            # but that's better than nothing).
-            logging.warning(
-                "AnimatedImageLabel: QMovie could not play %s data (%d bytes) - "
-                "valid=%s frameCount=%d error=%s; falling back to static frame",
-                fmt.decode(), len(data), movie.isValid(), movie.frameCount(),
-                movie.lastErrorString(),
-            )
-
-        pixmap = QPixmap()
-        if pixmap.loadFromData(data) and not pixmap.isNull():
-            self._apply_frame(pixmap)
-        else:
-            logging.warning(
-                "AnimatedImageLabel: QPixmap could not decode %d bytes "
-                "(header=%r) - leaving label blank",
-                len(data), data[:16],
-            )
-            self.clear()
-
-    def _on_frame_changed(self, _frame_index):
-        if self._movie is not None:
-            self._apply_frame(self._movie.currentPixmap())
-
-    def _apply_frame(self, pixmap: QPixmap):
-        self._raw_frame = pixmap
-        scaled = pixmap.scaled(
-            self._w, self._h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-        )
-        if self._radius <= 0:
-            # Center-crop to exact size with square corners.
-            result = QPixmap(self._w, self._h)
-            result.fill(Qt.transparent)
-            painter = QPainter(result)
-            painter.setRenderHint(QPainter.Antialiasing)
-            x = (self._w - scaled.width()) // 2
-            y = (self._h - scaled.height()) // 2
-            painter.drawPixmap(x, y, scaled)
-            painter.end()
-            self.setPixmap(result)
-            return
-
-        result = QPixmap(self._w, self._h)
-        result.fill(Qt.transparent)
-        painter = QPainter(result)
-        painter.setRenderHint(QPainter.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(0, 0, self._w, self._h, self._radius, self._radius)
-        painter.setClipPath(path)
-        x = (self._w - scaled.width()) // 2
-        y = (self._h - scaled.height()) // 2
-        painter.drawPixmap(x, y, scaled)
-        painter.end()
-        self.setPixmap(result)
-
-    def _stop_movie(self):
-        if self._movie is not None:
-            if shiboken6.isValid(self._movie):
-                self._movie.stop()
-                try:
-                    self._movie.frameChanged.disconnect(self._on_frame_changed)
-                except RuntimeError:
-                    pass
-                self._movie.deleteLater()
-            self._movie = None
-
-    def stop(self):
-        self._stop_movie()
-
-
-class _BannerImageWorker(QObject):
-    """Fetches avatar + cover bytes off the UI thread.
-
-    Runs both fetches concurrently (two threads) rather than one after
-    the other, and emits each image's signal the moment THAT fetch
-    finishes rather than waiting for both - avatar and cover are
-    independent images from independent URLs, so there's no reason a
-    slow cover fetch should hold up an avatar that already arrived (or
-    vice versa). Previously this fetched avatar_bytes then cover_bytes
-    sequentially and only emitted once, at the end, with both - on the
-    sign-in screen that showed up as the whole profile card's text
-    rendering immediately (see set_profile) while the avatar and cover
-    both stayed blank for however long the SLOWER of the two images
-    took, even if the other had already downloaded."""
-    avatar_ready = Signal(object)
-    cover_ready = Signal(object)
-    finished = Signal()  # no payload - run_worker's thread-teardown wiring needs this
-
-    def __init__(self, avatar_url, cover_url, session=None):
-        super().__init__()
-        self.avatar_url = avatar_url
-        self.cover_url = cover_url
-        self.session = session
-        self._aborted = threading.Event()
-
-    def abort(self):
-        self._aborted.set()
-
-    def run(self):
-        threads = []
-        if self.avatar_url:
-            t = threading.Thread(target=self._fetch_and_emit, args=(self.avatar_url, self.avatar_ready), daemon=True)
-            t.start()
-            threads.append(t)
-        if self.cover_url:
-            t = threading.Thread(target=self._fetch_and_emit, args=(self.cover_url, self.cover_ready), daemon=True)
-            t.start()
-            threads.append(t)
-        for t in threads:
-            t.join()
-        if not self._aborted.is_set() and shiboken6.isValid(self):
-            self.finished.emit()
-
-    def _fetch_and_emit(self, url, signal):
-        if self._aborted.is_set():
-            return
-        data = net.fetch_image_bytes(self.session, url)
-        if not self._aborted.is_set() and shiboken6.isValid(self):
-            signal.emit(data)
-
-
-class ProfileBannerWidget(QFrame):
-    """Full-bleed profile banner matching the site's own profile header:
-    a cover photo (animation-capable) filling the whole widget, a dark
-    gradient fade toward the bottom, and the avatar/name/stats/bio laid
-    over it in the site's own arrangement.
-
-    This is a separate widget from ProfileCardWidget on purpose - that
-    one stays a small boxed card wherever it's already used; this one is
-    for the "takes up the whole page" placement.
-    """
-    profile_ready = Signal()
-
-    _AVATAR_SIZE = 96
-    _AVATAR_RADIUS = 18
-    _MIN_HEIGHT = 340
-
-    def __init__(self, profile=None, fallback_username="", session=None, parent=None):
-        super().__init__(parent)
-        self.session = session
-        self._fallback_username = fallback_username
-        self._image_thread = None
-        self._image_worker = None
-        self._pending_cache_username = ""
-
-        self.setObjectName("profileBanner")
-        self.setMinimumHeight(self._MIN_HEIGHT)
-        self.setStyleSheet(
-            f"QFrame#profileBanner {{ background-color: {Color.BG_BASE}; "
-            f"border: 1px solid {Color.BORDER}; border-radius: {theme.RADIUS_MD}px; }}"
-        )
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-
-        # Cover photo fills the whole frame; the gradient and the
-        # text/avatar overlay are layered on top of it as manually
-        # positioned children (kept in sync with the frame's size in
-        # resizeEvent AND set once here at construction time, so there's
-        # no window where cover_label sits at its stale 10x10 default
-        # geometry before the widget has ever been resized/shown).
-        #
-        # A QStackedLayout(StackAll) was tried here instead and reverted:
-        # confirmed by direct pixel testing that Qt does not actually
-        # alpha-composite translucent StackAll layers on top of each
-        # other - the top layer's stylesheet background painted fully
-        # opaque regardless of its rgba alpha, hiding everything below
-        # it. Manual child widgets with real geometry render correctly
-        # (also confirmed via grab()/render() pixel sampling), so that's
-        # what's kept here.
-        self.cover_label = AnimatedImageLabel(10, 10, radius=0, parent=self)
-        self.cover_label.setStyleSheet(f"background-color: {Color.BG_RAISED}; border: none;")
-
-        self._gradient_overlay = QWidget(self)
-        self._gradient_overlay.setAttribute(Qt.WA_TransparentForMouseEvents)
-        # Deliberately NOT setting WA_TranslucentBackground here - confirmed
-        # by direct testing that it silently prevents this widget's rgba()
-        # qlineargradient stylesheet from painting its varying alpha at all
-        # (every stop's alpha effectively became "fully see-through",
-        # collapsing the whole dark-light-dark fade to nothing). The
-        # gradient's own per-stop alpha values already make it non-opaque
-        # where it needs to be, so this attribute isn't needed here the
-        # way it is for overlay/header (which have no gradient of their
-        # own and rely on it to avoid painting an opaque background).
-        self._apply_gradient_style()
-
-        self.overlay = QWidget(self)
-        # Same reasoning as _gradient_overlay above: force this to be
-        # genuinely transparent so it can't silently paint an opaque
-        # background over cover_label on platforms/styles where an
-        # unstyled QWidget doesn't default to transparent.
-        self.overlay.setAttribute(Qt.WA_TranslucentBackground)
-        self.overlay.setStyleSheet("background: transparent;")
-        self._overlay_layout = QVBoxLayout(self.overlay)
-        self._overlay_base_bottom_margin = 20
-        self._overlay_layout.setContentsMargins(24, 0, 24, self._overlay_base_bottom_margin)
-        self._overlay_layout.setSpacing(0)
-        self._overlay_layout.addStretch(3)
-        overlay_layout = self._overlay_layout  # local alias, rest of __init__ unchanged below
-
-        bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(18)
-        bottom_row.setAlignment(Qt.AlignBottom)
-
-        self.avatar_label = AnimatedImageLabel(
-            self._AVATAR_SIZE, self._AVATAR_SIZE, radius=self._AVATAR_RADIUS
-        )
-        self.avatar_label.setStyleSheet(
-            f"background-color: {Color.BG_HOVER}; border-radius: {self._AVATAR_RADIUS}px;"
-        )
-
-        text_col = QVBoxLayout()
-        text_col.setSpacing(6)
-
-        self.kicker_label = QLabel((fallback_username and "READER") or "")
-        self.kicker_label.setStyleSheet(
-            "color: rgba(232,236,241,0.45); font-size: 11px; font-weight: 500; "
-            "letter-spacing: 3px; background: transparent;"
-        )
-        text_col.addWidget(self.kicker_label)
-
-        self.name_label = QLabel(fallback_username or "Loading profile\u2026")
-        self.name_label.setStyleSheet(
-            "color: #ffffff; font-size: 34px; font-weight: 900; background: transparent;"
-        )
-        text_col.addWidget(self.name_label)
-
-        self.stats_label = QLabel("")
-        self.stats_label.setTextFormat(Qt.RichText)
-        self.stats_label.setStyleSheet(
-            "color: rgba(232,236,241,0.7); font-size: 14px; background: transparent;"
-        )
-        text_col.addWidget(self.stats_label)
-
-        self.social_label = QLabel("")
-        self.social_label.setTextFormat(Qt.RichText)
-        self.social_label.setStyleSheet(
-            "color: rgba(232,236,241,0.45); font-size: 12px; background: transparent;"
-        )
-        text_col.addWidget(self.social_label)
-
-        text_col.addSpacing(4)
-
-        self.bio_pill = QLabel("")
-        self.bio_pill.setWordWrap(True)
-        self.bio_pill.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self.bio_pill.setStyleSheet(
-            "color: rgba(232,236,241,0.85); font-size: 12px; background: rgba(0,0,0,0.35); "
-            "border-radius: 14px; padding: 7px 14px;"
-        )
-        self.bio_pill.setVisible(False)
-        text_col.addWidget(self.bio_pill)
-
-        bottom_row.addWidget(self.avatar_label, alignment=Qt.AlignBottom)
-        bottom_row.addLayout(text_col, 1)
-        overlay_layout.addLayout(bottom_row)
-
-        self.fallback_hint = hint_label(
-            "Signed in, but couldn't load your profile details right now. "
-            "You can still continue."
-        )
-        self.fallback_hint.setVisible(False)
-        self.fallback_hint.setStyleSheet(
-            self.fallback_hint.styleSheet() + " background: transparent;"
-        )
-        overlay_layout.addWidget(self.fallback_hint)
-        overlay_layout.addStretch(1)
-        self.cover_label.lower()
-        self._gradient_overlay.stackUnder(self.overlay)
-        self.overlay.raise_()
-        self._sync_layer_geometry()
-
-        if profile:
-            self.set_profile(profile)
-
-    def _apply_gradient_style(self):
-        self._gradient_overlay.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
-            "stop:0 rgba(8,8,10,175), "
-            "stop:0.12 rgba(8,8,10,80), "
-            "stop:0.25 rgba(8,8,10,15), "
-            "stop:0.45 rgba(8,8,10,40), "
-            "stop:0.65 rgba(8,8,10,130), "
-            "stop:0.85 rgba(8,8,10,210), "
-            "stop:1 rgba(8,8,10,245));"
-        )
-
-    def _sync_layer_geometry(self):
-        rect = self.contentsRect()
-        if rect.width() <= 0 or rect.height() <= 0:
-            return
-        self.cover_label.set_target_size(rect.width(), rect.height())
-        self.cover_label.set_radius(int(theme.RADIUS_MD))
-        self.cover_label.move(rect.topLeft())
-        self._gradient_overlay.setGeometry(rect)
-        self.overlay.setGeometry(rect)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._sync_layer_geometry()
-
-    def reserve_bottom_space(self, extra_px: int):
-        """Adds extra_px of bottom margin on top of the banner's own base
-        margin, so content (currently just the bio pill) never lays out
-        underneath something floating on top of the banner from outside
-        - e.g. ProfileLoginPage's Continue button. Safe to call before
-        the widget has a real size; the layout re-flows on the next
-        resizeEvent/show.
-        """
-        margins = self._overlay_layout.contentsMargins()
-        self._overlay_layout.setContentsMargins(
-            margins.left(), margins.top(), margins.right(),
-            self._overlay_base_bottom_margin + max(0, extra_px)
-        )
-
-    def set_fetch_failed(self):
-        self.name_label.setText(self._fallback_username or "")
-        self.fallback_hint.setVisible(True)
-        self.profile_ready.emit()
-
-    def set_profile(self, profile):
-        """profile: dict shaped like net.fetch_profile_stats()'s return value."""
-        display_name = profile.get("display_name") or profile.get("username") or ""
-        self.name_label.setText(html.escape(display_name))
-        role = (profile.get("role") or "READER").upper()
-        rank = html.escape(profile.get("rank") or "")
-        self.kicker_label.setTextFormat(Qt.RichText)
-        kicker_text = f"<span style='color:#a855f7; font-weight:700;'>\u25c6 {html.escape(role)}</span>"
-        if rank:
-            kicker_text += f"  \u00b7  <span style='color:#38bdf8; font-weight:600;'>{rank}</span>"
-        self.kicker_label.setText(kicker_text)
-
-        series = profile.get("series", 0)
-        tracked = profile.get("tracked", 0)
-        read_here = profile.get("read_here", 0)
-        completed = profile.get("completed") or profile.get("manga_completed") or 0
-        level = profile.get("level")
-        streak = profile.get("streak", 0)
-
-        parts = [
-            f"<b style='color:#ffffff;'>{series:,}</b> series",
-            f"<b style='color:#ffffff;'>{tracked:,}</b> tracked",
-            f"<b style='color:#ffffff;'>{read_here:,}</b> read here",
-        ]
-        if completed:
-            parts.append(f"<b style='color:#ffffff;'>{completed:,}</b> completed")
-        if level is not None:
-            parts.append(f"Lv <b style='color:#ffffff;'>{level}</b>")
-        if streak:
-            parts.append(f"<span style='color:#fbbf24;'>\U0001f525 {streak} day streak</span>")
-        self.stats_label.setText("  \u00b7  ".join(parts))
-
-        followers = profile.get("followers", 0)
-        following = profile.get("following", 0)
-        self.social_label.setText(
-            f"<b style='color:#ffffff;'>{followers:,}</b> followers    <b style='color:#ffffff;'>{following:,}</b> following"
-        )
-
-        bio = profile.get("bio", "")
-        if bio:
-            self.bio_pill.setText(html.escape(bio))
-            self.bio_pill.setVisible(True)
-        else:
-            self.bio_pill.setVisible(False)
-
-        self.profile_ready.emit()
-
-        avatar_url = profile.get("avatar_url")
-        cover_url = profile.get("cover_url")
-        username = profile.get("username") or ""
-        if avatar_url or cover_url:
-            self._load_images(username, avatar_url, cover_url)
-
-    def _load_images(self, username, avatar_url, cover_url):
-        # Cache check is synchronous disk I/O but deliberately not
-        # farmed off to a worker thread - it's a local file read, not a
-        # network call, so it's fast enough to not be worth the
-        # complexity, and doing it inline means a fully-cached profile
-        # (the common case: same user signing in again) paints
-        # immediately with zero network round-trip and zero perceived
-        # delay, instead of still going through the same worker-thread
-        # dance as a cold fetch. See image_cache.get_cached's docstring
-        # for why matching the URL is sufficient to guarantee the
-        # cached bytes are still the CURRENT picture, not a stale one.
-        cached_avatar, cached_cover = image_cache.get_cached(username, avatar_url, cover_url)
-        if cached_avatar:
-            self.avatar_label.set_bytes(cached_avatar)
-        if cached_cover:
-            self.cover_label.set_bytes(cached_cover)
-
-        # Only fetch over the network whatever the cache didn't have -
-        # a cache hit on one image (e.g. cover changed but avatar
-        # didn't) shouldn't force a redundant re-download of the other.
-        fetch_avatar_url = None if cached_avatar else avatar_url
-        fetch_cover_url = None if cached_cover else cover_url
-        if not fetch_avatar_url and not fetch_cover_url:
-            logging.debug("ProfileBannerWidget: both images served from cache for %r, no fetch needed", username)
-            return
-
-        logging.debug(
-            "ProfileBannerWidget: fetching images - avatar_url=%r cover_url=%r (cache covered: avatar=%s cover=%s)",
-            fetch_avatar_url, fetch_cover_url, bool(cached_avatar), bool(cached_cover),
-        )
-        self._pending_cache_username = username
-        worker = _BannerImageWorker(fetch_avatar_url, fetch_cover_url, session=self.session)
-        # Connecting straight to self's bound methods (not through
-        # run_worker's on_finished/_MainThreadRelay machinery) is safe
-        # here specifically because self is a real QObject with genuine
-        # GUI-thread affinity (a QFrame that's never moved to another
-        # thread) - see _MainThreadRelay's docstring in workers.py for
-        # why that distinction matters: Qt's AutoConnection can tell a
-        # bound QObject method needs queuing across threads, but can't
-        # tell that for a bare function/lambda, which is the case the
-        # relay exists to handle.
-        worker.avatar_ready.connect(self._on_avatar_ready)
-        worker.cover_ready.connect(self._on_cover_ready)
-        self._image_thread, self._image_worker = workers.run_worker(
-            worker, on_finished=None
-        )
-
-    def _on_avatar_ready(self, avatar_bytes):
-        if not shiboken6.isValid(self):
-            return
-        logging.debug(
-            "ProfileBannerWidget: avatar arrived - %s",
-            f"{len(avatar_bytes)} bytes" if avatar_bytes else "None/empty",
-        )
-        if avatar_bytes:
-            self.avatar_label.set_bytes(avatar_bytes)
-            worker = getattr(self, "_image_worker", None)
-            url = worker.avatar_url if (worker is not None and shiboken6.isValid(worker)) else None
-            if url:
-                image_cache.store(self._pending_cache_username, "avatar", url, avatar_bytes)
-
-    def _on_cover_ready(self, cover_bytes):
-        if not shiboken6.isValid(self):
-            return
-        logging.debug(
-            "ProfileBannerWidget: cover arrived - %s",
-            f"{len(cover_bytes)} bytes" if cover_bytes else "None/empty",
-        )
-        if cover_bytes:
-            self.cover_label.set_bytes(cover_bytes)
-            worker = getattr(self, "_image_worker", None)
-            url = worker.cover_url if (worker is not None and shiboken6.isValid(worker)) else None
-            if url:
-                image_cache.store(self._pending_cache_username, "cover", url, cover_bytes)
-
-    def stop_background_work(self):
-        worker = getattr(self, "_image_worker", None)
-        if worker is not None and shiboken6.isValid(worker) and hasattr(worker, "abort"):
-            worker.abort()
-        if self._image_thread is not None and thread_is_running(self._image_thread):
-            self._image_thread.quit()
-            self._image_thread.wait(2000)
-        self.avatar_label.stop()
-        self.cover_label.stop()
-
-
-class ProfileLoginPage(QWidget):
-    """Full-window post-login page: the ProfileBannerWidget fills the
-    entire page edge-to-edge, with the brand/status-pill header and the
-    Continue button floating as transparent overlays on top of it (top
-    and bottom respectively) rather than sitting in the layout as their
-    own boxed rows above/below the banner.
-
-    main.py only needs to construct this, connect continue_clicked and
-    profile_ready, and call set_profile()/set_fetch_failed() on it - all
-    the overlay positioning and widget wiring lives here so main.py stays
-    an orchestrator instead of doing layout work.
-    """
-    continue_clicked = Signal()
-    profile_ready = Signal()
-
-    def __init__(self, logo_path, username="", browser_name="", session=None, parent=None):
-        super().__init__(parent)
-
-        self.banner = ProfileBannerWidget(fallback_username=username, session=session, parent=self)
-        self.banner.profile_ready.connect(self._on_profile_ready)
-
-        # --- floating header: brand + "Logged in as..." pill -----------
-        self.header = QWidget(self)
-        # Same fix as ProfileBannerWidget's overlay/gradient widgets: force
-        # genuine transparency so this can't silently paint an opaque
-        # background over the banner underneath it.
-        self.header.setAttribute(Qt.WA_TranslucentBackground)
-        self.header.setStyleSheet("background: transparent;")
-        header_layout = QVBoxLayout(self.header)
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(10)
-        header_layout.setAlignment(Qt.AlignHCenter)
-
-        brand_widget = QSvgWidget(str(logo_path))
-        brand_widget.setFixedSize(160, 32)  # matches the official SVG's 1000:201 aspect ratio
-        header_layout.addWidget(brand_widget, alignment=Qt.AlignHCenter)
-
-        confirmation_text = (
-            f"Logged in as {username} via {browser_name}" if browser_name
-            else f"Logged in as {username}"
-        )
-        self.confirmation_pill = StatusPill(confirmation_text, "success")
-        header_layout.addWidget(self.confirmation_pill, alignment=Qt.AlignHCenter)
-
-        # --- floating footer: Continue button --------------------------
-        self.continue_box = QWidget(self)   # floating holder for the button
-        continue_box_layout = QHBoxLayout(self.continue_box)
-        continue_box_layout.setContentsMargins(0, 0, 0, 0)
-        self.continue_button = continue_button()
-        self.continue_button.setEnabled(False)  # enabled once profile_ready fires
-        self.continue_button.clicked.connect(self.continue_clicked.emit)
-        continue_box_layout.addWidget(self.continue_button)
-
-        self.header.raise_()
-        self.continue_box.raise_()
-
-    def _on_profile_ready(self):
-        self.continue_button.setEnabled(True)
-        self.profile_ready.emit()
-
-    def set_profile(self, profile):
-        self.banner.set_profile(profile)
-
-    def set_fetch_failed(self):
-        self.banner.set_fetch_failed()
-
-    def stop_background_work(self):
-        self.banner.stop_background_work()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        rect = self.contentsRect()
-        margin = 20
-        self.banner.setGeometry(rect)
-
-        self.header.adjustSize()
-        header_x = (rect.width() - self.header.width()) // 2
-        self.header.move(header_x, margin)
-        self.header.raise_()
-
-        self.continue_box.adjustSize()
-        cont_x = (rect.width() - self.continue_box.width()) // 2
-        cont_y = rect.height() - self.continue_box.height() - margin
-        self.continue_box.move(cont_x, cont_y)
-        self.continue_box.raise_()
-        self.banner.reserve_bottom_space(self.continue_box.height() + margin)
-
 
 class GroupPillWidget(QFrame):
     """Reusable visual pill for assigned groups with an optional delete (✕) button."""
@@ -2244,11 +1227,7 @@ class GroupPillWidget(QFrame):
     def __init__(self, group, removable=True, parent=None):
         super().__init__(parent)
         self.group = group
-        self.setStyleSheet(
-            f"QFrame {{ background-color: {Color.ACCENT_SOFT}; "
-            f"border: 1px solid {Color.ACCENT_SOFT_BORDER}; "
-            f"border-radius: 12px; }}"
-        )
+        self.setStyleSheet(f"QFrame {{ background-color: {theme.accent_rgba(34)}; border: none; border-radius: 12px; }}")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 3, 8 if removable else 10, 3)
         layout.setSpacing(6)
@@ -2408,13 +1387,12 @@ class SeriesSwitcherBar(QFrame):
         self._chip_style_cache = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 10, 14, 10)
+        root.setContentsMargins(0, 4, 0, 4)
         root.setSpacing(8)
 
         top = ResponsiveRow(breakpoint=520, spacing=8)
 
         left_meta = QWidget()
-        left_meta.setStyleSheet("background: transparent;")
         lm = QHBoxLayout(left_meta)
         lm.setContentsMargins(0, 0, 0, 0)
         lm.setSpacing(8)
@@ -2427,7 +1405,6 @@ class SeriesSwitcherBar(QFrame):
         top.addWidget(left_meta, 1)
 
         actions_wrap = QWidget()
-        actions_wrap.setStyleSheet("background: transparent;")
         aw = QHBoxLayout(actions_wrap)
         aw.setContentsMargins(0, 0, 0, 0)
         aw.setSpacing(6)
@@ -2462,7 +1439,6 @@ class SeriesSwitcherBar(QFrame):
         root.addWidget(top)
 
         self._strip_host = QWidget()
-        self._strip_host.setStyleSheet("background: transparent;")
         self._strip_layout = FlowLayout(self._strip_host, margin=0, hSpacing=6, vSpacing=6)
         root.addWidget(self._strip_host)
 
@@ -2576,7 +1552,6 @@ class SeriesSwitcherBar(QFrame):
         self._strip_host.updateGeometry()
 
     def _restyle_chips(self):
-        r, g, b = theme._hex_to_rgb(Color.ACCENT)
         for idx, btn in enumerate(self._chip_buttons):
             active = (idx == self._active_index)
             state = self._items[idx]["state"] if idx < len(self._items) else "pending"
@@ -2593,32 +1568,24 @@ class SeriesSwitcherBar(QFrame):
 
             if active:
                 btn.setStyleSheet(
-                    f"QPushButton {{ background-color: rgba({r}, {g}, {b}, 42); "
-                    f"color: {Color.TEXT_PRIMARY}; border: 1.5px solid {Color.ACCENT}; "
-                    f"border-radius: 10px; padding: 4px 12px; font-weight: 700; font-size: 12px; }}"
-                    f"QPushButton:hover {{ background-color: rgba({r}, {g}, {b}, 58); }}"
+                    f"QPushButton {{ background-color: {theme.accent_rgba(26)}; "
+                    f"color: {Color.TEXT_BRIGHT}; border: 1px solid {Color.ACCENT}; "
+                    f"border-radius: 10px; padding: 4px 12px; font-weight: 600; font-size: 12px; }}"
+                    f"QPushButton:hover {{ background-color: {theme.accent_rgba(48)}; }}"
                 )
             else:
-                accent_hint = {
-                    "success": Color.SUCCESS,
-                    "warning": Color.WARNING,
-                    "danger": Color.DANGER,
-                    "accent": Color.ACCENT,
-                }.get(badge_role, theme.GLASS_BORDER)
+                color = {"success": Color.SUCCESS, "danger": Color.DANGER}.get(badge_role, Color.TEXT_SECONDARY)
                 btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {theme.INPUT_BG}; "
-                    f"color: {Color.TEXT_SECONDARY}; border: 1px solid {accent_hint if badge_role in ('success', 'warning', 'danger', 'accent') else theme.GLASS_BORDER}; "
-                    f"border-radius: 10px; padding: 4px 12px; font-weight: 500; font-size: 12px; }}"
-                    f"QPushButton:hover {{ border-color: {Color.ACCENT_SOFT_BORDER}; color: {Color.TEXT_PRIMARY}; }}"
+                    f"QPushButton {{ background-color: {theme.GLASS_BG}; color: {color}; border: 1px solid {theme.GLASS_BORDER}; "
+                    f"border-radius: 10px; padding: 4px 12px; font-weight: 600; font-size: 12px; }}"
+                    f"QPushButton:hover {{ border-color: {theme.accent_rgba(150)}; background-color: {theme.accent_rgba(18)}; }}"
                 )
 
     def apply_theme_colors(self):
         self.setStyleSheet(
-            f"QFrame#seriesSwitcherBar {{ background-color: {theme.GLASS_BG}; "
-            f"border: 1px solid {theme.GLASS_BORDER}; border-radius: {theme.RADIUS_LG}px; }}\n"
             "QPushButton#seriesMoveBtn { padding: 0px; min-height: 0px; font-size: 12px; }"
         )
-        self._summary_label.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; background: transparent;")
+        self._summary_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; font-size: 12px; background: transparent;")
         self._chip_style_cache = {}
         self._restyle_chips()
 

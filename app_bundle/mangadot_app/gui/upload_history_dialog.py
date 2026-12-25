@@ -21,7 +21,7 @@ from .. import net
 from .. import tokens
 from . import glass, theme, thread_is_running, workers
 from .theme import Color
-from .widgets import heading, hint_label, make_flat, make_flat_link, GlassBox, StatCard, StatusPill
+from .widgets import align_headers, heading, hint_label, make_flat, make_flat_link, StatCard, StatusPill
 from .widgets import action_button, EmptyState, FooterBar, glyph_icon, icon_family, rotating_glyph_frames
 
 
@@ -287,7 +287,6 @@ class UploadHistoryPanel(QWidget):
         self._show_heading = show_heading
         self._row_action = row_action
 
-        self._dark_input_style = theme.dark_input_style()
         self._all_series: List[Dict[str, Any]] = []
         self._filtered_series: List[Dict[str, Any]] = []
         self._page_size = 100
@@ -325,10 +324,10 @@ class UploadHistoryPanel(QWidget):
         stats_row = QHBoxLayout()
         stats_row.setSpacing(12)
 
-        self.stat_series = StatCard("0", "Series Tracked", kind="accent", glyph="library", clickable=False)
-        self.stat_chapters = StatCard("0", "Chapters Uploaded", kind="success", glyph="upload", clickable=False)
+        self.stat_series = StatCard("0", "Series tracked", kind="accent", glyph="library", clickable=False)
+        self.stat_chapters = StatCard("0", "Chapters uploaded", kind="success", glyph="upload", clickable=False)
 
-        self.stat_user = StatCard(self.username or "Not signed in", "Active Account", kind="neutral", glyph="person")
+        self.stat_user = StatCard(self.username or "Not signed in", "Account", kind="neutral", glyph="person")
         self.stat_user.setToolTip("Open your uploads on MangaDot")
         self.stat_user.clicked.connect(self._on_open_user_uploads)
 
@@ -339,9 +338,8 @@ class UploadHistoryPanel(QWidget):
 
         # Site stats breakdown bar (populated from /api/uploads/mine/series totals)
         self.site_stats_bar = QFrame()
-        self.site_stats_bar.setProperty("glass", "true")
         ss_row = QHBoxLayout(self.site_stats_bar)
-        ss_row.setContentsMargins(10, 6, 10, 6)
+        ss_row.setContentsMargins(0, 2, 0, 2)
         ss_row.setSpacing(8)
         self.pill_approved = StatusPill("0 approved", "success")
         self.pill_pending = StatusPill("0 pending", "warning")
@@ -361,7 +359,6 @@ class UploadHistoryPanel(QWidget):
 
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search by title, alt title, manga ID, or group…")
-        self.search_input.setStyleSheet(self._dark_input_style)
         self.search_input.setMinimumHeight(38)
         self.search_input.setClearButtonEnabled(True)
         if icon_family():
@@ -384,11 +381,11 @@ class UploadHistoryPanel(QWidget):
         self.table = QTableWidget()
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels([
-            "Origin", "Title & Alt Titles", "Manga ID", "Groups", "Chapters", "Last Uploaded", "Actions"
+            "Origin", "Title", "Manga ID", "Groups", "Chapters", "Last uploaded", "Actions"
         ])
+        align_headers(self.table, left=(1,))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
 
@@ -457,8 +454,6 @@ class UploadHistoryPanel(QWidget):
         self.status_changed.emit(text)
 
     def apply_theme_colors(self):
-        self._dark_input_style = theme.dark_input_style()
-        self.search_input.setStyleSheet(self._dark_input_style)
         if hasattr(self, "synced_at_lbl"):
             self.synced_at_lbl.setStyleSheet(
                 f"color: {Color.TEXT_MUTED}; font-size: 11px; padding-left: 4px;"
@@ -466,14 +461,6 @@ class UploadHistoryPanel(QWidget):
         # Update visible cell widgets/items in-place without calling setRowCount(0)
         # while theme.apply_theme() is iterating QApplication.allWidgets().
         for row in range(self.table.rowCount()):
-            title_widget = self.table.cellWidget(row, 1)
-            if title_widget is not None:
-                for lbl in title_widget.findChildren(QLabel):
-                    role = lbl.property("historyRole")
-                    if role == "title":
-                        lbl.setStyleSheet(f"color: {Color.ACCENT}; font-weight: 700; font-size: 13px;")
-                    elif role == "alt":
-                        lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-style: italic;")
             for col, fg in ((2, Color.TEXT_SECONDARY), (3, Color.TEXT_SECONDARY), (5, Color.TEXT_MUTED)):
                 it = self.table.item(row, col)
                 if it is not None:
@@ -499,7 +486,7 @@ class UploadHistoryPanel(QWidget):
 
         self.stat_series.set_value(f"{max(len(self._all_series), site_series):,}")
         self.stat_chapters.set_value(f"{max(local_chapters, site_uploads):,}")
-        self.stat_chapters.caption_label.setText("SITE UPLOADS" if site_stats else "CHAPTERS UPLOADED")
+        self.stat_chapters.caption_label.setText("Uploads on MangaDot" if site_stats else "Chapters uploaded")
 
         if site_stats:
             self.pill_approved.setText(f"{site_stats.get('approved', 0):,} approved")
@@ -600,12 +587,11 @@ class UploadHistoryPanel(QWidget):
             # Column 1: Title & Alt Titles
             title_widget = QWidget()
             t_layout = QVBoxLayout(title_widget)
-            t_layout.setContentsMargins(8, 6, 8, 6)
+            t_layout.setContentsMargins(0, 6, 0, 6)
             t_layout.setSpacing(2)
 
             title_lbl = QLabel(title)
-            title_lbl.setProperty("historyRole", "title")
-            title_lbl.setStyleSheet(f"color: {Color.ACCENT}; font-weight: 700; font-size: 13px;")
+            title_lbl.setProperty("role", "name")
             title_lbl.setWordWrap(True)
             t_layout.addWidget(title_lbl)
 
@@ -614,8 +600,7 @@ class UploadHistoryPanel(QWidget):
                 if len(alt_titles) > 3:
                     alt_txt += f" (+{len(alt_titles) - 3} more)"
                 alt_lbl = QLabel(alt_txt)
-                alt_lbl.setProperty("historyRole", "alt")
-                alt_lbl.setStyleSheet(f"color: {Color.TEXT_MUTED}; font-size: 11px; font-style: italic;")
+                alt_lbl.setProperty("role", "hint")
                 alt_lbl.setWordWrap(True)
                 t_layout.addWidget(alt_lbl)
 

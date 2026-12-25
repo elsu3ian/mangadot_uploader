@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from .. import updates, version
 from . import glass, theme, workers
 from .theme import Color
-from .widgets import Backdrop, action_button, glyph_tile, heading
+from .widgets import Backdrop, action_button, GlyphTile, heading
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,8 @@ class UpdateController(QObject):
     # -- checking ------------------------------------------------------------
     def start(self):
         """The check at startup. Someone who uses a proxy types it in Settings
-        each time, so for them it waits until Continue (`settings_confirmed`)."""
+        each time, so for them, and the first time, it waits for `settings_confirmed`:
+        until Done is clicked there or someone is signed in."""
         self._offer(updates.cached_update())
         if updates.may_check_before_settings():
             self._automatic_check()
@@ -242,7 +243,7 @@ class UpdateBanner(QFrame):
         self._layout.setSpacing(6)
         info_row = QHBoxLayout()
         info_row.setSpacing(12)
-        self._tile = glyph_tile("download", Color.ACCENT, 16, 34)
+        self._tile = GlyphTile("download", pixel_size=17, size=36)
         info_row.addWidget(self._tile, 0, Qt.AlignVCenter)
 
         texts = QVBoxLayout()

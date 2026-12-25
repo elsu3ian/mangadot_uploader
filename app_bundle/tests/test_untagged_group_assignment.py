@@ -143,7 +143,6 @@ class UntaggedGroupAssignmentTest(unittest.TestCase):
 
         # Test MainWindow assigns global group to all files
         mock_settings = MagicMock()
-        mock_settings.launch_mode = "dry_run"
         mock_settings.opt_mode = "off"
         window = main.MainWindow(mock_settings)
         window._group_config = cfg

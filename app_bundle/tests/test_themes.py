@@ -73,10 +73,6 @@ class MultiThemeEngineTest(unittest.TestCase):
         self.assertNotIn("103, 232, 249", qss_dark)
         self.assertNotIn("#151b23", qss_dark)
 
-        inp_qss = theme.dark_input_style()
-        self.assertIn("#111114", inp_qss)
-        self.assertIn("#F43F5E", inp_qss)
-
         # Light theme uses crisp light palette + contrasting teal accent
         theme.set_theme("ivory_daybreak")
         self.assertTrue(theme.is_light_theme())
@@ -91,8 +87,8 @@ class MultiThemeEngineTest(unittest.TestCase):
 
     def test_live_apply_theme_updates_open_widgets_and_persists_config(self):
         from PySide6.QtWidgets import QApplication
-        from mangadot_app.gui.settings_dialog import StartupSettingsDialog
-        from mangadot_app.gui.widgets import GlowButton, StatusPill, StatCard, Backdrop
+        from mangadot_app.gui.settings_dialog import SettingsDialog
+        from mangadot_app.gui.widgets import GlyphTile, StatusPill, StatCard, Backdrop
 
         app = QApplication.instance() or QApplication([])
 
@@ -101,47 +97,49 @@ class MultiThemeEngineTest(unittest.TestCase):
 
             backdrop = Backdrop()
             pill = StatusPill("Pending", "info")
-            btn = GlowButton("Upload")
+            tile = GlyphTile("folder")
             card = StatCard("12", "Tracked", kind="accent")
-            dlg = StartupSettingsDialog()
+            dlg = SettingsDialog()
             self.addCleanup(backdrop.close)
             self.addCleanup(pill.close)
-            self.addCleanup(btn.close)
+            self.addCleanup(tile.close)
             self.addCleanup(card.close)
             self.addCleanup(dlg.close)
 
             emitted = []
             dlg.theme_changed.connect(emitted.append)
 
-            # Switch via the Settings combo box to Crimson Forge
-            idx = dlg.theme_combo.findData("crimson_forge")
-            self.assertGreaterEqual(idx, 0)
-            dlg.theme_combo.setCurrentIndex(idx)
+            # Switch by a click in Settings to Crimson Forge
+            dlg.theme_choice.choose("crimson_forge")
 
             self.assertEqual(emitted, ["crimson_forge"])
             self.assertEqual(config_mod.get_theme(), "crimson_forge")
             self.assertEqual(theme.get_theme_id(), "crimson_forge")
             self.assertIn("#F43F5E", pill.styleSheet())
             self.assertIn("#F43F5E", card.value_label.styleSheet())
-            self.assertEqual(btn._glow.color().red(), 244)
-            self.assertIn("#F43F5E", dlg._dark_input_style)
+            self.assertIn("#F43F5E", tile.styleSheet())
+            self.assertIn("#F43F5E", app.styleSheet())
 
             # Switch directly via apply_theme to Ivory Daybreak (light mode)
             theme.apply_theme(app, "ivory_daybreak", persist=True)
             self.assertEqual(config_mod.get_theme(), "ivory_daybreak")
             self.assertTrue(theme.is_light_theme())
             self.assertIn("#0891B2", pill.styleSheet())
-            self.assertEqual(btn._glow.color().red(), 8)
+            self.assertIn("#0891B2", tile.styleSheet())
             self.assertIn("#0891B2", app.styleSheet())
 
             # Rapidly cycle through every theme while widgets are open and some are deleted
             pill.deleteLater()
             for tid, _label in theme.available_themes():
-                idx = dlg.theme_combo.findData(tid)
-                self.assertGreaterEqual(idx, 0)
-                dlg.theme_combo.setCurrentIndex(idx)
+                dlg.theme_choice.choose(tid)
                 app.processEvents()
             self.assertEqual(theme.get_theme_id(), theme.available_themes()[-1][0])
+
+    def test_the_sidebar_is_set_apart_by_a_line(self):
+        for tid, _label in theme.available_themes():
+            theme.set_theme(tid)
+            rule = theme.stylesheet().split("QFrame#sidebar {")[1].split("}")[0]
+            self.assertIn(f"border-right: 1px solid {theme.NAV_LINE}", rule)
 
     def test_button_icons_follow_the_theme(self):
         from PySide6.QtGui import QIcon
@@ -229,11 +227,12 @@ class GlassTest(unittest.TestCase):
         self.assertEqual(len(glass._windows), count - 1)
 
     def test_the_choice_in_settings_is_saved(self):
-        from mangadot_app.gui.settings_dialog import StartupSettingsDialog
-        dialog = StartupSettingsDialog()
+        from mangadot_app.gui.settings_dialog import SettingsDialog
+        dialog = SettingsDialog()
         self.addCleanup(dialog.close)
-        self.assertEqual(dialog.glass_combo.currentData(), "")
-        dialog.glass_combo.setCurrentIndex(dialog.glass_combo.findData("mica_alt"))
+        self.assertEqual(dialog.glass_choice.current(), "")
+        dialog.glass_choice.setEnabled(True)
+        dialog.glass_choice.choose("mica_alt")
         self.assertEqual(config_mod.get_window_glass(), "mica_alt")
 
 

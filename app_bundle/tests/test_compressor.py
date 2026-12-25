@@ -5,6 +5,7 @@ Uploads go to a small TUS server on localhost; nothing reaches mangadot.net.
 import base64
 import contextlib
 import io
+import json
 import os
 import random
 import subprocess
@@ -823,8 +824,8 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_settings_switch(self):
-        from mangadot_app.gui.settings_dialog import StartupSettingsDialog
-        dialog = StartupSettingsDialog()
+        from mangadot_app.gui.settings_dialog import SettingsDialog
+        dialog = SettingsDialog()
         self.assertTrue(dialog.mangadot_compression_cb.isChecked())
         dialog.mangadot_compression_cb.setChecked(False)
         self.assertFalse(config_mod.get_mangadot_compression())
@@ -854,7 +855,7 @@ class _Server(BaseHTTPRequestHandler):
             return self._reply(200, body=b'{"batch_id": "b1"}')
         if self.path == "/api/tus/":
             meta = dict(kv.strip().split(" ") for kv in self.headers["Upload-Metadata"].split(",") if " " in kv.strip())
-            uploads.append({"name": base64.b64decode(meta["filename"]).decode(), "data": bytearray(),
+            uploads.append({"name": base64.b64decode(meta["filename"]).decode(), "data": bytearray(), "stitch": "stitch_spreads" in meta,
                             "size": int(self.headers["Upload-Length"])})
             return self._reply(201, [("Location", f"/api/tus/{len(uploads) - 1}")])
         if self.path.startswith("/api/tus/"):
@@ -1041,6 +1042,27 @@ class UploadTest(unittest.TestCase):
         failed, _expired, _why, paused = self.upload_cli([chapter], resume_hints={chapter["filename"]: hint})
         self.assertEqual((failed, paused, len(self.server.uploads)), ([], {}, 1))
         self.assert_compressed(self.server.uploads[0], chapter)
+
+    def test_picked_pages_are_sent_as_one(self):
+        first, second = self.chapter(), self.chapter("Ch 2.cbz")
+        picks = {first["norm_filepath"]: {"pairs": [["001.png", "002.png"]], "rtl": True}}
+        config_mod.set_mangadot_compression(False)              # stitching does not need it
+        self.upload_gui([first, second], stitch_spreads=picks)
+        sent = {u["name"]: (u["stitch"], sorted(read_zip(io.BytesIO(u["data"])))) for u in self.server.uploads}
+        self.assertEqual(sent, {"Ch 1.cbz": (False, ["001.webp", "filler.bin"]),
+                                "Ch 2.cbz": (False, ["001.png", "002.png", "filler.bin"])})
+        self.server.uploads.clear()
+        self.upload_gui([first], stitch_spreads=True)           # no preview: the server decides
+        self.assertTrue(self.server.uploads[0]["stitch"])
+
+    def test_picked_pages_after_a_pause(self):
+        chapter = self.chapter(filler=22 * 1024 * 1024)
+        picks = {chapter["norm_filepath"]: {"pairs": [["001.png", "002.png"]], "rtl": True}}
+        state = {"files": [{**chapter, "upload_location": None, "offset": 0, "fully_uploaded": False}], "batch_config": {
+            "manga_id": 1, "group_ids": [], "upload_type": "chapter", "language": "en", "scanlator_name": None,
+            "thread_count": 2, "skip_verification": True, "stitch_spreads": json.loads(json.dumps(picks))}}
+        self.assertEqual(uploader.resume_paused_upload(state, requests.Session())[0], [])
+        self.assertEqual(sorted(read_zip(io.BytesIO(self.server.uploads[0]["data"]))), ["001.webp", "filler.bin"])
 
     def test_cancelling_one_file_removes_its_copy(self):
         chapter = self.chapter(filler=22 * 1024 * 1024)

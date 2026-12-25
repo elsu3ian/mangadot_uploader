@@ -19,10 +19,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import reminders as R
-from . import glass, theme
+from . import glass
 from .theme import Color
 from .widgets import (
-    heading, hint_label, section_label, action_button, back_button, choice_tile, FooterBar,
+    heading, hint_label, section_label, action_button, align_headers, back_button, choice_tile, FooterBar,
     TitledCard, EmptyState, SegmentedToggle, StatusPill, glyph_label,
 )
 from .upload_history_dialog import UploadHistoryPanel
@@ -228,10 +228,7 @@ class MyUploadsPage(QWidget):
 
         # ---- what is due now ----
         self.due_box = QFrame()
-        self.due_box.setObjectName("dueBox")
-        self.due_box.setStyleSheet(
-            "QFrame#dueBox { background-color: rgba(251, 191, 36, 16); border: 1px solid rgba(251, 191, 36, 110);"
-            f" border-radius: {theme.RADIUS_LG}px; }}")
+        self.due_box.setProperty("notice", "warning")
         self.due_layout = QVBoxLayout(self.due_box)
         self.due_layout.setContentsMargins(14, 10, 10, 10)
         self.due_layout.setSpacing(6)
@@ -254,9 +251,9 @@ class MyUploadsPage(QWidget):
         self.table = QTableWidget()
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels(["Series", "Schedule", "Next", "Status", ""])
+        align_headers(self.table, left=(COL_SERIES, COL_SCHEDULE, COL_NEXT))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(True)
         self.table.setShowGrid(False)
@@ -331,7 +328,7 @@ class MyUploadsPage(QWidget):
         if not due:
             return
         title = QLabel(f"{len(due)} series to upload now" if len(due) != 1 else "1 series to upload now")
-        title.setStyleSheet(f"color: {Color.WARNING}; font-weight: 700; background: transparent; border: none;")
+        title.setProperty("role", "section")
         self.due_layout.addWidget(title)
         for rem in due:
             row = QHBoxLayout()
@@ -341,7 +338,6 @@ class MyUploadsPage(QWidget):
             name = QLabel(f"<b>{_html(rem.get('title'))}</b>"
                           f"  <span style='color:{Color.TEXT_MUTED};'>since {_fmt_when(slot, now)}</span>")
             name.setWordWrap(True)
-            name.setStyleSheet("background: transparent; border: none;")
             row.addWidget(name, 1)
             open_btn = action_button("Open source", "secondary", "open", rem.get("source_url") or "")
             open_btn.clicked.connect(lambda _=False, u=rem.get("source_url"): _open_url(u))
@@ -355,7 +351,7 @@ class MyUploadsPage(QWidget):
         """Series gets what is left, scaling Schedule and Next down on narrow
         windows so status and action buttons stay visible without clipping."""
         vp_w = self.table.viewport().width()
-        fixed_status, fixed_actions = 68, 200
+        fixed_status, fixed_actions = 76, 242
         avail = vp_w - fixed_status - fixed_actions
         if avail <= 0:
             return

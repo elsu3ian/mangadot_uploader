@@ -7,7 +7,7 @@ product instead of a pile of default Qt widgets.
 
 The look is "dark glass": translucent panels with a bright top hairline over
 the gradient backdrop (widgets.Backdrop, two soft light spots), glossy cyan
-primary buttons with a glow. The panels are tint + hairline; glass.py can make the
+rounded cards and quiet buttons. The panels are tint + hairline; glass.py can make the
 window behind them really see-through. Popups, menus and cell editors stay opaque on
 purpose.
 
@@ -171,8 +171,6 @@ THEMES = {
         "backdrop_bottom": "#0a0d11",
         "glow_primary": (92, 225, 230, 46),
         "glow_secondary": (167, 139, 250, 30),
-        "sidebar_top": "rgba(26, 32, 41, 215)",
-        "sidebar_bottom": "rgba(16, 20, 26, 215)",
         "glass_panel": "rgba(24, 30, 38, 165)",
         "table_bg": "rgba(16, 20, 26, 175)",
         "input_bg": "rgba(8, 11, 15, 150)",
@@ -214,8 +212,6 @@ THEMES = {
         "backdrop_bottom": "#0b0b0e",
         "glow_primary": (244, 63, 94, 46),
         "glow_secondary": (245, 158, 11, 26),
-        "sidebar_top": "rgba(28, 28, 35, 222)",
-        "sidebar_bottom": "rgba(17, 17, 20, 222)",
         "glass_panel": "rgba(28, 28, 35, 172)",
         "table_bg": "rgba(18, 18, 23, 180)",
         "input_bg": "rgba(10, 10, 14, 155)",
@@ -257,8 +253,6 @@ THEMES = {
         "backdrop_bottom": "#090a12",
         "glow_primary": (167, 139, 250, 50),
         "glow_secondary": (56, 189, 248, 28),
-        "sidebar_top": "rgba(25, 28, 48, 220)",
-        "sidebar_bottom": "rgba(14, 15, 26, 220)",
         "glass_panel": "rgba(25, 28, 48, 170)",
         "table_bg": "rgba(16, 18, 33, 178)",
         "input_bg": "rgba(9, 10, 19, 155)",
@@ -300,8 +294,6 @@ THEMES = {
         "backdrop_bottom": "#080d0b",
         "glow_primary": (52, 211, 153, 44),
         "glow_secondary": (45, 212, 191, 26),
-        "sidebar_top": "rgba(21, 34, 30, 220)",
-        "sidebar_bottom": "rgba(11, 18, 16, 220)",
         "glass_panel": "rgba(21, 34, 30, 170)",
         "table_bg": "rgba(14, 23, 20, 178)",
         "input_bg": "rgba(8, 14, 12, 155)",
@@ -343,8 +335,6 @@ THEMES = {
         "backdrop_bottom": "#e9eef5",
         "glow_primary": (8, 145, 178, 28),
         "glow_secondary": (124, 58, 237, 18),
-        "sidebar_top": "rgba(255, 255, 255, 232)",
-        "sidebar_bottom": "rgba(241, 245, 249, 232)",
         "glass_panel": "rgba(255, 255, 255, 215)",
         "table_bg": "rgba(255, 255, 255, 235)",
         "input_bg": "rgba(255, 255, 255, 240)",
@@ -386,8 +376,6 @@ THEMES = {
         "backdrop_bottom": "#000000",
         "glow_primary": (56, 189, 248, 0),
         "glow_secondary": (0, 0, 0, 0),
-        "sidebar_top": "#000000",
-        "sidebar_bottom": "#000000",
         "glass_panel": "#0a0a0d",
         "table_bg": "#050507",
         "input_bg": "#08080b",
@@ -429,8 +417,6 @@ THEMES = {
         "backdrop_bottom": "#11111b",
         "glow_primary": (203, 166, 247, 36),
         "glow_secondary": (137, 180, 250, 24),
-        "sidebar_top": "rgba(24, 24, 37, 235)",
-        "sidebar_bottom": "rgba(17, 17, 27, 235)",
         "glass_panel": "rgba(30, 30, 46, 210)",
         "table_bg": "rgba(24, 24, 37, 215)",
         "input_bg": "rgba(17, 17, 27, 195)",
@@ -472,8 +458,6 @@ THEMES = {
         "backdrop_bottom": "#181926",
         "glow_primary": (138, 173, 244, 36),
         "glow_secondary": (198, 160, 246, 24),
-        "sidebar_top": "rgba(30, 32, 48, 235)",
-        "sidebar_bottom": "rgba(24, 25, 38, 235)",
         "glass_panel": "rgba(36, 39, 58, 210)",
         "table_bg": "rgba(30, 32, 48, 215)",
         "input_bg": "rgba(24, 25, 38, 195)",
@@ -515,8 +499,6 @@ THEMES = {
         "backdrop_bottom": "#e6e9ef",
         "glow_primary": (136, 57, 239, 24),
         "glow_secondary": (30, 102, 245, 18),
-        "sidebar_top": "rgba(255, 255, 255, 232)",
-        "sidebar_bottom": "rgba(230, 233, 239, 232)",
         "glass_panel": "rgba(255, 255, 255, 220)",
         "table_bg": "rgba(255, 255, 255, 235)",
         "input_bg": "rgba(255, 255, 255, 240)",
@@ -558,8 +540,6 @@ THEMES = {
         "backdrop_bottom": "#1d1e27",
         "glow_primary": (189, 147, 249, 40),
         "glow_secondary": (255, 121, 198, 26),
-        "sidebar_top": "rgba(40, 42, 54, 232)",
-        "sidebar_bottom": "rgba(33, 34, 44, 232)",
         "glass_panel": "rgba(48, 51, 65, 200)",
         "table_bg": "rgba(33, 34, 44, 210)",
         "input_bg": "rgba(25, 26, 34, 195)",
@@ -601,8 +581,6 @@ THEMES = {
         "backdrop_bottom": "#222730",
         "glow_primary": (136, 192, 208, 34),
         "glow_secondary": (129, 161, 193, 24),
-        "sidebar_top": "rgba(46, 52, 64, 235)",
-        "sidebar_bottom": "rgba(36, 41, 51, 235)",
         "glass_panel": "rgba(59, 66, 82, 200)",
         "table_bg": "rgba(36, 41, 51, 210)",
         "input_bg": "rgba(30, 35, 44, 195)",
@@ -644,8 +622,6 @@ THEMES = {
         "backdrop_bottom": "#13131a",
         "glow_primary": (122, 162, 247, 42),
         "glow_secondary": (187, 154, 247, 26),
-        "sidebar_top": "rgba(26, 27, 38, 232)",
-        "sidebar_bottom": "rgba(22, 22, 30, 232)",
         "glass_panel": "rgba(36, 40, 59, 195)",
         "table_bg": "rgba(22, 22, 30, 205)",
         "input_bg": "rgba(17, 18, 26, 190)",
@@ -687,8 +663,6 @@ THEMES = {
         "backdrop_bottom": "#18191a",
         "glow_primary": (254, 128, 25, 36),
         "glow_secondary": (250, 189, 47, 22),
-        "sidebar_top": "rgba(40, 40, 40, 235)",
-        "sidebar_bottom": "rgba(29, 32, 33, 235)",
         "glass_panel": "rgba(50, 48, 47, 210)",
         "table_bg": "rgba(29, 32, 33, 215)",
         "input_bg": "rgba(24, 26, 27, 200)",
@@ -730,8 +704,6 @@ THEMES = {
         "backdrop_bottom": "#15131f",
         "glow_primary": (235, 188, 186, 38),
         "glow_secondary": (196, 167, 231, 26),
-        "sidebar_top": "rgba(31, 29, 46, 232)",
-        "sidebar_bottom": "rgba(25, 23, 36, 232)",
         "glass_panel": "rgba(38, 35, 58, 200)",
         "table_bg": "rgba(25, 23, 36, 205)",
         "input_bg": "rgba(20, 18, 30, 190)",
@@ -774,8 +746,6 @@ THEMES = {
         "backdrop_bottom": "#061420",
         "glow_primary": (79, 216, 247, 44),
         "glow_secondary": (45, 212, 191, 34),
-        "sidebar_top": "rgba(10, 32, 47, 150)",
-        "sidebar_bottom": "rgba(6, 20, 31, 150)",
         "glass_panel": "rgba(12, 36, 52, 120)",
         "table_bg": "rgba(6, 22, 34, 130)",
         "input_bg": "rgba(4, 18, 28, 140)",
@@ -812,10 +782,8 @@ GLASS_BG         = "rgba(255, 255, 255, 10)"
 GLASS_BG_HOVER   = "rgba(255, 255, 255, 20)"
 GLASS_BG_PRESSED = "rgba(255, 255, 255, 6)"
 GLASS_BORDER     = "rgba(255, 255, 255, 20)"
-GLASS_HILITE     = "rgba(255, 255, 255, 38)"
 GLASS_PANEL      = "rgba(24, 30, 38, 165)"
-SIDEBAR_TOP      = "rgba(26, 32, 41, 215)"
-SIDEBAR_BOTTOM   = "rgba(16, 20, 26, 215)"
+NAV_LINE         = "rgba(255, 255, 255, 42)"
 TABLE_BG         = "rgba(16, 20, 26, 175)"
 INPUT_BG         = "rgba(8, 11, 15, 150)"
 INPUT_BG_FOCUS   = "rgba(8, 11, 15, 210)"
@@ -823,7 +791,6 @@ PRIMARY_TEXT     = "#eafffb"
 SUBTLE_BG        = "rgba(255, 255, 255, 5)"
 SUBTLE_BORDER    = "rgba(255, 255, 255, 10)"
 SCROLL_HANDLE    = "rgba(255, 255, 255, 30)"
-ROW_ALT_TINT     = "rgba(255, 255, 255, 6)"
 
 # Backdrop gradient + the two soft light spots behind the glass
 BACKDROP_TOP     = "#0d1117"
@@ -847,9 +814,9 @@ def is_light_theme(theme_id: str | None = None) -> bool:
 def set_theme(theme_id: str | None) -> str:
     """Switches active palette colors and module-level theme tokens."""
     global _ACTIVE_THEME_ID
-    global GLASS_BG, GLASS_BG_HOVER, GLASS_BG_PRESSED, GLASS_BORDER, GLASS_HILITE
-    global GLASS_PANEL, SIDEBAR_TOP, SIDEBAR_BOTTOM, TABLE_BG, INPUT_BG, INPUT_BG_FOCUS
-    global PRIMARY_TEXT, SUBTLE_BG, SUBTLE_BORDER, SCROLL_HANDLE, ROW_ALT_TINT
+    global GLASS_BG, GLASS_BG_HOVER, GLASS_BG_PRESSED, GLASS_BORDER
+    global GLASS_PANEL, NAV_LINE, TABLE_BG, INPUT_BG, INPUT_BG_FOCUS
+    global PRIMARY_TEXT, SUBTLE_BG, SUBTLE_BORDER, SCROLL_HANDLE
     global BACKDROP_TOP, BACKDROP_BOTTOM, GLOW_PRIMARY, GLOW_SECONDARY, GLOW_CYAN, GLOW_VIOLET
 
     tid = str(theme_id or DEFAULT_THEME_ID).strip()
@@ -874,8 +841,6 @@ def set_theme(theme_id: str | None) -> str:
     GLOW_SECONDARY = spec["glow_secondary"]
     GLOW_CYAN = GLOW_PRIMARY
     GLOW_VIOLET = GLOW_SECONDARY
-    SIDEBAR_TOP = spec["sidebar_top"]
-    SIDEBAR_BOTTOM = spec["sidebar_bottom"]
     GLASS_PANEL = spec["glass_panel"]
     TABLE_BG = spec["table_bg"]
     INPUT_BG = spec["input_bg"]
@@ -886,21 +851,19 @@ def set_theme(theme_id: str | None) -> str:
         GLASS_BG_HOVER   = "rgba(15, 23, 42, 22)"
         GLASS_BG_PRESSED = "rgba(15, 23, 42, 34)"
         GLASS_BORDER     = "rgba(15, 23, 42, 34)"
-        GLASS_HILITE     = "rgba(255, 255, 255, 210)"
         SUBTLE_BG        = "rgba(15, 23, 42, 8)"
         SUBTLE_BORDER    = "rgba(15, 23, 42, 20)"
         SCROLL_HANDLE    = "rgba(15, 23, 42, 55)"
-        ROW_ALT_TINT     = "rgba(15, 23, 42, 8)"
+        NAV_LINE         = "rgba(15, 23, 42, 55)"
     else:
         GLASS_BG         = "rgba(255, 255, 255, 10)"
         GLASS_BG_HOVER   = "rgba(255, 255, 255, 20)"
         GLASS_BG_PRESSED = "rgba(255, 255, 255, 6)"
         GLASS_BORDER     = "rgba(255, 255, 255, 20)"
-        GLASS_HILITE     = "rgba(255, 255, 255, 38)"
         SUBTLE_BG        = "rgba(255, 255, 255, 5)"
         SUBTLE_BORDER    = "rgba(255, 255, 255, 10)"
         SCROLL_HANDLE    = "rgba(255, 255, 255, 30)"
-        ROW_ALT_TINT     = "rgba(255, 255, 255, 6)"
+        NAV_LINE         = "rgba(255, 255, 255, 42)"
 
     return tid
 
@@ -944,112 +907,6 @@ def apply_theme(app=None, theme_id: str | None = None, *, persist: bool = False)
         from . import glass
         glass.refresh()
     return resolved
-
-
-def dark_input_style() -> str:
-    """Shared override stylesheet for form controls sitting on a darker
-    surface than the app background (e.g. a dialog card) - QLineEdit,
-    QSpinBox, QCheckBox, and QRadioButton tinted to Color.BG_APP with an
-    accent-soft border, matching the global QSS in stylesheet() but meant
-    to be applied locally via setStyleSheet() on individual widgets.
-
-    This exists so screens don't each hand-roll their own near-identical
-    dark-input QSS block (which silently drifts from this file whenever
-    the palette changes here but not in the copy). Any screen needing a
-    darker-than-default input control should call this instead of
-    defining its own version.
-    """
-    A = ASSETS.as_posix()
-    return f"""
-        QLineEdit {{
-            background-color: {Color.BG_APP};
-            color: {Color.TEXT_PRIMARY};
-            border: 1px solid {Color.ACCENT_SOFT_BORDER};
-            border-radius: {RADIUS_SM}px;
-            padding: 7px 10px;
-            selection-background-color: {Color.ACCENT_SOFT};
-        }}
-        QLineEdit:hover {{
-            border-color: {Color.ACCENT_SOFT_BORDER};
-        }}
-        QLineEdit:focus {{
-            border: 1px solid {Color.ACCENT};
-        }}
-        QLineEdit:disabled {{
-            color: {Color.TEXT_DISABLED};
-            background-color: {Color.BG_SURFACE};
-            border-color: {Color.BORDER};
-        }}
-        QSpinBox, QDoubleSpinBox, QComboBox {{
-            background-color: {Color.BG_APP};
-            color: {Color.TEXT_PRIMARY};
-            border: 1px solid {Color.ACCENT_SOFT_BORDER};
-            border-radius: {RADIUS_SM}px;
-            padding: 6px 8px;
-            selection-background-color: {Color.ACCENT_SOFT};
-        }}
-        QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
-            border: 1px solid {Color.ACCENT};
-        }}
-        QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{
-            color: {Color.TEXT_DISABLED};
-            background-color: {Color.BG_SURFACE};
-            border-color: {Color.BORDER};
-        }}
-        QComboBox::drop-down {{
-            border: none;
-            width: 26px;
-        }}
-        QComboBox QAbstractItemView {{
-            background-color: {Color.BG_RAISED};
-            border: 1px solid {Color.BORDER};
-            border-radius: {RADIUS_SM}px;
-            color: {Color.TEXT_PRIMARY};
-            selection-background-color: {Color.ACCENT_SOFT};
-            selection-color: {Color.TEXT_PRIMARY};
-            outline: none;
-            padding: 4px;
-        }}
-        QCheckBox, QRadioButton {{
-            spacing: 8px;
-            color: {Color.TEXT_PRIMARY};
-            background: transparent;
-        }}
-        QCheckBox:disabled, QRadioButton:disabled {{
-            color: {Color.TEXT_DISABLED};
-        }}
-        QCheckBox::indicator {{
-            background-color: {Color.BG_APP};
-            border: 1px solid {Color.ACCENT_SOFT_BORDER};
-            border-radius: 3px;
-            width: 15px;
-            height: 15px;
-        }}
-        QCheckBox::indicator:checked {{
-            background-color: {Color.ACCENT};
-            border: 1px solid {Color.ACCENT};
-            image: url("{A}/check.svg");
-        }}
-        QCheckBox::indicator:disabled {{
-            background-color: {Color.BG_SURFACE};
-            border-color: {Color.BORDER};
-        }}
-        QRadioButton::indicator {{
-            background-color: {Color.BG_APP};
-            border: 1px solid {Color.ACCENT_SOFT_BORDER};
-            border-radius: 8px;
-            width: 15px;
-            height: 15px;
-        }}
-        QRadioButton::indicator:checked {{
-            background-color: {Color.ACCENT};
-            border: 1px solid {Color.ACCENT};
-        }}
-        QRadioButton::indicator:disabled {{
-            background-color: {Color.BG_SURFACE};
-            border-color: {Color.BORDER};
-        }}
-    """
 
 
 _FONT_FALLBACKS_INSTALLED = False
@@ -1152,16 +1009,11 @@ def stylesheet() -> str:
     ar, ag, ab = _hex_to_rgb(C.ACCENT)
     hr, hg, hb = _hex_to_rgb(C.ACCENT_HOVER)
     dr, dg, db = _hex_to_rgb(C.DANGER)
+    wr, wg, wb = _hex_to_rgb(C.WARNING)
 
-    p_top = f"rgba({ar}, {ag}, {ab}, {230 if light else 70})"
-    p_bot = f"rgba({ar}, {ag}, {ab}, {195 if light else 30})"
-    p_bdr = f"rgba({ar}, {ag}, {ab}, {245 if light else 120})"
-    p_top_hi = f"rgba({min(255, hr + 40)}, {min(255, hg + 40)}, {min(255, hb + 40)}, {200 if light else 160})"
-    p_hov_top = f"rgba({hr}, {hg}, {hb}, {245 if light else 95})"
-    p_hov_bot = f"rgba({hr}, {hg}, {hb}, {215 if light else 50})"
-    p_hov_bdr = f"rgba({hr}, {hg}, {hb}, {255 if light else 180})"
-    p_hov_hi = f"rgba({min(255, hr + 55)}, {min(255, hg + 55)}, {min(255, hb + 55)}, {230 if light else 200})"
-    p_press = f"rgba({ar}, {ag}, {ab}, {210 if light else 85})"
+    p_bg = f"rgba({ar}, {ag}, {ab}, {230 if light else 40})"
+    p_hov_bg = f"rgba({hr}, {hg}, {hb}, {255 if light else 66})"
+    p_press = f"rgba({ar}, {ag}, {ab}, {200 if light else 26})"
     p_dis_fg = "rgba(255, 255, 255, 175)" if light else f"rgba(234, 255, 251, 80)"
     p_dis_bg = f"rgba({ar}, {ag}, {ab}, {70 if light else 12})"
     p_dis_bdr = f"rgba({ar}, {ag}, {ab}, {90 if light else 36})"
@@ -1169,7 +1021,6 @@ def stylesheet() -> str:
     d_fg = "#991b1b" if light else "#ffd6d6"
     d_bg = f"rgba({dr}, {dg}, {db}, {26 if light else 22})"
     d_bdr = f"rgba({dr}, {dg}, {db}, {130 if light else 90})"
-    d_top_hi = f"rgba(255, 210, 210, {180 if light else 110})"
     d_hov_bg = f"rgba({dr}, {dg}, {db}, {46 if light else 45})"
     d_hov_bdr = f"rgba({dr}, {dg}, {db}, {200 if light else 160})"
     d_dis_fg = "rgba(153, 27, 27, 110)" if light else "rgba(255, 214, 214, 70)"
@@ -1224,10 +1075,9 @@ QLabel[role="subheading"] {{
     color: {C.TEXT_SECONDARY};
 }}
 QLabel[role="section"] {{
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 700;
-    color: {C.TEXT_SECONDARY};
-    letter-spacing: 1px;
+    color: {C.TEXT_BRIGHT};
 }}
 QLabel[role="muted"] {{
     color: {C.TEXT_MUTED};
@@ -1235,6 +1085,17 @@ QLabel[role="muted"] {{
 QLabel[role="hint"] {{
     color: {C.TEXT_MUTED};
     font-size: 12px;
+}}
+QLabel[role="name"] {{
+    color: {C.TEXT_PRIMARY};
+    font-weight: 600;
+}}
+QLabel[role="picture"] {{                /* where a cover goes, until it is loaded */
+    background-color: {SUBTLE_BG};
+    border: 1px solid {GLASS_BORDER};
+    border-radius: 10px;
+    color: {C.TEXT_MUTED};
+    font-size: 11px;
 }}
 QLabel[role="success"] {{ color: {C.SUCCESS}; }}
 QLabel[role="warning"] {{ color: {C.WARNING}; }}
@@ -1259,7 +1120,6 @@ QPushButton {{
     background-color: {GLASS_BG};
     color: {C.TEXT_PRIMARY};
     border: 1px solid {GLASS_BORDER};
-    border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_MD}px;
     padding: 7px 16px;
     font-weight: 600;
@@ -1283,16 +1143,11 @@ QPushButton:focus {{
 
 QPushButton[variant="primary"] {{
     color: {PRIMARY_TEXT};
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 {p_top}, stop:1 {p_bot});
-    border: 1px solid {p_bdr};
-    border-top: 1px solid {p_top_hi};
+    background-color: {p_bg};
+    border: 1px solid {C.ACCENT};
 }}
 QPushButton[variant="primary"]:hover {{
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 {p_hov_top}, stop:1 {p_hov_bot});
-    border: 1px solid {p_hov_bdr};
-    border-top: 1px solid {p_hov_hi};
+    background-color: {p_hov_bg};
 }}
 QPushButton[variant="primary"]:pressed {{
     background-color: {p_press};
@@ -1307,7 +1162,6 @@ QPushButton[variant="danger"] {{
     color: {d_fg};
     background-color: {d_bg};
     border: 1px solid {d_bdr};
-    border-top: 1px solid {d_top_hi};
 }}
 QPushButton[variant="danger"]:hover {{
     background-color: {d_hov_bg};
@@ -1329,13 +1183,29 @@ QPushButton[variant="flat"]:hover {{
     color: {C.TEXT_PRIMARY};
     background-color: {GLASS_BG_HOVER};
 }}
+QPushButton[variant="warning"] {{
+    background-color: rgba({wr}, {wg}, {wb}, 18);
+    color: {C.WARNING};
+    border: 1px solid rgba({wr}, {wg}, {wb}, 110);
+}}
+QPushButton[variant="warning"]:hover {{
+    background-color: rgba({wr}, {wg}, {wb}, 40);
+}}
+QPushButton[chip="true"] {{
+    padding: 3px 11px;
+    font-weight: 500;
+}}
+QPushButton[chip="true"]:checked {{
+    background-color: rgba({ar}, {ag}, {ab}, 40);
+    border: 1px solid {C.ACCENT};
+}}
 QPushButton[compact="true"] {{
     padding: 3px 11px;
     min-height: 20px;
 }}
 
 /* ====================== Line edits / spin boxes ====================== */
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
+QLineEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QTimeEdit, QComboBox {{
     background-color: {INPUT_BG};
     color: {C.TEXT_PRIMARY};
     border: 1px solid {GLASS_BORDER};
@@ -1347,7 +1217,7 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
     border-color: {C.ACCENT_SOFT_BORDER};
 }}
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
+QLineEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTimeEdit:focus, QComboBox:focus {{
     border: 1px solid {C.ACCENT};
     background-color: {INPUT_BG_FOCUS};
 }}
@@ -1366,6 +1236,11 @@ QLineEdit[role="search"] {{
 
 QComboBox {{
     combobox-popup: 0;                 /* a scrolling list (max ~10 rows), not a screen-tall menu */
+}}
+QComboBox QLineEdit {{                 /* the text of a combo box that can be typed in */
+    background: transparent;
+    border: none;
+    padding: 0;
 }}
 QComboBox::drop-down {{
     border: none;
@@ -1388,18 +1263,18 @@ QComboBox QAbstractItemView {{
     padding: 4px;
 }}
 
-QSpinBox::up-button, QSpinBox::down-button,
+QSpinBox::up-button, QSpinBox::down-button, QTimeEdit::up-button, QTimeEdit::down-button,
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
     width: 16px;
     background: transparent;
     border: none;
 }}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+QSpinBox::up-arrow, QTimeEdit::up-arrow, QDoubleSpinBox::up-arrow {{
     image: url("{A}/chevron_up.svg");
     width: 9px;
     height: 6px;
 }}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+QSpinBox::down-arrow, QTimeEdit::down-arrow, QDoubleSpinBox::down-arrow {{
     image: url("{A}/chevron_down.svg");
     width: 9px;
     height: 6px;
@@ -1411,21 +1286,20 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
 
 /* =============================== Checkboxes / radios =============================== */
 QRadioButton[tile="true"] {{
-    background-color: {GLASS_BG};
+    background-color: {GLASS_PANEL};
     border: 1px solid {GLASS_BORDER};
-    border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_LG}px;
     padding: 11px 14px;
     spacing: 10px;
     min-height: 22px;
 }}
 QRadioButton[tile="true"]:hover {{
-    background-color: {GLASS_BG_HOVER};
-    border-color: rgba({ar}, {ag}, {ab}, 100);
+    background-color: rgba({ar}, {ag}, {ab}, 18);
+    border-color: rgba({ar}, {ag}, {ab}, 150);
 }}
 QRadioButton[tile="true"]:checked {{
-    background-color: rgba({ar}, {ag}, {ab}, 28);
-    border: 1px solid rgba({ar}, {ag}, {ab}, 160);
+    background-color: rgba({ar}, {ag}, {ab}, 26);
+    border: 1px solid {C.ACCENT};
     color: {C.TEXT_BRIGHT};
 }}
 QCheckBox, QRadioButton {{
@@ -1449,11 +1323,15 @@ QCheckBox::indicator:hover, QRadioButton::indicator:hover {{
     border-color: {C.ACCENT};
 }}
 QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {C.ACCENT_HOVER}, stop:1 {C.ACCENT_PRESSED});
+    background-color: {C.ACCENT};
     border-color: {C.ACCENT};
 }}
 QCheckBox::indicator:checked {{
     image: url("{A}/check.svg");
+}}
+QRadioButton::indicator:checked {{
+    background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+        stop:0 {C.ACCENT}, stop:0.5 {C.ACCENT}, stop:0.6 rgba({ar}, {ag}, {ab}, 0), stop:1 rgba({ar}, {ag}, {ab}, 0));
 }}
 QTableView::indicator, QListView::indicator {{
     width: 18px;
@@ -1466,7 +1344,7 @@ QTableView::indicator:hover, QListView::indicator:hover {{
     border-color: {C.ACCENT};
 }}
 QTableView::indicator:checked, QListView::indicator:checked {{
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {C.ACCENT_HOVER}, stop:1 {C.ACCENT_PRESSED});
+    background-color: {C.ACCENT};
     border-color: {C.ACCENT};
     image: url("{A}/check.svg");
 }}
@@ -1478,37 +1356,80 @@ QCheckBox:disabled, QRadioButton:disabled {{
 QFrame[card="true"], QFrame[glass="true"] {{
     background-color: {GLASS_PANEL};
     border: 1px solid {GLASS_BORDER};
-    border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_LG}px;
+}}
+/* a part of a page sits right on the background, with a thin line above it */
+QFrame[section="true"] {{
+    background: transparent;
+    border: none;
+    border-top: 1px solid {GLASS_BORDER};
+}}
+QFrame[section="side"] {{                /* the options beside a page, like the sidebar */
+    background: transparent;
+    border: none;
+    border-left: 1px solid {NAV_LINE};
 }}
 QFrame[glass="info"] {{
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba({ar}, {ag}, {ab}, 38), stop:1 rgba({ar}, {ag}, {ab}, 10));
-    border: 1px solid rgba({ar}, {ag}, {ab}, 85);
-    border-radius: {RADIUS_MD}px;
+    background-color: rgba({ar}, {ag}, {ab}, 22);
+    border: 1px solid rgba({ar}, {ag}, {ab}, 70);
+    border-radius: 12px;
+}}
+QLabel[notice="warning"], QFrame[notice="warning"] {{
+    background-color: rgba({wr}, {wg}, {wb}, 18);
+    border: 1px solid rgba({wr}, {wg}, {wb}, 90);
+    border-radius: 12px;
+}}
+QLabel[notice="danger"] {{
+    background-color: rgba({dr}, {dg}, {db}, 18);
+    border: 1px solid rgba({dr}, {dg}, {db}, 90);
+    border-radius: 12px;
+    color: {C.DANGER};
+}}
+QLabel[notice] {{
+    padding: 10px 14px;
 }}
 QGroupBox {{
-    background-color: {GLASS_PANEL};
-    border: 1px solid {GLASS_BORDER};
-    border-top: 1px solid {GLASS_HILITE};
-    border-radius: {RADIUS_LG}px;
+    background: transparent;
+    border: none;
+    border-top: 1px solid {GLASS_BORDER};
     margin-top: 0px;
-    padding: 32px 14px 10px 14px;
-    font-size: 11px;
+    padding: 44px 0px 8px 0px;
+    font-size: 15px;
     font-weight: 700;
+}}
+QGroupBox[first="true"] {{               /* on top of a page: nothing to separate it from */
+    border: none;
+    padding-top: 32px;
 }}
 QGroupBox::title {{
     subcontrol-origin: padding;
     subcontrol-position: top left;
-    left: 16px;
-    top: 11px;
-    color: {C.ACCENT};
+    left: -3px;
+    top: 15px;
+    color: {C.TEXT_BRIGHT};
     background: transparent;
-    letter-spacing: 1px;
 }}
-QGroupBox QLabel, QGroupBox QCheckBox {{
+QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton {{
     font-size: 13px;
     font-weight: normal;
+}}
+QGroupBox QLabel[role="section"], QGroupBox QLabel[role="name"] {{
+    font-weight: 700;
+}}
+QGroupBox QLabel[role="picture"] {{
+    font-size: 11px;
+}}
+QGroupBox[first="true"]::title {{
+    top: 4px;
+}}
+QGroupBox[quiet="true"] {{               /* a part of a section: no line of its own */
+    border: none;
+    padding: 24px 0px 0px 0px;
+    font-size: 13px;
+}}
+QGroupBox[quiet="true"]::title {{
+    left: -3px;
+    top: 0px;
 }}
 QGroupBox QLabel[role="hint"] {{
     font-size: 12px;
@@ -1516,10 +1437,9 @@ QGroupBox QLabel[role="hint"] {{
 
 /* =============================== Sidebar =============================== */
 QFrame#sidebar {{
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 {SIDEBAR_TOP}, stop:1 {SIDEBAR_BOTTOM});
+    background: transparent;
     border: none;
-    border-right: 1px solid {GLASS_BORDER};
+    border-right: 1px solid {NAV_LINE};    /* the long line between the sidebar and the page */
 }}
 QListWidget#nav {{
     background: transparent;
@@ -1562,9 +1482,7 @@ QTabBar::tab:selected {{
 /* =============================== Tables =============================== */
 QTableWidget, QTableView {{
     background-color: {TABLE_BG};
-    alternate-background-color: {ROW_ALT_TINT};
     border: 1px solid {GLASS_BORDER};
-    border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_LG}px;
     gridline-color: transparent;
     color: {C.TEXT_PRIMARY};
@@ -1573,16 +1491,17 @@ QTableWidget, QTableView {{
     selection-color: {C.TEXT_BRIGHT};
     padding: 4px;
 }}
-QTableWidget::item, QTableView::item {{
-    padding: 8px 10px;
+QTableWidget::item, QTableView::item {{   /* up and down: also taken from buttons and bars in cells */
+    padding: 1px 10px;
     border: none;
+    border-bottom: 1px solid {SUBTLE_BG};
 }}
 QTableWidget::item:selected, QTableView::item:selected {{
     background-color: {sel_bg};
     color: {C.TEXT_BRIGHT};
 }}
 QTableWidget::item:hover {{
-    background-color: rgba(255, 255, 255, 12);
+    background-color: rgba({ar}, {ag}, {ab}, 24);
 }}
 QHeaderView {{
     background: transparent;
@@ -1593,9 +1512,8 @@ QHeaderView::section {{
     padding: 10px 10px 8px 10px;
     border: none;
     border-bottom: 1px solid {GLASS_BORDER};
-    font-weight: 700;
-    font-size: 11px;
-    letter-spacing: 0.6px;
+    font-weight: 600;
+    font-size: 12px;
 }}
 QTableCornerButton::section {{
     background: transparent;
@@ -1607,7 +1525,6 @@ QTableWidget QTableCornerButton::section {{ background: transparent; }}
 QListWidget, QListView {{
     background-color: {TABLE_BG};
     border: 1px solid {GLASS_BORDER};
-    border-top: 1px solid {GLASS_HILITE};
     border-radius: {RADIUS_LG}px;
     color: {C.TEXT_PRIMARY};
     outline: none;
@@ -1620,12 +1537,22 @@ QListWidget::item, QListView::item {{
     margin: 2px;
 }}
 QListWidget::item:hover, QListView::item:hover {{
-    background-color: {GLASS_BG};
+    background-color: rgba({ar}, {ag}, {ab}, 24);
 }}
 QListWidget::item:selected, QListView::item:selected {{
     background-color: {sel_bg};
     color: {C.TEXT_BRIGHT};
     border: 1px solid {sel_bdr};
+}}
+/* a list or table inside a section has no box of its own */
+QGroupBox QListWidget, QGroupBox QTableWidget {{
+    background: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+}}
+QGroupBox QListWidget::item {{
+    margin: 1px 0px;
 }}
 QListWidget#coverGrid::item {{
     padding: 8px 6px 6px 6px;
@@ -1639,19 +1566,20 @@ QListWidget#TransparentList {{
     padding: 0px;
 }}
 QListWidget#TransparentList::item {{
-    background-color: {C.BG_SURFACE};
-    border: 1px solid {C.BORDER};
-    border-radius: {RADIUS_MD}px;
-    margin: 0px 0px 6px 0px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-bottom: 1px solid {GLASS_BORDER};
+    border-radius: 0px;
+    margin: 0px;
     padding: 0px;
 }}
 QListWidget#TransparentList::item:hover {{
-    background-color: {C.BG_HOVER};
-    border-color: {C.ACCENT_SOFT_BORDER};
+    background-color: rgba({ar}, {ag}, {ab}, 18);
 }}
 QListWidget#TransparentList::item:selected {{
     background-color: {C.ACCENT_SOFT};
     border: 1px solid {C.ACCENT};
+    border-radius: 12px;
 }}
 
 /* =============================== Scrollbars =============================== */
@@ -1712,8 +1640,16 @@ QProgressBar {{
     max-height: 8px;
 }}
 QProgressBar::chunk {{
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {C.ACCENT_PRESSED}, stop:1 {C.ACCENT_HOVER});
+    background-color: {C.ACCENT};
     border-radius: 4px;
+}}
+QTableWidget QProgressBar {{             /* in the middle of its row */
+    max-height: 100px;
+    margin: 12px 0;
+    border-radius: 3px;
+}}
+QTableWidget QProgressBar::chunk {{
+    border-radius: 3px;
 }}
 QProgressBar[state="success"]::chunk {{ background-color: {C.SUCCESS}; }}
 QProgressBar[state="danger"]::chunk  {{ background-color: {C.DANGER}; }}

@@ -272,7 +272,7 @@ class TokensAndAuthTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication, QPushButton
         from mangadot_app.gui import theme
-        from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+        from mangadot_app.gui.settings_dialog import SettingsDialog
         from mangadot_app.gui.widgets import StatusPill
 
         app = QApplication.instance() or QApplication([])
@@ -295,9 +295,8 @@ class TokensAndAuthTest(unittest.TestCase):
         active_entry = next(x for x in real_list if x["id"] == t1["id"])
         with patch("mangadot_app.tokens.list_tokens", return_value=real_list), \
              patch("mangadot_app.tokens.get_active_token", return_value=active_entry), \
-             patch("mangadot_app.tokens.get_active_token_id", return_value=t1["id"]), \
-             patch("mangadot_app.config.get_skip_profile_screen", return_value=False):
-            dlg = StartupSettingsDialog()
+             patch("mangadot_app.tokens.get_active_token_id", return_value=t1["id"]):
+            dlg = SettingsDialog()
             self.addCleanup(dlg.close)
 
             self.assertEqual(dlg.token_list.count(), 2)

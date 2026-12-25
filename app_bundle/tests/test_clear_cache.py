@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 from mangadot_app import config, reminders, storage, tokens, updates
 from mangadot_app.gui import theme, update_ui, web_login_dialog
 from mangadot_app.gui.clear_cache_dialog import ClearCacheDialog
-from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui.settings_dialog import SettingsDialog
 
 SECRET = "mdot_secret_to_forget_123456"
 
@@ -161,7 +161,7 @@ class ClearCacheTest(unittest.TestCase):
         reason = ["An upload is running."]
         updater = update_ui.UpdateController(self.app, busy_reason=lambda: reason[0])
         self.addCleanup(updater.deleteLater)
-        settings = StartupSettingsDialog(stay_open_on_accept=True)
+        settings = SettingsDialog()
         settings.attach_updates(updater)
         with patch.object(web_login_dialog, "clear_loaded_profile", return_value=False), \
                 patch.object(ClearCacheDialog, "exec", lambda dialog: dialog.clear_button.click()):
@@ -181,15 +181,14 @@ class ClearCacheTest(unittest.TestCase):
         self.assertEqual(len(self.present()), len(storage.PARTS))
 
     def test_settings_window_does_not_save_the_old_values_again(self):
-        settings = StartupSettingsDialog(stay_open_on_accept=True)
-        self.assertEqual(settings.theme_combo.currentData(), "nord")
-        settings.skip_profile_checkbox.setChecked(True)
+        settings = SettingsDialog()
+        self.assertEqual(settings.theme_choice.current(), "nord")
         for part in (storage.SETTINGS, storage.LOGINS):
             storage.clear(part)
         settings._after_clearing([storage.SETTINGS, storage.LOGINS])
-        settings._save_app_preferences()
+        self.assertEqual(settings.theme_choice.current(), "abyss")
+        settings._on_accept()
         self.assertEqual(config.get_theme(), "abyss")
-        self.assertFalse(config.get_skip_profile_screen())
 
 
 if __name__ == "__main__":

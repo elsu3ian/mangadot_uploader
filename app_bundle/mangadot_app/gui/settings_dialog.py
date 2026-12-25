@@ -1,11 +1,13 @@
-"""Startup settings dialog (3-tab layout for 720p/768p compatibility)."""
-from PySide6.QtCore import Qt, Signal, QSize
-from PySide6.QtGui import QGuiApplication
+"""The Settings window: a list of pages on the left, the chosen page on the right.
+
+There is one for the whole app. What you change is used and saved at once, except the
+proxy: that one is checked first, when you click Done.
+"""
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QCheckBox, QMessageBox, QGroupBox, 
-    QFrame, QTabWidget, QWidget,
-    QListWidget, QListWidgetItem, QInputDialog, QComboBox, QScrollArea
+    QApplication, QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
 )
 
 from .. import compressor
@@ -17,8 +19,7 @@ from .. import updates
 from .. import util
 from .. import version
 from .widgets import (
-    heading, hint_label, section_label, action_button,
-    glyph_tile, ResponsiveRow, StatusPill
+    StatusPill, action_button, glyph_icon, heading, hint_label, open_centered, section_label
 )
 from . import glass, theme, thread_is_running, workers
 from .compressor_window import open_compressor
@@ -35,46 +36,122 @@ _TOKEN_STATUS_KIND = {
 }
 
 
-class _TabScrollArea(QScrollArea):
-    """Asks for its content's full height, so it only scrolls on small screens."""
+PAGES = (("account", "Account", "person"), ("appearance", "Appearance", "image"), ("compression", "Compression", "speed"),
+         ("network", "Network", "globe"), ("updates", "Updates and data", "refresh"))
 
-    def __init__(self, content):
+
+class _Picture(QPushButton):
+    """A choice drawn as a small window, in the colors or with the glass it stands for."""
+
+    def __init__(self, value, label, theme_id=None):
         super().__init__()
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setWidget(content)
+        self.value, self.label, self._theme_id = value, label, theme_id
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName(label)
+        self.setToolTip(label)
+        # the app's style sheet has a height for buttons, which wins over setFixedHeight()
+        height = 86 if theme_id else 80
+        self.setStyleSheet(f"min-width: 60px; min-height: {height}px; max-height: {height}px; padding: 0; border: 0;")
 
     def sizeHint(self):
-        return self.widget().sizeHint()
+        return QSize(90, super().sizeHint().height())
+
+    def paintEvent(self, _event):
+        spec = theme.THEMES[self._theme_id or theme.get_theme_id()]
+        colors = spec["colors"]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            painter.setOpacity(0.45)
+        box = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -24)
+        shape = QPainterPath()
+        shape.addRoundedRect(box, 9, 9)
+        fill = QLinearGradient(box.topLeft(), box.bottomRight())
+        if self._theme_id or self.value in ("", "off"):
+            fill.setColorAt(0, QColor(spec["backdrop_top"]))
+            fill.setColorAt(1, QColor(spec["backdrop_bottom"]))
+        else:                                       # something colorful to look through
+            for spot, color in ((0, "#2f6bff"), (0.45, "#8b5cf6"), (0.75, "#f97316"), (1, "#10b981")):
+                fill.setColorAt(spot, QColor(color))
+        painter.fillPath(shape, fill)
+        if not self._theme_id and self.value not in ("", "off"):
+            tint = QColor(spec["backdrop_top"])
+            tint.setAlpha({"blur": 95, "acrylic": 130, "mica": 205, "mica_alt": 230}[self.value])
+            painter.fillPath(shape, tint)
+        painter.setPen(Qt.NoPen)
+        left, top, width = box.left() + 10, box.top() + 11, box.width() - 20
+        for color, x, y, w, h in ((colors["ACCENT"], 0, 0, 0.32, 7), (colors["TEXT_PRIMARY"], 0, 15, 0.8, 4),
+                                  (colors["TEXT_MUTED"], 0, 24, 0.55, 4)):
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(QRectF(left + x, top + y, width * w, h), 2, 2)
+        chosen = self.isChecked()
+        edge = QColor(Color.ACCENT) if chosen or self.underMouse() or self.hasFocus() else QColor(Color.BORDER)
+        painter.setPen(QPen(edge, 2.4 if chosen else 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(shape)
+        painter.setPen(QColor(Color.TEXT_PRIMARY if chosen else Color.TEXT_SECONDARY))
+        text = painter.fontMetrics().elidedText(self.label, Qt.ElideRight, self.width())
+        painter.drawText(QRectF(0, box.bottom() + 3, self.width(), 21), Qt.AlignCenter, text)
+        painter.end()
 
 
-class StartupSettingsDialog(QDialog):
-    settings_confirmed = Signal()
+class PictureChoice(QWidget):
+    """A grid of pictures of which one is chosen."""
+
+    changed = Signal(str)
+
+    def __init__(self, choices, columns, themes=False):
+        super().__init__()
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(10)
+        self._group = QButtonGroup(self)
+        self._buttons = {}
+        for i, (value, label) in enumerate(choices):
+            button = self._buttons[value] = _Picture(value, label, value if themes else None)
+            self._group.addButton(button)
+            grid.addWidget(button, i // columns, i % columns)
+            button.clicked.connect(lambda _=False, value=value: self.changed.emit(value))
+        for column in range(columns):
+            grid.setColumnStretch(column, 1)
+
+    def values(self):
+        return list(self._buttons)
+
+    def current(self):
+        button = self._group.checkedButton()
+        return button.value if button is not None else None
+
+    def show_value(self, value):
+        """Marks `value` without telling anyone."""
+        if value in self._buttons:
+            self._buttons[value].setChecked(True)
+
+    def choose(self, value):
+        self._buttons[value].click()
+
+
+class SettingsDialog(QDialog):
+    settings_confirmed = Signal()               # Done was clicked, and the proxy works or was accepted
     window_size_reset_requested = Signal()
     theme_changed = Signal(str)
 
-    def __init__(self, parent=None, stay_open_on_accept=False, session=None, username=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
         glass.attach(self)
-        self.stay_open_on_accept = stay_open_on_accept
-        self.session = session
-        self.username = username or ""
-        self.setWindowTitle("MangaDot Uploader \u2014 Settings")
-        self.setWindowFlags(self.windowFlags() | Qt.MSWindowsFixedSizeDialogHint)
+        self.setWindowTitle("MangaDot Uploader - Settings")
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
 
+        # The connection in use. The fields can differ from it until Done is clicked.
         self.proxy_url = None
         self.proxy_no_verify = False
         self.debug_enabled = False
-        self.skip_profile_screen = config_mod.get_skip_profile_screen()
-        self.auto_refresh_web_session = config_mod.get_auto_refresh_web_session()
         saved_theme = config_mod.get_theme()
         self.theme_id = saved_theme if saved_theme in theme.THEMES else theme.get_theme_id()
         if self.theme_id != theme.get_theme_id():
             theme.apply_theme(QApplication.instance(), self.theme_id)
 
-        self.launch_mode = "normal"
-        self._dark_input_style = theme.dark_input_style()
 
         self._proxy_test_thread = None
         self._proxy_test_worker = None
@@ -92,107 +169,101 @@ class StartupSettingsDialog(QDialog):
         self._reload_tokens_ui()
         if controller() is not None:
             self.attach_updates(controller())
+        open_centered(self, 900, 640)
 
     def _build_ui(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 16, 20, 16)
-        outer.setSpacing(10)
-        self._outer_layout = outer
-
-        outer.addWidget(heading(
-            "Before we start",
-            "Manage Upload Tokens, networking & app behavior, and compression."
-        ))
-
-        self.tabs = QTabWidget()
-        self.tokens_tab = QWidget()
-        self.network_tab = QWidget()
-        self.compression_tab = QWidget()
-
-        self._build_tokens_tab()
-        self._build_network_tab()
-        self._build_compression_tab()
-
-        self.tabs.addTab(self.tokens_tab, "Account && Tokens")
-        self.tabs.addTab(self.network_tab, "Network && App")
-        self.tabs.addTab(self.compression_tab, "Compression")
-        outer.addWidget(self.tabs, 1)
-
-        # ---- shortcuts: Upload History and Dry Run ----
-        shortcuts = ResponsiveRow(breakpoint=560, spacing=12)
-
-        def _shortcut(glyph, title, text, button, tint):
-            tile = QFrame()
-            tile.setProperty("glass", "true")
-            row = QHBoxLayout(tile)
-            row.setContentsMargins(10, 8, 10, 8)
-            row.setSpacing(10)
-            row.addWidget(glyph_tile(glyph, tint, 16, 32), 0, Qt.AlignVCenter)
-            col = QVBoxLayout()
-            col.setSpacing(1)
-            t = QLabel(title)
-            t.setStyleSheet("font-weight: 600;")          # the color comes from the theme, also a new one
-            col.addWidget(t)
-            col.addWidget(hint_label(text))
-            row.addLayout(col, 1)
-            row.addWidget(button, 0, Qt.AlignVCenter)
-            return tile
-
-        self.history_button = action_button("Open", "secondary", "history")
-        self.history_button.clicked.connect(self._on_open_upload_history)
-        shortcuts.addWidget(_shortcut(
-            "history", "Upload history",
-            "Recorded series, chapter counts and release sync.",
-            self.history_button, Color.ACCENT
-        ), 1)
-
-        self.dry_run_button = action_button("Dry run", "danger", "flask")
-        self.dry_run_button.clicked.connect(self._on_dry_run)
-        shortcuts.addWidget(_shortcut(
-            "flask", "Preview only",
-            "See how your files are parsed, without signing in or uploading.",
-            self.dry_run_button, Color.CRIMSON
-        ), 1)
-        outer.addWidget(shortcuts)
+        body = QHBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        outer = self._outer_layout = QVBoxLayout()
+        outer.setContentsMargins(18, 16, 18, 14)
+        outer.setSpacing(12)
+        side = QVBoxLayout()
+        side.setSpacing(4)
+        side.addWidget(heading("Settings", glyph="settings"))
+        side.addSpacing(8)
+        self._page_buttons = QButtonGroup(self)
+        self.pages = QStackedWidget()
+        builders = (self._build_account_page, self._build_appearance_page, self._build_compression_page,
+                    self._build_network_page, self._build_updates_page)
+        for i, ((name, label, _glyph), build) in enumerate(zip(PAGES, builders)):
+            button = QPushButton("  " + label)
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            self._page_buttons.addButton(button, i)
+            side.addWidget(button)
+            content = QWidget()
+            layout = QVBoxLayout(content)
+            layout.setContentsMargins(4, 4, 8, 4)
+            layout.setSpacing(12)
+            build(layout)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(content)
+            self.pages.addWidget(scroll)
+        side.addStretch(1)
+        side_box = QFrame()
+        side_box.setObjectName("sidebar")
+        side.setContentsMargins(14, 16, 14, 14)
+        side_box.setLayout(side)
+        side_box.setFixedWidth(224)
+        self._page_buttons.idClicked.connect(self.pages.setCurrentIndex)
+        body.addWidget(side_box)
+        body.addLayout(outer, 1)
+        outer.addWidget(self.pages, 1)
 
         bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(10)
         bottom_row.addStretch(1)
-        self.cancel_button = action_button("Cancel", "flat")
-        self.cancel_button.clicked.connect(self.reject)
-        bottom_row.addWidget(self.cancel_button)
-        self.continue_button = action_button("  Continue", "primary", "forward")
-        self.continue_button.setLayoutDirection(Qt.RightToLeft)
-        self.continue_button.setMinimumWidth(140)
-        self.continue_button.setDefault(True)
-        self.continue_button.clicked.connect(self._on_accept)
-        bottom_row.addWidget(self.continue_button)
+        self.done_button = action_button("Done", "primary", "check")
+        self.done_button.setMinimumWidth(130)
+        self.done_button.setDefault(True)
+        self.done_button.clicked.connect(self._on_accept)
+        bottom_row.addWidget(self.done_button)
         outer.addLayout(bottom_row)
+        self._style_page_buttons()
+        self.show_page("account")
 
-        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
-        self.setFixedWidth(min(780, int(screen_geo.width() * 0.94)))
-        self.adjustSize()
-        self._fit_height()
+    def show_page(self, name):
+        i = [page[0] for page in PAGES].index(name)
+        self._page_buttons.button(i).setChecked(True)
+        self.pages.setCurrentIndex(i)
 
-        x = screen_geo.x() + (screen_geo.width() - self.width()) // 2
-        y = screen_geo.y() + (screen_geo.height() - self.height()) // 2
-        self.move(max(screen_geo.x(), x), max(screen_geo.y(), y))
+    def _style_page_buttons(self):
+        for button, (_name, _label, glyph) in zip(self._page_buttons.buttons(), PAGES):
+            button.setIcon(glyph_icon(glyph, Color.ACCENT, 16))
+            button.setStyleSheet(
+                f"QPushButton {{ text-align: left; border: 1px solid transparent; border-radius: 9px; background: transparent; "
+                f"color: {Color.TEXT_SECONDARY}; font-weight: 600; padding: 9px 10px; }}"
+                f"QPushButton:hover {{ background-color: {theme.GLASS_BG_HOVER}; color: {Color.TEXT_PRIMARY}; }}"
+                f"QPushButton:focus {{ border-color: {theme.accent_rgba(110)}; }}"
+                f"QPushButton:checked {{ background-color: {theme.accent_rgba(42)}; color: {Color.TEXT_PRIMARY}; }}")
 
-    def _fit_height(self):
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        self._outer_layout.activate()
-        self.setFixedHeight(min(self.sizeHint().height(), int(screen.availableGeometry().height() * 0.92)))
+    @staticmethod
+    def _group(layout, title):
+        box = QGroupBox(title)
+        box.setProperty("first", not layout.count())
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(8)
+        layout.addWidget(box)
+        return inner
 
-    def _build_tokens_tab(self):
-        layout = QVBoxLayout(self.tokens_tab)
-        layout.setContentsMargins(4, 8, 4, 4)
-        layout.setSpacing(10)
+    def _checkbox(self, text, checked, slot=None, tip=""):
+        box = QCheckBox(text)
+        box.setToolTip(tip)
+        box.setChecked(checked)
+        if slot is not None:
+            box.toggled.connect(slot)
+        return box
 
+    def _build_account_page(self, layout):
         header_row = QHBoxLayout()
         header_row.setSpacing(8)
         self.active_token_summary = QLabel("No Upload Token configured.")
         self.active_token_summary.setWordWrap(True)
-        self.active_token_summary.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
+        self.active_token_summary.setProperty("role", "name")
         header_row.addWidget(self.active_token_summary, 1)
 
         self.verify_all_tokens_button = action_button("Verify all", "secondary", "refresh")
@@ -202,23 +273,21 @@ class StartupSettingsDialog(QDialog):
 
         # Add token bar
         add_card = QFrame()
-        add_card.setProperty("glass", "true")
+        add_card.setProperty("section", "true")
         add_layout = QVBoxLayout(add_card)
-        add_layout.setContentsMargins(10, 8, 10, 8)
+        add_layout.setContentsMargins(0, 12, 0, 4)
         add_layout.setSpacing(6)
-        add_layout.addWidget(section_label("Add Named Upload Token"))
+        add_layout.addWidget(section_label("Add an upload token"))
 
         add_row = QHBoxLayout()
         add_row.setSpacing(8)
         self.token_name_input = QLineEdit()
-        self.token_name_input.setPlaceholderText("Site token name (e.g. Main)")
-        self.token_name_input.setStyleSheet(self._dark_input_style)
+        self.token_name_input.setPlaceholderText("Name, e.g. Main")
         self.token_name_input.setMinimumHeight(34)
 
         self.token_secret_input = QLineEdit()
         self.token_secret_input.setPlaceholderText("Paste mdot_... upload token")
         self.token_secret_input.setEchoMode(QLineEdit.Password)
-        self.token_secret_input.setStyleSheet(self._dark_input_style)
         self.token_secret_input.setMinimumHeight(34)
 
         self.add_token_button = action_button("Add && Verify", "primary", "forward")
@@ -231,7 +300,7 @@ class StartupSettingsDialog(QDialog):
         layout.addWidget(add_card)
 
         self.token_status_label = hint_label(
-            "Tokens are stored masked in UI and verified against MangaDot /api/profile."
+            "Get a token on mangadot.net and paste it here. It stays on this PC."
         )
         layout.addWidget(self.token_status_label)
 
@@ -241,180 +310,106 @@ class StartupSettingsDialog(QDialog):
         self.token_list.setFocusPolicy(Qt.NoFocus)
         self.token_list.setSelectionMode(QListWidget.NoSelection)
         self.token_list.setMinimumHeight(150)
-        self.token_list.setMaximumHeight(220)
         self.token_list.setSpacing(6)
         layout.addWidget(self.token_list, 1)
 
-    def _build_network_tab(self):
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 8, 4, 4)
-        layout.setSpacing(10)
+        self.profile_checkbox = self._checkbox(
+            "Show my profile after signing in", not config_mod.get_skip_profile_screen(),
+            lambda on: config_mod.set_skip_profile_screen(not on),
+            "Your MangaDot profile, before you choose what to upload. Your name on the start page always opens it.")
+        layout.addWidget(self.profile_checkbox)
+        self.auto_refresh_web_checkbox = self._checkbox(
+            "Renew the in-app browser sign-in when it runs out", config_mod.get_auto_refresh_web_session(),
+            config_mod.set_auto_refresh_web_session,
+            "If you sign in with the in-app browser, its session is renewed in the background with your saved cookies.")
+        layout.addWidget(self.auto_refresh_web_checkbox)
 
-        net_group = QGroupBox("NETWORK && DEBUGGING")
-        net_layout = QVBoxLayout(net_group)
-        net_layout.setContentsMargins(0, 0, 0, 0)
-        net_layout.setSpacing(8)
+    def _build_appearance_page(self, layout):
+        box = self._group(layout, "Window glass")
+        self.glass_choice = PictureChoice([(kind, "Theme default" if not kind else label) for kind, label in glass.CHOICES], 6)
+        self.glass_choice.show_value(config_mod.get_window_glass())
+        self.glass_choice.setEnabled(glass.supported())
+        self.glass_choice.changed.connect(self._on_glass_changed)
+        box.addWidget(self.glass_choice)
+        box.addWidget(hint_label("Blur and Acrylic show what is behind the window. Mica takes the colors of your desktop picture."
+                                 if glass.supported() else "Needs Windows 11."))
+        box = self._group(layout, "Color theme")
+        self.theme_choice = PictureChoice(theme.available_themes(), 4, themes=True)
+        self.theme_choice.show_value(self.theme_id)
+        self.theme_choice.changed.connect(self._on_theme_changed)
+        box.addWidget(self.theme_choice)
+        box = self._group(layout, "Window")
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.reset_window_button = action_button("Reset window size", "secondary", "refresh",
+                                                 "Forget the size of the main window and use the default one")
+        self.reset_window_button.clicked.connect(self._on_reset_window_size)
+        row.addWidget(self.reset_window_button)
+        self.reset_window_status = hint_label("")
+        row.addWidget(self.reset_window_status, 1)
+        box.addLayout(row)
+        layout.addStretch(1)
 
-        net_layout.addWidget(section_label("Proxy URL"))
+    def _build_network_page(self, layout):
+        box = self._group(layout, "Proxy")
         self.proxy_input = QLineEdit()
         self.proxy_input.setPlaceholderText("http://user:pass@host:port (blank = no proxy)")
-        self.proxy_input.setStyleSheet(self._dark_input_style)
         self.proxy_input.setMinimumHeight(34)
-        net_layout.addWidget(self.proxy_input)
-
-        self.no_verify_checkbox = QCheckBox("Disable SSL verification")
-        self.no_verify_checkbox.setToolTip("Only needed when the proxy does TLS interception.")
-        self.no_verify_checkbox.setStyleSheet(self._dark_input_style)
-        net_layout.addWidget(self.no_verify_checkbox)
-
-        self.debug_checkbox = QCheckBox("Log all HTTP traffic to api_requests.log")
-        self.debug_checkbox.setStyleSheet(self._dark_input_style)
-        net_layout.addWidget(self.debug_checkbox)
-
-        test_row = QHBoxLayout()
-        test_row.setSpacing(10)
-        self.test_button = action_button(
-            "Test proxy", "secondary", "globe",
-            "Check that the proxy above can reach MangaDot"
-        )
+        box.addWidget(self.proxy_input)
+        self.no_verify_checkbox = self._checkbox("Disable SSL verification", False,
+                                                 tip="Only needed when the proxy does TLS interception.")
+        box.addWidget(self.no_verify_checkbox)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.test_button = action_button("Test proxy", "secondary", "globe", "Check that the proxy above can reach MangaDot")
         self.test_button.clicked.connect(self._on_test_proxy)
-        test_row.addWidget(self.test_button)
+        row.addWidget(self.test_button)
         self.test_result_label = QLabel("")
         self.test_result_label.setWordWrap(True)
-        test_row.addWidget(self.test_result_label, 1)
-        net_layout.addLayout(test_row)
-        layout.addWidget(net_group)
+        row.addWidget(self.test_result_label, 1)
+        box.addLayout(row)
+        box.addWidget(hint_label("The proxy is used once you click Done. It can hold a password, so it is not saved: "
+                                 "after a restart the app waits for you to enter it before it signs in."))
+        box = self._group(layout, "Troubleshooting")
+        self.debug_checkbox = self._checkbox("Log all HTTP traffic to api_requests.log", False)
+        box.addWidget(self.debug_checkbox)
+        layout.addStretch(1)
 
-        app_group = QGroupBox("APP PREFERENCES")
-        app_layout = QVBoxLayout(app_group)
-        app_layout.setContentsMargins(0, 0, 0, 0)
-        app_layout.setSpacing(8)
-
-        self.skip_profile_checkbox = QCheckBox(
-            "Skip profile screen after sign-in (go straight to Manga Picker)"
-        )
-        self.skip_profile_checkbox.setChecked(self.skip_profile_screen)
-        self.skip_profile_checkbox.setStyleSheet(self._dark_input_style)
-        app_layout.addWidget(self.skip_profile_checkbox)
-
-        self.auto_refresh_web_checkbox = QCheckBox(
-            "Auto-refresh In-App Browser session on expiry"
-        )
-        self.auto_refresh_web_checkbox.setToolTip(
-            "When signed in via In-App Browser (not an Upload Token), silently reload MangaDot "
-            "to refresh cookies and Cloudflare clearance if an upload expires."
-        )
-        self.auto_refresh_web_checkbox.setChecked(self.auto_refresh_web_session)
-        self.auto_refresh_web_checkbox.setStyleSheet(self._dark_input_style)
-        app_layout.addWidget(self.auto_refresh_web_checkbox)
-
-        theme_row = QHBoxLayout()
-        theme_row.setSpacing(10)
-        theme_lbl = QLabel("Color theme:")
-        theme_lbl.setProperty("role", "muted")
-        self.theme_combo = QComboBox()
-        self.theme_combo.setMinimumHeight(34)
-        self.theme_combo.setStyleSheet(self._dark_input_style)
-        for tid, label in theme.available_themes():
-            self.theme_combo.addItem(label, tid)
-        cur_idx = self.theme_combo.findData(self.theme_id)
-        if cur_idx >= 0:
-            self.theme_combo.setCurrentIndex(cur_idx)
-        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
-        theme_row.addWidget(theme_lbl)
-        theme_row.addWidget(self.theme_combo, 1)
-        app_layout.addLayout(theme_row)
-
-        glass_row = QHBoxLayout()
-        glass_row.setSpacing(10)
-        glass_label = QLabel("Window glass:")
-        glass_label.setProperty("role", "muted")
-        self.glass_combo = QComboBox()
-        self.glass_combo.setMinimumHeight(34)
-        self.glass_combo.setStyleSheet(self._dark_input_style)
-        for kind, label in glass.CHOICES:
-            self.glass_combo.addItem(label, kind)
-        self.glass_combo.setCurrentIndex(max(0, self.glass_combo.findData(config_mod.get_window_glass())))
-        self.glass_combo.setToolTip("Blur and Acrylic show what is behind the window. Mica takes the colors of your desktop picture."
-                                    if glass.supported() else "Needs Windows 11.")
-        self.glass_combo.setEnabled(glass.supported())
-        self.glass_combo.currentIndexChanged.connect(self._on_glass_changed)
-        glass_row.addWidget(glass_label)
-        glass_row.addWidget(self.glass_combo, 1)
-        app_layout.addLayout(glass_row)
-
-        win_row = QHBoxLayout()
-        win_row.setSpacing(10)
-        self.reset_window_button = action_button(
-            "Reset window size", "secondary", "refresh",
-            "Reset remembered MainWindow size and maximized state back to default screen fit"
-        )
-        self.reset_window_button.clicked.connect(self._on_reset_window_size)
-        win_row.addWidget(self.reset_window_button)
-        self.reset_window_status = hint_label("")
-        win_row.addWidget(self.reset_window_status, 1)
-        app_layout.addLayout(win_row)
-
-        cache_row = QHBoxLayout()
-        cache_row.setSpacing(10)
-        self.clear_cache_button = action_button(
-            "Clear cache", "secondary", "delete",
-            "Remove temporary files, and if you want also your history, settings or logins"
-        )
-        self.clear_cache_button.clicked.connect(self._on_clear_cache)
-        cache_row.addWidget(self.clear_cache_button)
-        self.clear_cache_status = hint_label("Choose what to remove: pictures, logs, history, logins and more.")
-        cache_row.addWidget(self.clear_cache_status, 1)
-        app_layout.addLayout(cache_row)
-
-        layout.addWidget(app_group)
-
-        update_group = QGroupBox("UPDATES")
-        update_layout = QVBoxLayout(update_group)
-        update_layout.setContentsMargins(0, 0, 0, 0)
-        update_layout.setSpacing(8)
-        self.update_check_checkbox = QCheckBox("Check for new versions once a day")
-        self.update_check_checkbox.setToolTip("Asks GitHub for the newest version. No account or upload data is sent.")
-        self.update_check_checkbox.setChecked(updates.checks_enabled())
-        self.update_check_checkbox.setStyleSheet(self._dark_input_style)
-        update_layout.addWidget(self.update_check_checkbox)
-        update_row = QHBoxLayout()
-        update_row.setSpacing(10)
+    def _build_updates_page(self, layout):
+        box = self._group(layout, "Updates")
+        self.update_check_checkbox = self._checkbox(
+            "Check for new versions once a day", updates.checks_enabled(), updates.set_checks_enabled,
+            "Asks GitHub for the newest version. No account or upload data is sent.")
+        box.addWidget(self.update_check_checkbox)
+        row = QHBoxLayout()
+        row.setSpacing(10)
         self.check_updates_button = action_button("Check for updates", "secondary", "sync")
         self.check_updates_button.clicked.connect(self._on_check_updates)
         self.check_updates_button.setEnabled(False)         # until attach_updates()
-        update_row.addWidget(self.check_updates_button)
+        row.addWidget(self.check_updates_button)
         self.whats_new_button = action_button("What's new", "secondary", "info")
         self.whats_new_button.clicked.connect(lambda: show_whats_new(self))
-        update_row.addWidget(self.whats_new_button)
+        row.addWidget(self.whats_new_button)
         self.update_status_label = hint_label(f"You have version {version.__version__}.")
-        update_row.addWidget(self.update_status_label, 1)
-        update_layout.addLayout(update_row)
-        layout.addWidget(update_group)
+        row.addWidget(self.update_status_label, 1)
+        box.addLayout(row)
+        box = self._group(layout, "Data on this PC")
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.clear_cache_button = action_button("Clear cache", "secondary", "delete",
+                                                "Remove temporary files, and if you want also your history, settings or logins")
+        self.clear_cache_button.clicked.connect(self._on_clear_cache)
+        row.addWidget(self.clear_cache_button)
+        self.clear_cache_status = hint_label("Choose what to remove: pictures, logs, history, logins and more.")
+        row.addWidget(self.clear_cache_status, 1)
+        box.addLayout(row)
         layout.addStretch(1)
-        tab_layout = QVBoxLayout(self.network_tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        tab_layout.addWidget(_TabScrollArea(content))
 
-    def _build_compression_tab(self):
-        layout = QVBoxLayout(self.compression_tab)
-        layout.setContentsMargins(4, 8, 4, 4)
-        layout.setSpacing(8)
-
-        def group(title):
-            box = QGroupBox(title)
-            inner = QVBoxLayout(box)
-            inner.setSpacing(6)
-            inner.setContentsMargins(0, 0, 0, 0)
-            layout.addWidget(box)
-            return inner
-
-        uploads = group("UPLOADS")
-        self.mangadot_compression_cb = QCheckBox("Compress chapters the way MangaDot does before uploading")
-        self.mangadot_compression_cb.setStyleSheet(self._dark_input_style)
-        self.mangadot_compression_cb.setChecked(config_mod.get_mangadot_compression())
-        self.mangadot_compression_cb.toggled.connect(config_mod.set_mangadot_compression)
+    def _build_compression_page(self, layout):
+        uploads = self._group(layout, "Uploads")
+        self.mangadot_compression_cb = self._checkbox(
+            "Compress chapters the way MangaDot does before uploading", config_mod.get_mangadot_compression(),
+            config_mod.set_mangadot_compression)
         uploads.addWidget(self.mangadot_compression_cb)
         formats = ("Works with cbz, zip, cbr, rar, cb7 and 7z. The last four are sent as cbz."
                    if compressor.has_7zip() else
@@ -425,16 +420,13 @@ class StartupSettingsDialog(QDialog):
             hint = hint_label(text)
             hint.setContentsMargins(26, 0, 0, 0)
             uploads.addWidget(hint)
-
-        files = group("COMPRESS OR CONVERT FILES")
+        files = self._group(layout, "Compress or convert files")
+        files.addWidget(hint_label("Shrink or convert images, comics, videos and whole folders without uploading."))
         row = QHBoxLayout()
-        row.setSpacing(12)
-        row.addWidget(hint_label(
-            "Shrink or convert images, comics and whole folders without uploading. Lossless, lossy or to fit a "
-            "size, with a before and after view. Can also turn a folder of images into a cbz."), 1)
         self.compressor_button = action_button("Open compressor", "secondary", "image")
         self.compressor_button.clicked.connect(lambda: open_compressor())
-        row.addWidget(self.compressor_button, 0, Qt.AlignVCenter)
+        row.addWidget(self.compressor_button)
+        row.addStretch(1)
         files.addLayout(row)
         layout.addStretch(1)
 
@@ -473,14 +465,11 @@ class StartupSettingsDialog(QDialog):
             info_col = QVBoxLayout()
             info_col.setSpacing(2)
             title_lbl = QLabel(str(t["name"]))
-            title_lbl.setProperty("tokenRole", "title")
-            title_lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
+            title_lbl.setProperty("role", "name")
             sub_parts = [t["masked"]]
             if t.get("username"):
                 sub_parts.append(f"@{t['username']}")
             sub_lbl = hint_label(" \u00b7 ".join(sub_parts))
-            sub_lbl.setProperty("tokenRole", "subtitle")
-            sub_lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; background: transparent;")
             info_col.addWidget(title_lbl)
             info_col.addWidget(sub_lbl)
             row.addLayout(info_col, 1)
@@ -606,16 +595,9 @@ class StartupSettingsDialog(QDialog):
         self._threads.append(self._token_op_thread)
         self._workers.append(self._token_op_worker)
 
-    def _invalidate_cached_token_session(self):
-        # Drop any cached Bearer session if token registry changes so Upload History rebuilds cleanly.
-        if self.session is not None and str(self.session.headers.get("Authorization") or "").strip():
-            self.session = None
-            self.username = ""
-
     def _on_token_op_done(self, res):
         entry, err = res
         self._set_token_ops_enabled(True)
-        self._invalidate_cached_token_session()
         self._reload_tokens_ui()
         if err:
             self.token_status_label.setText(f"\u274c {err}")
@@ -626,7 +608,6 @@ class StartupSettingsDialog(QDialog):
 
     def _on_activate_token(self, token_id):
         tokens.set_active_token_id(token_id)
-        self._invalidate_cached_token_session()
         self._reload_tokens_ui()
         self.token_status_label.setText("Active Upload Token updated.")
 
@@ -647,20 +628,16 @@ class StartupSettingsDialog(QDialog):
         msg.exec()
         if msg.clickedButton() == yes_btn:
             tokens.remove_token(token_id)
-            self._invalidate_cached_token_session()
             self._reload_tokens_ui()
 
     # ---- Updates ----
     def attach_updates(self, updater):
-        """Shows `updater`'s banner above the tabs and turns on the check button."""
+        """Shows `updater`'s banner on top and turns on the check button."""
         self._updates = updater
         self.update_banner = UpdateBanner(source=updater)
         self._outer_layout.insertWidget(0, self.update_banner)
-        self.update_banner.height_changed.connect(self._fit_height)
         self.check_updates_button.setEnabled(True)
         updater.check_finished.connect(self._on_update_check_finished)
-        if not self.update_banner.isHidden():
-            self._fit_height()
 
     def current_proxy(self):
         """(proxy address or None, skip certificate checks), as typed right now."""
@@ -697,15 +674,16 @@ class StartupSettingsDialog(QDialog):
             self._after_clearing(dialog.cleared)
 
     def _after_clearing(self, cleared):
-        """This window still shows, and on Continue would save again, what was just removed."""
+        """This window still shows what was just removed."""
         if storage.SETTINGS in cleared:
-            self.skip_profile_checkbox.setChecked(config_mod.get_skip_profile_screen())
+            self.profile_checkbox.setChecked(not config_mod.get_skip_profile_screen())
             self.auto_refresh_web_checkbox.setChecked(config_mod.get_auto_refresh_web_session())
             self.update_check_checkbox.setChecked(updates.checks_enabled())
-            self.glass_combo.setCurrentIndex(max(0, self.glass_combo.findData(config_mod.get_window_glass())))
-            self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(config_mod.get_theme())))
+            self.glass_choice.show_value(config_mod.get_window_glass())
+            self.theme_choice.show_value(config_mod.get_theme())
+            self.theme_id = theme.apply_theme(QApplication.instance())
+            self.theme_changed.emit(self.theme_id)
         if storage.LOGINS in cleared:
-            self._invalidate_cached_token_session()
             self._reload_tokens_ui()
         if storage.REMINDERS in cleared:
             notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
@@ -742,90 +720,24 @@ class StartupSettingsDialog(QDialog):
             self.test_result_label.setText(f"\u274c {err}")
             self.test_result_label.setStyleSheet(f"color: {Color.DANGER};")
 
-    def _on_theme_combo_changed(self, _index=None):
-        tid = self.theme_combo.currentData()
-        if not tid:
-            return
-        self.theme_id = theme.apply_theme(QApplication.instance(), tid, persist=True)
+    def _on_theme_changed(self, theme_id):
+        self.theme_id = theme.apply_theme(QApplication.instance(), theme_id, persist=True)
         self.theme_changed.emit(self.theme_id)
 
-    def _on_glass_changed(self, _index=None):
-        config_mod.set_window_glass(self.glass_combo.currentData())
+    def _on_glass_changed(self, kind):
+        config_mod.set_window_glass(kind)
         glass.refresh()
 
     def apply_theme_colors(self):
-        self._dark_input_style = theme.dark_input_style()
-        for w in (
-            self.token_name_input, self.token_secret_input,
-            self.proxy_input, self.no_verify_checkbox, self.debug_checkbox,
-            self.skip_profile_checkbox, self.auto_refresh_web_checkbox, self.theme_combo, self.glass_combo,
-            self.update_check_checkbox,
-            self.mangadot_compression_cb,
-        ):
-            if w is not None:
-                w.setStyleSheet(self._dark_input_style)
-        if hasattr(self, "active_token_summary"):
-            self.active_token_summary.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600;")
-        # Update existing token-list row label colors in-place instead of calling
-        # _reload_tokens_ui() (which clears & deletes child QWidgets while
-        # theme.apply_theme() is still iterating QApplication.allWidgets()).
-        if hasattr(self, "token_list"):
-            for i in range(self.token_list.count()):
-                row_w = self.token_list.itemWidget(self.token_list.item(i))
-                if row_w is None:
-                    continue
-                for lbl in row_w.findChildren(QLabel):
-                    role = lbl.property("tokenRole")
-                    if role == "title":
-                        lbl.setStyleSheet(f"color: {Color.TEXT_PRIMARY}; font-weight: 600; background: transparent;")
-                    elif role == "subtitle":
-                        lbl.setStyleSheet(f"color: {Color.TEXT_SECONDARY}; background: transparent;")
-
-    def _on_open_upload_history(self):
-        from .upload_history_dialog import UploadHistoryDialog
-        session = self.session
-        username = self.username
-        if session is None:
-            proxy_url = self.proxy_input.text().strip() or None
-            no_verify = self.no_verify_checkbox.isChecked()
-            debug_enabled = self.debug_checkbox.isChecked()
-            session, token_info = tokens.build_active_token_session(
-                proxy_url=proxy_url,
-                proxy_no_verify=no_verify,
-                debug_enabled=debug_enabled,
-            )
-            if token_info and not username:
-                username = token_info.get("username") or ""
-        dialog = UploadHistoryDialog(parent=self, session=session, username=username)
-        dialog.exec()
-
-    def _save_app_preferences(self):
-        self.skip_profile_screen = self.skip_profile_checkbox.isChecked()
-        config_mod.set_skip_profile_screen(self.skip_profile_screen)
-        self.auto_refresh_web_session = self.auto_refresh_web_checkbox.isChecked()
-        config_mod.set_auto_refresh_web_session(self.auto_refresh_web_session)
-        updates.set_checks_enabled(self.update_check_checkbox.isChecked())
-        if self._updates is not None:
-            self._updates.settings_confirmed(*self.current_proxy())
-        if hasattr(self, "theme_combo") and self.theme_combo.currentData():
-            self.theme_id = str(self.theme_combo.currentData())
-            config_mod.set_theme(self.theme_id)
-
-    def _on_dry_run(self):
-        self.launch_mode = "dry_run"
-        self._save_app_preferences()
-        if self.stay_open_on_accept:
-            self.settings_confirmed.emit()
-        else:
-            self.accept()
+        self._style_page_buttons()
 
     def _on_accept(self):
         if self._accept_check_thread is not None and thread_is_running(self._accept_check_thread):
             return
         proxy_url = self.proxy_input.text().strip()
         if proxy_url:
-            self.continue_button.setEnabled(False)
-            self.continue_button.setText("Checking proxy\u2026")
+            self.done_button.setEnabled(False)
+            self.done_button.setText("Checking\u2026")
             verify = not self.no_verify_checkbox.isChecked()
             workers.prune_finished(self._threads, self._workers)
             self._accept_check_thread, self._accept_check_worker = workers.run_callable(
@@ -840,8 +752,8 @@ class StartupSettingsDialog(QDialog):
         self._finish_accept(proxy_url, (True, None))
 
     def _finish_accept(self, proxy_url, proxy_check_result):
-        self.continue_button.setEnabled(True)
-        self.continue_button.setText("Continue")
+        self.done_button.setEnabled(True)
+        self.done_button.setText("Done")
 
         ok, err = proxy_check_result
         if proxy_url and not ok:
@@ -859,13 +771,17 @@ class StartupSettingsDialog(QDialog):
         self.proxy_url = proxy_url or None
         self.proxy_no_verify = self.no_verify_checkbox.isChecked()
         self.debug_enabled = self.debug_checkbox.isChecked()
-        self._save_app_preferences()
-        self.launch_mode = "normal"
+        if self._updates is not None:
+            self._updates.settings_confirmed(self.proxy_url, self.proxy_no_verify)
+        self.accept()
+        self.settings_confirmed.emit()
 
-        if self.stay_open_on_accept:
-            self.settings_confirmed.emit()
-        else:
-            self.accept()
+    def reject(self):
+        """Closed without Done: the connection stays as it was."""
+        self.proxy_input.setText(self.proxy_url or "")
+        self.no_verify_checkbox.setChecked(self.proxy_no_verify)
+        self.debug_checkbox.setChecked(self.debug_enabled)
+        super().reject()
 
     def closeEvent(self, event):
         seen = set()

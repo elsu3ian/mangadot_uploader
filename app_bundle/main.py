@@ -20,9 +20,11 @@ import traceback
 import datetime
 import faulthandler
 from pathlib import Path
+from types import SimpleNamespace
 import shiboken6
 
-from PySide6.QtCore import Qt, QTimer, QThread, QObject, Signal, QEvent, qInstallMessageHandler, QtMsgType
+from PySide6.QtCore import QPoint, Qt, QTimer, QThread, QObject, Signal, QEvent, qInstallMessageHandler, QtMsgType
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QStackedWidget, QMessageBox, QWidget, QHBoxLayout,
     QVBoxLayout, QSpacerItem, QSizePolicy, QDialog
@@ -30,7 +32,9 @@ from PySide6.QtWidgets import (
 
 from mangadot_app.gui import glass, theme
 from mangadot_app.gui import thread_is_running
-from mangadot_app.gui.widgets import Backdrop, StepStrip, ProfileLoginPage, EmptyState
+from mangadot_app.gui.widgets import Backdrop, StepStrip
+from mangadot_app.gui.home_page import HomePage, SIGNED_IN, SIGNED_OUT, SIGNING_IN
+from mangadot_app.gui.profile_page import ProfilePage
 from mangadot_app.gui.picker_screen import PickerScreen
 from mangadot_app.gui.subset_picker_screen import SubsetPickerScreen
 from mangadot_app.gui.login_screen import LoginScreen
@@ -38,8 +42,9 @@ from mangadot_app.gui.group_config_dialog import GroupConfigScreen
 from mangadot_app.gui.folder_language_dialog import FolderLanguageDialog
 from mangadot_app.gui.title_review_screen import TitleReviewScreen
 from mangadot_app.gui.upload_progress_screen import UploadProgressScreen
-from mangadot_app.gui.settings_dialog import StartupSettingsDialog
+from mangadot_app.gui.settings_dialog import SettingsDialog
 from mangadot_app.gui.update_ui import UpdateBanner
+from mangadot_app.gui.compressor_window import open_compressor
 from mangadot_app.gui.summary_screen import SummaryScreen
 from mangadot_app.gui.multi_step_hosts import (
     MultiAttributionScreen, MultiSubsetScreen, MultiReviewScreen,
@@ -50,11 +55,9 @@ from mangadot_app import parser as parser_mod
 from mangadot_app import debugging
 from mangadot_app import config as config_mod
 from mangadot_app import net
+from mangadot_app import tokens
+from mangadot_app import updates
 
-_ASSETS_DIR = Path(__file__).resolve().parent / "mangadot_app" / "assets"
-_LOGO_PATH = _ASSETS_DIR / "mangadotnet-purple.svg"
-
-_STEP_LOGIN = 0
 _STEP_MANGA = 1
 _STEP_ATTRIBUTION = 2
 _STEP_REVIEW = 3
@@ -196,22 +199,6 @@ def _install_crash_handler():
 # 🧠 WORKERS & GUI LOGIC
 # ==============================================================================
 
-class _ProfileFetchWorker(QObject):
-    finished = Signal(object)  
-    def __init__(self, session, username=None):
-        super().__init__()
-        self.session = session
-        self.username = username
-
-    def run(self):
-        try:
-            profile = net.fetch_profile_stats(self.session, username=self.username)
-        except Exception as exc:
-            logging.warning("Profile fetch failed: %s", exc)
-            profile = None
-        self.finished.emit(profile)
-
-
 class _SummaryDetailsWorker(QObject):
     finished = Signal(object, object, dict)
 
@@ -242,6 +229,8 @@ class _SummaryDetailsWorker(QObject):
 
 class MainWindow(QMainWindow):
     window_closed = Signal(object)
+    new_window_requested = Signal(str, list)        # what to start in it ("", "upload", "preview"), dropped folders
+    signed_in = Signal()
 
     def __init__(self, settings):
         super().__init__()
@@ -264,10 +253,12 @@ class MainWindow(QMainWindow):
         self.multi_upload_screen = None
         self.multi_summary_screen = None
         self.login_screen = None
-        self.profile_card = None
+        self.my_uploads_page = None
+        self._my_uploads_return = None
+        self.profile_page = None
+        self._profile_seen = False          # it is shown once after each sign-in
+        self._after_profile = None          # what its Continue button does
         self._chapter_map = {}
-        self._profile_thread = None
-        self._profile_worker = None
         self._summary_thread = None
         self._summary_worker = None
         self._multi_summary_threads = []
@@ -291,22 +282,30 @@ class MainWindow(QMainWindow):
         self._group_label = None
         self._group_config = {}
 
-        # Determine mode
-        self._is_dry_run = getattr(self.settings, "launch_mode", "normal") == "dry_run"
+        self._is_dry_run = False            # True for "Preview without uploading"
+        self._account = None                # who is signed in: username, user_id, session, label, detail
+        self._signed_in_with = None         # the login and connection that account belongs to
+        self._pending = None                # what to do once someone is signed in
+        self._unfinished = None             # the screen "Back to your upload" on the start page leads to
 
         central = Backdrop()                 # gradient + soft light behind the glass panels
         outer_layout = QHBoxLayout(central)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
 
-        # left: the step sidebar (logo, steps, Upload History, account)
+        # left: the step sidebar (logo, steps, Upload History, account), not on the start page
         self.step_strip = StepStrip()
+        self.step_strip.home_requested.connect(self._go_home)
+        self.step_strip.settings_requested.connect(self._open_settings)
         self.step_strip.history_requested.connect(self._open_upload_history)
         self.step_strip.whats_new_requested.connect(self._show_whats_new)
+        self.home_page = HomePage()
+        self._connect_home_page()
         notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
-        if notifier is not None:                       # due-reminder count on the sidebar
-            notifier.due_count_changed.connect(self.step_strip.set_due_count)
-            self.step_strip.set_due_count(notifier.due_count())
+        if notifier is not None:                       # due-reminder count
+            for place in (self.step_strip, self.home_page):
+                notifier.due_count_changed.connect(place.set_due_count)
+                place.set_due_count(notifier.due_count())
         outer_layout.addWidget(self.step_strip)
 
         # right: the current screen
@@ -328,23 +327,185 @@ class MainWindow(QMainWindow):
         self._apply_initial_window_geometry()
         self._restoring_geometry = False
 
-        if self._is_dry_run:
-            self._show_step_strip = True
-            self.step_strip.setVisible(True)
-            self.session = net.create_base_session(
-                self.settings.proxy_url, 
-                self.settings.proxy_no_verify, 
-                self.settings.debug_enabled
-            )
-            self.username = "Dry Run User"
-            self.user_id = "0"
-            self.step_strip.set_account("Dry run \u2014 nothing is uploaded", warn=True)
-            self._advance_to_manga_picker()
-            
+        self._show(self.home_page)
+        QShortcut(QKeySequence("Ctrl+,"), self, self._open_settings)
+        QShortcut(QKeySequence("Ctrl+N"), self, lambda: self.new_window_requested.emit("", []))
+
+    # -------------------------------------------------------------- start page
+    def _connect_home_page(self):
+        home = self.home_page
+        home.upload_requested.connect(self._request_upload)
+        home.preview_requested.connect(self._request_preview)
+        home.compress_requested.connect(lambda: open_compressor())
+        home.continue_requested.connect(self._back_to_unfinished)
+        home.resume_requested.connect(lambda: self._when_signed_in(self._offer_resume_if_paused))
+        home.account_requested.connect(self._on_account_clicked)
+        home.settings_requested.connect(self._open_settings)
+        home.uploads_requested.connect(self._open_upload_history)
+        home.whats_new_requested.connect(self._show_whats_new)
+        home.new_window_requested.connect(lambda: self.new_window_requested.emit("", []))
+
+    def begin(self, action="", folders=()):
+        """Called once the window is open: signs in, in the background, and starts `action`."""
+        if self._waits_for_proxy():
+            self.home_page.set_account(SIGNED_OUT, detail="Enter your proxy first")
         else:
-            self._show_step_strip = True
-            self.step_strip.setVisible(True)
-            self._start_login()
+            self._begin_sign_in()
+        if action == "upload":
+            self._request_upload(list(folders))
+        elif action == "preview":
+            self._request_preview()
+
+    def _refresh_home(self):
+        self.home_page.set_paused(self._paused_upload() is not None)
+        self.home_page.refresh()
+
+    @staticmethod
+    def _paused_upload():
+        """The paused upload, unless one is running: that one is saved in the same place."""
+        if any(w.busy_reason() for w in getattr(QApplication.instance(), "_open_windows", ())):
+            return None
+        return config_mod.load_paused_upload()
+
+    def _worth_keeping(self, screen):
+        if screen in (None, self.home_page, self.profile_page, self.summary_screen, self.multi_summary_screen):
+            return False
+        if screen is self.picker_screen:
+            return bool(screen._selected_folder or screen._series_jobs)
+        return True
+
+    def _go_home(self, keep=True):
+        """Shows the start page. An upload that was begun stays as it is, and can be gone back to."""
+        current = self.stack.currentWidget()
+        if current is self.my_uploads_page and current is not None:
+            current = self._my_uploads_return
+            self._drop_my_uploads_page()
+        if current is not self.home_page and current is not self.profile_page:
+            self._unfinished = current if keep and self._worth_keeping(current) else None
+            self.home_page.set_unfinished(
+                "" if self._unfinished is None else "Back to your preview" if self._is_dry_run
+                else "Back to your running upload" if self.busy_reason() else "Back to your upload")
+        self._show(self.home_page)
+
+    def _back_to_unfinished(self):
+        screen = self._unfinished
+        self._forget_unfinished()
+        if screen is not None and self.stack.indexOf(screen) != -1:
+            self._show(screen)
+
+    def _forget_unfinished(self):
+        self._unfinished = None
+        self.home_page.set_unfinished("")
+
+    def _may_start_over(self):
+        """Starting something new closes what was begun in this window."""
+        if self._unfinished is None:
+            return True
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Question)
+        msg.setWindowTitle("Start over?")
+        msg.setText("You have begun something in this window that isn't finished.")
+        msg.setInformativeText("Starting something new closes it. To keep it, use a new window.")
+        over = msg.addButton("Start over", QMessageBox.AcceptRole)
+        other = msg.addButton("Use a new window", QMessageBox.ActionRole)
+        msg.setDefaultButton(msg.addButton(QMessageBox.Cancel))
+        msg.exec()
+        if msg.clickedButton() is over:
+            return True
+        return None if msg.clickedButton() is other else False
+
+    def _request(self, action, folders, start):
+        may = None if self.busy_reason() else self._may_start_over()
+        if may is None:
+            self.new_window_requested.emit(action, folders)
+        elif may:
+            start()
+
+    def _request_upload(self, folders):
+        self._request("upload", folders, lambda: self._when_signed_in(lambda: self._start_upload(folders)))
+
+    def _request_preview(self):
+        self._request("preview", [], self._start_preview)
+
+    def _start_upload(self, folders):
+        if self._offer_resume_if_paused():
+            return
+
+        def choose():
+            self._use_account()
+            self._advance_to_manga_picker()
+            if folders:
+                self.picker_screen._handle_folder_paths(folders)
+        if self._profile_seen or config_mod.get_skip_profile_screen():
+            choose()
+        else:
+            self._open_profile(lambda: self._when_signed_in(choose))
+
+    def _start_preview(self):
+        self._is_dry_run = True
+        self.session = net.create_base_session(
+            self.settings.proxy_url, self.settings.proxy_no_verify, self.settings.debug_enabled)
+        self.username = "Preview"
+        self.user_id = "0"
+        self.step_strip.set_account("Preview: nothing is uploaded", warn=True)
+        self._advance_to_manga_picker()
+
+    def _use_account(self):
+        """What follows is done as the signed-in user."""
+        self._is_dry_run = False
+        self.session = self._account.session
+        self.username = self._account.username
+        self.user_id = self._account.user_id
+        self._show_account()
+
+    def _show_account(self):
+        who = self._account
+        self.home_page.set_account(SIGNED_IN, who.username, who.detail)
+        self.step_strip.set_account(f"Signed in as {who.username}" + (f"\n{who.label}" if who.label else ""))
+
+    # ----------------------------------------------------------------- profile
+    def _open_profile(self, then):
+        """Shows who is signed in. Continue does `then`."""
+        self._after_profile = then
+        self._profile_seen = True
+        if self.profile_page is None:
+            who = self._account
+            page = self.profile_page = ProfilePage(who.session, who.username, who.detail)
+            page.back_requested.connect(self._go_home)
+            page.settings_requested.connect(lambda: self._open_settings("account"))
+            page.continue_requested.connect(lambda: self._after_profile())
+        self._show(self.profile_page)
+
+    def _drop_profile_page(self):
+        page, self.profile_page = self.profile_page, None
+        self._profile_seen = False
+        if page is None:
+            return
+        if self.stack.currentWidget() is page:
+            self._show(self.home_page)
+        page.stop_background_work()
+        self.stack.removeWidget(page)
+        page.deleteLater()
+
+    # ---------------------------------------------------------------- settings
+    def _open_settings(self, page=""):
+        if page:
+            self.settings.show_page(page)
+        self.settings.showNormal()
+        self.settings.raise_()
+        self.settings.activateWindow()
+
+    def settings_closed(self):
+        """Signs in again if the login or the connection was changed."""
+        self._refresh_home()
+        if self._waits_for_proxy():
+            self._pending = None
+        elif self._unfinished is None and self._cycle_is_over() and self._login_key() != self._signed_in_with:
+            self._begin_sign_in()
+
+    def _cycle_is_over(self):
+        current = self.stack.currentWidget()
+        return not self._worth_keeping(self._my_uploads_return if current is self.my_uploads_page else current)
 
     def _fit_to_screen(self):
         """Open at a comfortable size, but never larger than the screen's free
@@ -361,7 +522,7 @@ class MainWindow(QMainWindow):
 
     def _apply_initial_window_geometry(self):
         """Restores remembered MainWindow size & maximized state (clamped to screen bounds)."""
-        saved = None if self._is_dry_run else config_mod.get_window_geometry()
+        saved = config_mod.get_window_geometry()
         if not saved:
             self._fit_to_screen()
             return
@@ -384,7 +545,7 @@ class MainWindow(QMainWindow):
             self.setWindowState(self.windowState() | Qt.WindowMaximized)
 
     def _save_window_geometry(self):
-        if not getattr(self, "_geometry_dirty", False) or self._is_dry_run:
+        if not getattr(self, "_geometry_dirty", False):
             return
         maximized = self.isMaximized()
         norm = self.normalGeometry() if (maximized and self.normalGeometry().isValid()) else self.geometry()
@@ -420,6 +581,9 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
 
     def changeEvent(self, event):
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow() \
+                and getattr(self, "stack", None) is not None and self.stack.currentWidget() is self.home_page:
+            self._refresh_home()            # an upload may have ended in another window
         if (event.type() == QEvent.WindowStateChange
                 and not getattr(self, "_restoring_geometry", False)
                 and self.isVisible()
@@ -439,14 +603,23 @@ class MainWindow(QMainWindow):
         the current screen; its Back button returns to that screen. Built
         fresh each time so it has the current session and account."""
         from mangadot_app.gui.my_uploads_screen import MyUploadsPage
-        old = getattr(self, "my_uploads_page", None)
+        old = self.my_uploads_page
         current = self.stack.currentWidget()
         if old is not None:
             if current is old:
                 old.refresh()
                 return
             self._drop_my_uploads_page()
-        page = MyUploadsPage(session=self.session, username=self.username or "")
+        if self._account is not None:
+            session, username = self._account.session, self._account.username
+        elif self._waits_for_proxy():
+            session, username = None, ""
+        else:                                   # not signed in (yet): the saved token is enough to look
+            session, info = tokens.build_active_token_session(
+                proxy_url=self.settings.proxy_url, proxy_no_verify=self.settings.proxy_no_verify,
+                debug_enabled=self.settings.debug_enabled)
+            username = (info or {}).get("username") or ""
+        page = MyUploadsPage(session=session, username=username)
         page.back_requested.connect(self._close_my_uploads)
         notifier = getattr(QApplication.instance(), "_reminder_notifier", None)
         if notifier is not None:
@@ -457,13 +630,12 @@ class MainWindow(QMainWindow):
         self._show(page)
 
     def _close_my_uploads(self):
-        back = getattr(self, "_my_uploads_return", None)
-        if back is not None and self.stack.indexOf(back) != -1:
-            self.stack.setCurrentWidget(back)
+        back = self._my_uploads_return
+        self._show(back if back is not None and self.stack.indexOf(back) != -1 else self.home_page)
         self._drop_my_uploads_page()
 
     def _drop_my_uploads_page(self):
-        page = getattr(self, "my_uploads_page", None)
+        page = self.my_uploads_page
         if page is None:
             return
         page.stop_background_work()
@@ -474,40 +646,19 @@ class MainWindow(QMainWindow):
     _TRACKED_SCREEN_ATTRS = (
         "login_screen", "upload_progress_screen", "group_config_screen",
         "picker_screen", "subset_picker_screen",
-        "summary_screen", "title_review_screen", "profile_card", "my_uploads_page",
+        "summary_screen", "title_review_screen", "my_uploads_page", "profile_page",
         "multi_attribution_screen", "multi_subset_screen", "multi_review_screen",
         "multi_upload_screen", "multi_summary_screen",
     )
 
-    def _teardown_screens(self, remove_from_stack=False):
-        """Stops every tracked screen's background work (and the two
-        module-level fetch threads), optionally also removing each
-        screen from self.stack and scheduling it for deletion.
-
-        Used by both closeEvent (remove_from_stack=False - the process is
-        exiting anyway, no need to touch the stack) and
-        _restart_from_settings (remove_from_stack=True - previously that
-        method deleted every screen via deleteLater() without ever
-        calling stop_background_work() first, so a live upload
-        thread with signal connections back into its (now being deleted)
-        screen could later try to deliver a signal to a partially/fully
-        deleted QObject).
-
-        profile_card is included here even though it isn't one of the
-        *_screen attributes and lives outside the QStackedWidget as an
-        alias for the ProfileLoginPage's banner (self.profile_page.banner)
-        - it has its own background thread (avatar/cover fetch) via
-        ProfileBannerWidget.stop_background_work() and was previously
-        never told to stop at all.
-        """
+    def _teardown_screens(self):
+        """Stops every screen's background work before the window closes, so that no
+        thread sends a signal to a screen that is already gone."""
         for screen_attr in self._TRACKED_SCREEN_ATTRS:
             screen = getattr(self, screen_attr, None)
             if screen is not None and hasattr(screen, "stop_background_work"):
                 screen.stop_background_work()
 
-        if self._profile_thread is not None and thread_is_running(self._profile_thread):
-            self._profile_thread.quit()
-            self._profile_thread.wait(3000)
         if self._summary_thread is not None and thread_is_running(self._summary_thread):
             self._summary_thread.quit()
             self._summary_thread.wait(3000)
@@ -517,12 +668,6 @@ class MainWindow(QMainWindow):
                 t.wait(2000)
         self._multi_summary_threads = []
         self._multi_summary_workers = []
-
-        if remove_from_stack:
-            while self.stack.count() > 0:
-                widget = self.stack.widget(0)
-                self.stack.removeWidget(widget)
-                widget.deleteLater()
 
     def busy_reason(self):
         """What must not be interrupted by an update right now ('' when nothing)."""
@@ -544,94 +689,99 @@ class MainWindow(QMainWindow):
             timer.stop()
         if getattr(self, "_geometry_dirty", False):
             self._save_window_geometry()
-        self._teardown_screens(remove_from_stack=False)
+        self._teardown_screens()
         super().closeEvent(event)
         self.window_closed.emit(self)
 
     def _set_step(self, index):
-        if self._show_step_strip:
-            self.step_strip.set_current(index)
+        self.step_strip.set_current(index)
 
     def _show(self, widget):
         if self.stack.indexOf(widget) == -1:
             self.stack.addWidget(widget)
         self.stack.setCurrentWidget(widget)
-
-    def _restart_from_settings(self):
-        settings = StartupSettingsDialog()
-        settings.window_size_reset_requested.connect(self.reset_window_size)
-        self.hide()
-        
-        if settings.exec():
-            self.settings = settings
-            self._is_dry_run = getattr(self.settings, "launch_mode", "normal") == "dry_run"
-            
-            if settings.debug_enabled:
-                debugging.enable_debug_logging()
-                
-            self._teardown_screens(remove_from_stack=True)
-                
-            self.upload_progress_screen = None
-            self.group_config_screen = None
-            self.picker_screen = None
-            self.subset_picker_screen = None
-            self.summary_screen = None
-            self.title_review_screen = None
-            self.multi_attribution_screen = None
-            self.multi_subset_screen = None
-            self.multi_review_screen = None
-            self.multi_upload_screen = None
-            self.multi_summary_screen = None
-            self._multi_jobs = []
-            self.login_screen = None
-            self.profile_card = None
-            self.my_uploads_page = None
-            self._my_uploads_return = None
-
-            if self._is_dry_run:
-                self._show_step_strip = True
-                self.step_strip.setVisible(True)
-                self.session = net.create_base_session(
-                    self.settings.proxy_url, 
-                    self.settings.proxy_no_verify, 
-                    self.settings.debug_enabled
-                )
-                self.username = "Dry Run User"
-                self.user_id = "0"
-                self.step_strip.set_account("Dry run \u2014 nothing is uploaded", warn=True)
-                self._advance_to_manga_picker()
-            else:
-                self._show_step_strip = True
-                self.step_strip.setVisible(True)
-                self._start_login()
-                
-            self.show()
-        else:
-            self.close()
+        at_home = widget is self.home_page
+        self.step_strip.setVisible(not at_home and widget is not self.profile_page and not (
+            widget is self.my_uploads_page and self._my_uploads_return is self.home_page))
+        if at_home:
+            self._refresh_home()
 
     # -------------------------------------------------------------------- login
-    def _start_login(self):
-        self._set_step(_STEP_LOGIN)
-        self.login_placeholder = EmptyState("person", "Signing in\u2026",
-                                            "Verifying your MangaDot Upload Token (or waiting for sign-in).")
-        self._show(self.login_placeholder)
+    def _waits_for_proxy(self):
+        """A proxy was used last time. It isn't saved, so nothing is sent without it."""
+        return not self.settings.proxy_url and updates.proxy_was_used()
 
-        self.login_screen = LoginScreen(
+    def _login_key(self):
+        token = tokens.get_active_token() or {}
+        return (token.get("id"), token.get("token"), self.settings.proxy_url,
+                self.settings.proxy_no_verify, self.settings.debug_enabled)
+
+    def _begin_sign_in(self):
+        """Tries the saved token without a window. That one only opens if someone is needed."""
+        self._drop_login_screen()
+        self._drop_profile_page()
+        self._account = None
+        self._signed_in_with = self._login_key()
+        self.home_page.set_account(SIGNING_IN)
+        login = self.login_screen = LoginScreen(
             parent=self,
             proxy_url=self.settings.proxy_url,
             proxy_no_verify=self.settings.proxy_no_verify,
             debug_enabled=self.settings.debug_enabled
         )
-        self.login_screen.login_succeeded.connect(self._on_login_succeeded)
-        self.login_screen.content_resized.connect(
-            lambda: self._position_popup_centered(self.login_screen)
-        )
-        QTimer.singleShot(50, self._show_login_popup)
+        login.login_succeeded.connect(self._on_login_succeeded)
+        login.content_resized.connect(lambda: self._position_popup_centered(login))
+        login.input_needed.connect(self._on_login_needs_input)
+        login.rejected.connect(self._on_login_popup_closed)
+        if login.needs_input:                   # no saved token
+            self._on_login_needs_input()
+
+    def _drop_login_screen(self):
+        login, self.login_screen = self.login_screen, None
+        if login is not None:
+            login.rejected.disconnect(self._on_login_popup_closed)
+            login.stop_background_work()
+            login.close()
+            login.deleteLater()
+
+    def _on_login_needs_input(self):
+        self.home_page.set_account(SIGNED_OUT, detail="Your saved login didn't work" if tokens.get_active_token() else "")
+        if self._pending is not None:
+            self._show_login_popup()
+
+    def _on_login_popup_closed(self):
+        self._pending = None
+
+    def _on_account_clicked(self):
+        if self._account is not None:
+            self._open_profile(lambda: self._request_upload([]))
+        else:
+            self._when_signed_in(lambda: None)
+
+    def _when_signed_in(self, action):
+        """Runs `action` now, or as soon as someone is signed in."""
+        if self._account is not None and self._signed_in_with == self._login_key():
+            action()
+            return
+        self._pending = action
+        if self._waits_for_proxy():
+            self._open_settings("network")
+            return
+        if self.login_screen is None or self._account is not None or self._signed_in_with != self._login_key():
+            self._begin_sign_in()               # shows the window if it is needed
+        elif self.login_screen.needs_input:
+            self._show_login_popup()
+        QTimer.singleShot(500, self._show_slow_login)
+
+    def _show_slow_login(self):
+        if self._pending is not None and self.login_screen is not None and not self.login_screen.isVisible():
+            self._show_login_popup()
 
     def _show_login_popup(self):
         self._position_popup_centered(self.login_screen)
         self.login_screen.show()
-        QTimer.singleShot(150, lambda: self._position_popup_centered(self.login_screen))
+        self.login_screen.raise_()
+        self.login_screen.activateWindow()
 
     def _position_popup_centered(self, dialog):
         if hasattr(dialog, "_resize_to_content"):
@@ -644,75 +794,23 @@ class MainWindow(QMainWindow):
         dialog.move(max(x, 0), max(y, 0))
 
     def _on_login_succeeded(self, username, user_id, session):
-        self.username = username
-        auth_label = getattr(self.login_screen, "_auth_label", "")
-        if auth_label:
-            self.step_strip.set_account(f"Signed in as {username}\n{auth_label}")
-        else:
-            self.step_strip.set_account(f"Signed in as {username}")
-        self.user_id = user_id
-        self.session = session
-        if hasattr(self, "settings") and self.settings is not None:
-            self.settings.session = session
-            self.settings.username = username
-
-        if hasattr(self.login_screen, "stop_background_work"):
-            self.login_screen.stop_background_work()
-        self.login_screen.close()
-
-        if self._offer_resume_if_paused():
-            return
-
-        skip_profile = bool(
-            getattr(self.settings, "skip_profile_screen", False)
-            or config_mod.get_skip_profile_screen()
-        )
-        if skip_profile:
-            self._advance_to_manga_picker()
-            return
-
-        winner = getattr(self.login_screen, "_winner", None)
-        browser_name = winner.get("browser", "").title() if (winner and winner.get("auth_mode") != "token") else (
-            winner.get("browser", "") if winner else ""
-        )
-
-        self.profile_page = ProfileLoginPage(
-            logo_path=_LOGO_PATH,
-            username=username,
-            browser_name=browser_name,
-            session=session,
-        )
-        self.profile_card = self.profile_page.banner  # kept for _on_profile_fetched below
-        self.profile_page.continue_clicked.connect(self._advance_to_manga_picker)
-        self._show(self.profile_page)
-
-        self._profile_thread = QThread()
-        self._profile_worker = _ProfileFetchWorker(session, username=username)
-        self._profile_worker.moveToThread(self._profile_thread)
-        self._profile_thread.started.connect(self._profile_worker.run)
-        self._profile_worker.finished.connect(self._on_profile_fetched)
-        self._profile_worker.finished.connect(self._profile_thread.quit)
-        self._profile_worker.finished.connect(self._profile_worker.deleteLater)
-        self._profile_thread.finished.connect(self._profile_thread.deleteLater)
-        self._profile_thread.start()
-
-    def _on_profile_fetched(self, profile):
-        card = getattr(self, "profile_card", None)
-        if not shiboken6.isValid(self) or card is None or not shiboken6.isValid(card):
-            return
-        if profile:
-            card.set_profile(profile)
-        else:
-            card.set_fetch_failed()
+        login = self.login_screen
+        detail = (login._winner or {}).get("browser") or "Signed in"
+        self._account = SimpleNamespace(username=username, user_id=user_id, session=session,
+                                        label=login._auth_label, detail=detail)
+        self._signed_in_with = self._login_key()
+        action, self._pending = self._pending, None
+        self._drop_login_screen()
+        self._show_account()
+        self.signed_in.emit()
+        if action is not None:
+            action()
 
     def _offer_resume_if_paused(self):
-        """Returns True if a paused upload was found AND the user chose
-        to resume it (in which case the caller should skip building the
-        normal post-login flow - this method already showed the resumed
-        UploadProgressScreen itself). Returns False if there was nothing
-        paused, or the user chose to discard it - either way, the normal
-        flow should proceed as if nothing happened."""
-        paused_state = config_mod.load_paused_upload()
+        """If there is a paused upload, asks whether to resume it. True means the caller is
+        done: it was resumed, or the user wants to do neither. False means there is
+        nothing paused, or no longer, and something new can start."""
+        paused_state = self._paused_upload()
         if paused_state is None:
             return False
 
@@ -737,22 +835,29 @@ class MainWindow(QMainWindow):
                 f"You have a paused multi-series queue from {age_str} "
                 f"(Series {min(q_idx + 1, q_total)} of {q_total}, "
                 f"{len(files)} file(s) remaining in current series).\n\n"
-                f"Resume the remaining queue now, or discard it and start fresh?"
+                f"Resume the remaining queue now, or delete it?"
             )
         else:
             msg.setText(
                 f"You have a paused upload from {age_str} "
                 f"({len(files)} file(s) remaining, manga ID {bc.get('manga_id', '?')}).\n\n"
-                f"Resume it now, or discard it and start fresh?"
+                f"Resume it now, or delete it?"
             )
         resume_btn = msg.addButton("Resume upload", QMessageBox.YesRole)
-        msg.addButton("Discard and start fresh", QMessageBox.NoRole)
+        delete_btn = msg.addButton("Delete it", QMessageBox.NoRole)
+        msg.addButton("Not now", QMessageBox.RejectRole)
         msg.setDefaultButton(resume_btn)
         msg.exec()
 
-        if msg.clickedButton() != resume_btn:
+        if msg.clickedButton() == delete_btn:
             config_mod.clear_paused_upload()
+            self._refresh_home()
             return False
+        if msg.clickedButton() != resume_btn:
+            return True
+
+        self._cleanup_previous_upload_cycle()
+        self._use_account()
 
         if is_multi_queue:
             jobs = [SeriesJob.from_queue_entry(entry) for entry in qstate["series_jobs"]]
@@ -761,8 +866,6 @@ class MainWindow(QMainWindow):
             self._threads = int(qstate.get("threads") or bc.get("thread_count", 4))
             self._verify_timeout = int(qstate.get("verify_timeout") or bc.get("verify_timeout", 60))
             self._skip_verification = bool(qstate.get("skip_verification", bc.get("skip_verification", False)))
-            self._show_step_strip = True
-            self.step_strip.setVisible(True)
             self._set_step(_STEP_UPLOAD)
             self.multi_upload_screen = MultiUploadHostScreen(
                 jobs,
@@ -838,8 +941,6 @@ class MainWindow(QMainWindow):
                 pass
         self.title_review_screen = _ResumedFilesStandIn(resumed_files)
 
-        self._show_step_strip = True
-        self.step_strip.setVisible(True)
         self._set_step(_STEP_UPLOAD)
         self.upload_progress_screen = UploadProgressScreen.for_resume(paused_state, self.session)
         self.upload_progress_screen.upload_finished.connect(self._on_upload_finished)
@@ -873,8 +974,8 @@ class MainWindow(QMainWindow):
 
     def _cleanup_previous_upload_cycle(self):
         """Removes and deletes screens left over from a completed upload
-        cycle when starting a new one (via "Upload Again" or the initial
-        post-login advance)."""
+        cycle when starting a new one."""
+        self._forget_unfinished()
         for t in list(getattr(self, "_multi_summary_threads", ()) or ()):
             if thread_is_running(t):
                 t.quit()
@@ -1195,8 +1296,8 @@ class MainWindow(QMainWindow):
 
     def _on_review_finished(self, files):
         if self._is_dry_run:
-            QMessageBox.information(self, "Dry Run Complete", "Dry run finished successfully. No files were uploaded.")
-            self._restart_from_settings()
+            QMessageBox.information(self, "Preview finished", "Everything went through. No files were uploaded.")
+            self._go_home(keep=False)
             return
 
         gc = self._group_config
@@ -1239,14 +1340,11 @@ class MainWindow(QMainWindow):
             self.username = username
         if user_id is not None:
             self.user_id = user_id
-        if hasattr(self, "settings") and self.settings is not None:
-            self.settings.session = session
-            if username:
-                self.settings.username = username
-        if username and auth_label:
-            self.step_strip.set_account(f"Signed in as {username}\n{auth_label}")
-        elif username:
-            self.step_strip.set_account(f"Signed in as {username}")
+        if username:
+            self._account = SimpleNamespace(username=username, user_id=self.user_id, session=session,
+                                            label=auth_label, detail="Signed in")
+            self._signed_in_with = self._login_key()
+            self._show_account()
 
     def _on_upload_back_requested(self):
         self._set_step(_STEP_REVIEW)
@@ -1334,7 +1432,7 @@ class MainWindow(QMainWindow):
             is_group_upload=self._group_config.get("is_group_upload"),
             batch_group_ids=self._group_config.get("group_ids") or [],
         )
-        self.summary_screen.done_requested.connect(self.close)
+        self.summary_screen.done_requested.connect(self._go_home)
         self.summary_screen.upload_again_requested.connect(self._advance_to_manga_picker)
         self._show(self.summary_screen)
 
@@ -1440,10 +1538,10 @@ class MainWindow(QMainWindow):
     def _on_multi_review_finished(self, jobs):
         if self._is_dry_run:
             QMessageBox.information(
-                self, "Dry Run Complete",
-                f"Dry run finished for {len(jobs)} series. No files were uploaded."
+                self, "Preview finished",
+                f"All {len(jobs)} series went through. No files were uploaded."
             )
-            self._restart_from_settings()
+            self._go_home(keep=False)
             return
 
         self._multi_jobs = list(jobs)
@@ -1479,7 +1577,7 @@ class MainWindow(QMainWindow):
         self._multi_jobs = list(jobs)
         self._set_step(_STEP_DONE)
         self.multi_summary_screen = MultiSummaryScreen(self._multi_jobs, self.username)
-        self.multi_summary_screen.done_requested.connect(self.close)
+        self.multi_summary_screen.done_requested.connect(self._go_home)
         self.multi_summary_screen.upload_again_requested.connect(self._advance_to_manga_picker)
         self._show(self.multi_summary_screen)
 
@@ -1530,70 +1628,63 @@ def _hide_child_consoles():
 
 
 def _wire_app_lifecycle(app, settings, notifier=None):
-    """Connects the reusable startup Settings dialog, opened MainWindows,
-    and reminder notifier so closing the last MainWindow exits cleanly
-    (when Settings is minimized/hidden) and stops the tray notifier."""
+    """Connects the one Settings window, the uploader windows and the reminders. Returns
+    the function that opens an uploader window. Closing the last one quits, unless the
+    compressor is still open."""
     if notifier is not None:
         app.aboutToQuit.connect(notifier.stop)
     from mangadot_app.gui import workers, web_login_dialog
     app.aboutToQuit.connect(web_login_dialog.shutdown_shared_web_profile)
     app.aboutToQuit.connect(lambda: workers.wait_all_active(1500))
 
-    app._mangadot_windows = []
     app._open_windows = []
-    app._mangadot_focus_timers = []
 
     def _on_main_window_closed(win):
         if win in app._open_windows:
             app._open_windows.remove(win)
-        if win in app._mangadot_windows:
-            app._mangadot_windows.remove(win)
-        if not app._open_windows and shiboken6.isValid(settings) and (settings.isMinimized() or not settings.isVisible()):
+        if app._open_windows:
+            return
+        if shiboken6.isValid(settings):
             settings.close()
+        compressor_window = getattr(app, "_compressor_window", None)
+        if compressor_window is None or not compressor_window.isVisible():
+            app.quit()
+
+    def _on_signed_in():
+        updater = getattr(app, "_update_controller", None)
+        if updater is not None:             # the connection works like this, so updates can use it too
+            updater.settings_confirmed(settings.proxy_url, settings.proxy_no_verify)
+
+    def open_window(action="", folders=()):
+        window = MainWindow(settings)
+        window.window_closed.connect(_on_main_window_closed)
+        window.new_window_requested.connect(open_window)
+        window.signed_in.connect(_on_signed_in)
+        if app._open_windows and not window.isMaximized():      # not exactly on top of the last one
+            window.move(window.pos() + QPoint(30, 30) * len(app._open_windows))
+        app._open_windows.append(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        window.begin(action, folders)
+        return window
 
     def _on_settings_confirmed():
         if settings.debug_enabled:
             debugging.enable_debug_logging()
 
-        window = MainWindow(settings)
-        window.window_closed.connect(_on_main_window_closed)
-        window.show()
-        window.activateWindow()
-        window.raise_()
-        app._mangadot_windows.append(window)  # keep every window alive, not just the latest
-        app._open_windows.append(window)
-
-        def _minimize_settings_once_main_focused():
-            if not shiboken6.isValid(window) or not shiboken6.isValid(settings):
-                focus_timer.stop()
-                return
-            if window.isActiveWindow():
-                settings.showMinimized()
-                focus_timer.stop()
-
-        focus_timer = QTimer(window)
-        focus_timer.timeout.connect(_minimize_settings_once_main_focused)
-        focus_timer.start(200)
-        app._mangadot_focus_timers.append(focus_timer)  # keep every timer alive, not just the latest
-
-    settings.settings_confirmed.connect(_on_settings_confirmed)
+    def _on_settings_closed(_result):
+        for window in list(app._open_windows):
+            window.settings_closed()
 
     def _on_window_size_reset():
-        for w in list(app._open_windows):
-            if hasattr(w, "reset_window_size"):
-                w.reset_window_size()
+        for window in list(app._open_windows):
+            window.reset_window_size()
 
-    if hasattr(settings, "window_size_reset_requested"):
-        settings.window_size_reset_requested.connect(_on_window_size_reset)
-
-    def _on_settings_closed_without_confirm():
-        # Cancel, or the window's close button, when no main window
-        # remains open - nothing left to do, so quit.
-        compressor_window = getattr(app, "_compressor_window", None)
-        if not app._open_windows and not (compressor_window is not None and compressor_window.isVisible()):
-            app.quit()
-
-    settings.finished.connect(_on_settings_closed_without_confirm)
+    settings.settings_confirmed.connect(_on_settings_confirmed)
+    settings.finished.connect(_on_settings_closed)
+    settings.window_size_reset_requested.connect(_on_window_size_reset)
+    return open_window
 
 
 def _wire_updates(app, settings):
@@ -1650,7 +1741,7 @@ def main():
     app._reminder_notifier = ReminderNotifier(app)
 
     def _open_my_uploads_from_notification():
-        windows = [w for w in getattr(app, "_mangadot_windows", []) if w.isVisible()]
+        windows = [w for w in getattr(app, "_open_windows", []) if w.isVisible()]
         if not windows:
             return
         window = windows[-1]
@@ -1662,22 +1753,17 @@ def main():
     app._reminder_notifier.open_requested.connect(_open_my_uploads_from_notification)
     app._reminder_notifier.start()
 
-    # Settings dialog stays on screen after Continue instead of closing -
-    # it only auto-minimizes once the main uploader window actually has
-    # focus, so it's still there (with proxy choices intact) if
-    # the user wants to reuse it, e.g. to launch a second instance for a
-    # second manga.
-    settings = StartupSettingsDialog(stay_open_on_accept=True)
-    _wire_app_lifecycle(app, settings, notifier=app._reminder_notifier)
+    settings = SettingsDialog()
+    open_window = _wire_app_lifecycle(app, settings, notifier=app._reminder_notifier)
     updater = _wire_updates(app, settings)
-    settings.show()
+    window = open_window()
 
     def _once_running():
         from mangadot_app import update_helper, version
         from mangadot_app.gui.update_ui import show_startup_news
         update_helper.report_started(version.__version__)
         updater.start()
-        show_startup_news(settings)
+        show_startup_news(window)
 
     QTimer.singleShot(0, _once_running)
 

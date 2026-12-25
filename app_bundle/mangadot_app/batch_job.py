@@ -28,7 +28,7 @@ class SeriesJob:
     scanned_files: list = field(default_factory=list)
     per_file_language_map: dict = field(default_factory=dict)
     review_files: list = field(default_factory=list)
-    stitch_spreads: bool = False
+    stitch_spreads: object = False      # see compressor.stitch_choice
     auto_volume_cover: bool = False
 
     # Upload execution & summary state
@@ -80,7 +80,7 @@ class SeriesJob:
             "group_config": self.group_config,
             "per_file_language_map": dict(self.per_file_language_map or {}),
             "review_files": list(self.review_files or []),
-            "stitch_spreads": bool(self.stitch_spreads),
+            "stitch_spreads": self.stitch_spreads,
             "auto_volume_cover": bool(self.auto_volume_cover),
             "status": self.status,
             "failed_set": sorted(self.failed_set or ()),
@@ -105,7 +105,7 @@ class SeriesJob:
             group_config=data.get("group_config"),
             per_file_language_map=dict(data.get("per_file_language_map") or {}),
             review_files=list(data.get("review_files") or []),
-            stitch_spreads=bool(data.get("stitch_spreads", False)),
+            stitch_spreads=data.get("stitch_spreads") or False,
             auto_volume_cover=bool(data.get("auto_volume_cover", False)),
             status=data.get("status") or "pending",
             failed_set=set(data.get("failed_set") or ()),

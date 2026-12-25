@@ -1,6 +1,8 @@
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -10,6 +12,7 @@ from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication, QGroupBox
 
 import main
+from mangadot_app import config as config_mod
 from mangadot_app.gui import theme
 from mangadot_app.gui.picker_screen import PickerScreen
 from mangadot_app.gui.title_review_screen import TitleReviewScreen
@@ -21,7 +24,6 @@ def _mock_settings():
         "S",
         (),
         {
-            "launch_mode": "dry_run",
             "opt_mode": "disabled",
             "proxy_url": None,
             "proxy_no_verify": False,
@@ -58,6 +60,14 @@ class ResponsiveLayoutTest(unittest.TestCase):
                 QFontDatabase.addApplicationFont(fp)
         cls.app.setFont(theme.base_font())
         cls.app.setStyleSheet(theme.stylesheet())
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()          # the window saves its size
+        self.addCleanup(folder.cleanup)
+        for name, value in (("CACHE_DIR", Path(folder.name)), ("CONFIG_PATH", Path(folder.name) / "config.json")):
+            patcher = patch.object(config_mod, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_title_review_fits_narrow_main_window_without_clipping(self):
         mw = main.MainWindow(_mock_settings())
