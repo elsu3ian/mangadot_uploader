@@ -55,7 +55,7 @@ All notable changes to this project will be documented in this file.
 - **Compressor Output (GUI & CLI):** A `compressed` folder is never taken for a scanlator group.
 
 ### Removed
-- **Pingo (GUI & CLI):** The built-in compressor makes files as small or smaller, so `pingo.exe` is gone and the download is 2.9 MB smaller. `--pingo` is still accepted and uses the built-in compressor.
+- **Pingo (GUI & CLI):** The built-in compressor makes files as small or smaller, so `pingo.exe` is gone and the download is about 1 MB smaller. `--pingo` is still accepted and uses the built-in compressor.
 
 ### Fixed
 - **Paused Chapters Counted as Uploaded (GUI):** Pause and then Done marked every chapter as uploaded, and the app later offered to skip the ones that were missing. The summary now shows how many are uploaded and how many are saved for later.
