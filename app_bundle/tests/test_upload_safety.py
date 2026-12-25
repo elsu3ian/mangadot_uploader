@@ -106,12 +106,15 @@ class _Server(ThreadingHTTPServer):
         """(manga, chapter) of everything that arrived completely."""
         return [(u.meta["manga_id"], u.meta["chapter_number"]) for u in self.uploads if len(u.data) == u.size]
 
+    hidden = ()         # chapters that arrived, but that the site never lists
+
     def mine(self, query):
         """Every upload, newest first. The site could not read chapters 1 and 2."""
         page, limit = int(query["page"][0]), int(query["limit"][0])
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         rows = [{"chapter_number": float(number), "language": "en", "group_id": 9, "date_added": now,
-                 "status": "failed" if float(number) <= 2 else "approved"} for _manga, number in self.sent()]
+                 "status": "failed" if float(number) <= 2 else "approved"} for _manga, number in self.sent()
+                if number not in self.hidden]
         rows.sort(key=lambda row: -row["chapter_number"])
         return {"uploads": rows[(page - 1) * limit:page * limit], "pagination": {"total": len(rows)}}
 
@@ -177,7 +180,7 @@ class SafetyTest(unittest.TestCase):
         for number in numbers:
             path = self.dir / folder / f"Chapter {number}.cbz"
             with zipfile.ZipFile(path, "w") as archive:
-                archive.writestr("1.jpg", os.urandom(size))
+                archive.writestr("1.jpg", b"\xff\xd8" + os.urandom(size))
             made.append({"filepath": str(path), "filename": path.name, "number": float(number),
                          "title": f"Chapter {number}", "size": path.stat().st_size, "groups": [], "group_ids": [],
                          "language": "en", "norm_filepath": parser.norm_filepath(str(path))})
@@ -329,6 +332,52 @@ class SafetyTest(unittest.TestCase):
         screen = self.upload(files, threads=8, groups=[9], skip_verification=False, verify_timeout=20)
         self.press = "No"
         self.assertEqual(self.finish(screen), {"Chapter 1.cbz", "Chapter 2.cbz"})
+
+    def test_a_chapter_the_site_never_shows_is_not_uploaded(self):
+        self.site.hidden, self.press = ("7",), "No"
+        screen = self.upload(self.files([6, 7]), groups=[9], skip_verification=False, verify_timeout=2)
+        self.assertEqual(self.finish(screen), {"Chapter 7.cbz"})
+        self.assertIn("Not on MangaDot", screen._live_state_by_filename["Chapter 7.cbz"]["status"])
+
+    def test_no_answer_from_the_site_is_no_failure(self):
+        with patch.object(net, "fetch_uploads_page", return_value={}):
+            screen = self.upload(self.files([6]), groups=[9], skip_verification=False, verify_timeout=1)
+            self.assertEqual(self.finish(screen), set())
+
+    def test_broken_pages_are_found_before_the_upload(self):
+        files, self.press = self.files([1, 2, 3]), "No"
+        for file, broken in zip(files, (("2.jpg",), ("1.jpg", "2.jpg"), ())):
+            with zipfile.ZipFile(file["filepath"], "w") as archive:
+                for name in ("1.jpg", "2.jpg"):
+                    archive.writestr(name, b"<html>not found" if name in broken else b"\xff\xd8" + os.urandom(500))
+                archive.writestr("info.txt", "no page")
+        screen = self.upload(files)
+        self.assertEqual(self.finish(screen), {"Chapter 1.cbz", "Chapter 2.cbz"})
+        self.assertEqual(screen._last_reasons, {"Chapter 1.cbz": "1 of 2 pages can't be read: 2.jpg",
+                                                "Chapter 2.cbz": "None of its pages is a picture"})
+        self.assertEqual([number for _manga, number in self.site.sent()], ["3"])
+
+    def test_rows_that_are_used_again_belong_to_the_right_file(self):
+        self.site.delay = 0.2
+        screen = self.upload(self.files(range(1, 9)))
+        rows = [screen.table.cellWidget(row, screen_mod.COL_STATUS) for row in range(8)]
+        self.wait(lambda: len(self.site.sent()) >= 2)
+        screen._set_sort_mode("chapter")
+        screen._do_relayout_table()
+        self.assertEqual([screen.table.cellWidget(row, screen_mod.COL_STATUS) for row in range(8)], rows)
+        screen._set_status_filter("queued")
+        screen._do_relayout_table()
+        last = screen.table.rowCount() - 1
+        self.assertEqual(screen.table.item(last, screen_mod.COL_FILENAME).text(), "Chapter 8.cbz")
+        with patch.object(screen, "_pause_single_file") as pause:
+            screen.table.cellWidget(last, screen_mod.COL_ACTIONS)._action_button.click()
+        pause.assert_called_once_with("Chapter 8.cbz")
+        screen._set_status_filter(None)
+        screen._do_relayout_table()
+        for row in range(8):
+            name = screen.table.item(row, screen_mod.COL_FILENAME).text()
+            self.assertEqual(name, f"Chapter {row + 1}.cbz")
+            self.assertEqual(screen._pill_in_row(row).text(), screen._live_state_by_filename[name]["status"])
 
     def test_an_error_in_one_batch_does_not_hold_up_the_next(self):
         real, calls = requests.Session.post, []

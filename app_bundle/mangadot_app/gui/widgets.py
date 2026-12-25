@@ -7,6 +7,7 @@ different version.
 """
 import html
 import os
+from functools import lru_cache
 
 from pathlib import Path
 
@@ -1125,11 +1126,10 @@ _ICON_PATHS = {
 }
 
 
+@lru_cache(maxsize=128)
 def _svg_icon(name, color, size=18):
     """Renders one of _ICON_PATHS into a QIcon tinted with `color`, at
-    `size`x`size` px. Rebuilt on demand rather than cached, since these
-    are tiny and only re-rendered when a button's enabled/hover state
-    actually changes (a handful of times per session, not per frame)."""
+    `size`x`size` px. The upload table asks for the same few again and again."""
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
         f'width="{size}" height="{size}" fill="{color}">{_ICON_PATHS[name]}</svg>'
@@ -1203,17 +1203,19 @@ class IconButton(QToolButton):
         self.setIcon(_svg_icon(self._kind, color, size=self._icon_size))
 
     def setEnabled(self, enabled):
-        super().setEnabled(enabled)
-        self._refresh_icon()
+        if bool(enabled) != self.isEnabled():
+            super().setEnabled(enabled)
+            self._refresh_icon()
 
     def set_kind(self, kind, tooltip=None):
         """Swaps the glyph/tint in place - used to turn a row's Pause
         button into a Resume button (same slot in the layout) once that
         file reports paused, instead of swapping widgets."""
-        self._kind = kind
         if tooltip is not None:
             self.setToolTip(tooltip)
-        self._refresh_icon()
+        if kind != self._kind:
+            self._kind = kind
+            self._refresh_icon()
 
 
 # ==============================================================================

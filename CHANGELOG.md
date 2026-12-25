@@ -64,6 +64,8 @@ All notable changes to this project will be documented in this file.
 - **Lost Tokens and Settings (GUI & CLI):** If the saved tokens or settings couldn't be read for a moment, the next change wiped the rest.
 - **Cancelled Chapters (GUI & CLI):** A cancelled chapter was uploaded anyway after a pause. In the CLI, one was recorded as uploaded after you retried another.
 - **Single Paused Chapters (GUI):** A chapter you paused on its own was lost when the others finished.
+- **Broken Pages (GUI & CLI):** MangaDot leaves out pages that are no real pictures, and never shows a chapter that has nothing else, but the uploader called both uploaded. Broken pages are named before the upload now. A chapter that MangaDot doesn't show after it was sent counts as failed, and trying it again is safe: if it was only late, it is found as already there.
+- **Frozen Window in Big Uploads (GUI):** With 100 chapters or more the upload screen could freeze for up to 3 seconds at a time.
 - **Damaged JPEGs (GUI & CLI):** Some damaged JPEGs closed the whole program while compressing. They are left as they are now.
 - **Login Sent to Other Sites (GUI & CLI):** The token was also sent when a cover or profile picture was on another site. Only MangaDot gets it now.
 - **Back During a Resumed Upload (GUI):** The window got stuck. Back leads to the start page now, and in a queue to the review or the summary. After a cancel or a pause, the review leaves out what is already uploaded.

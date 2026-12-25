@@ -1876,6 +1876,34 @@ def copy_for_location(location, source, folder):
     return False, None
 
 
+_PICTURE_STARTS = (b"\xff\xd8", b"\x89PNG", b"GIF8", b"BM", b"II*\0", b"MM\0*", b"\xff\x0a", b"\0\0\0\x0c")
+
+
+def broken_pages(path) -> tuple[list[str], int]:
+    """(the pages of a zip that are no pictures at all, number of pages). MangaDot leaves such
+    pages out without a word, and a chapter with nothing else never shows up."""
+    broken, pages = [], 0
+    try:
+        with zipfile.ZipFile(path) as comic:
+            for info in comic.infolist():
+                if info.is_dir() or not _is_image(info.filename):
+                    continue
+                pages += 1
+                with comic.open(info) as page:
+                    head = page.read(16)
+                if head.startswith(_PICTURE_STARTS) or head[:4] == b"RIFF" or head[4:8] == b"ftyp":
+                    continue
+                try:                            # something rarer that Pillow knows
+                    with _pil().open(io.BytesIO(comic.read(info))):
+                        pass
+                except Exception:
+                    broken.append(info.filename)
+    except Exception as e:                      # not a zip, or one with a password
+        logger.debug("the pages of %s could not be looked at: %s", path, e)
+        return [], 0
+    return broken, pages
+
+
 def upload_with_copy(file_info, folder, send, *, enabled, resume_hint=None, on_offset=None,
                      progress=None, stop=None, cancelled=None, stitch=None) -> dict:
     """Uploads one file through MangaDot's compression. Used by the GUI and the CLI.
@@ -1899,6 +1927,13 @@ def upload_with_copy(file_info, folder, send, *, enabled, resume_hint=None, on_o
         else:
             logger.info("%s: it was changed or its compressed copy is gone, starting the upload over", file_info["filename"])
             resume_hint = None
+    if not resume_hint:
+        broken, pages = broken_pages(file_info["filepath"])
+        if broken:
+            names = ", ".join(os.path.basename(name) for name in broken[:3]) + (", ..." if len(broken) > 3 else "")
+            return {"key": file_info["filename"], "success": False,
+                    "error": "None of its pages is a picture" if len(broken) == pages
+                    else f"{len(broken)} of {pages} pages can't be read: {names}"}
     if (enabled or stitch) and not resume_hint:
         try:
             copy = make_upload_copy(file_info["filepath"], folder, progress, stop, stitch, enabled)

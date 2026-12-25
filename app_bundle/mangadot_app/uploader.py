@@ -1320,6 +1320,24 @@ def _run_batch_verification(
     batch_start = time.time()
     since_ts = float(since) if since is not None else batch_start
     pages = len(pending_records) // 100 + 1         # newest first, so this run's files are in these
+    listed = False              # the site has answered at least once
+
+    def newest_uploads():
+        """This run's uploads as the site lists them, or None when it doesn't answer."""
+        found = []
+        for page in range(1, pages + 1):
+            if abort_event is not None and abort_event.is_set():
+                return None
+            data = net.fetch_uploads_page(verify_session, page=page, limit=100, manga_id=manga_id,
+                                          upload_type=upload_type, sort="date_desc")
+            if not isinstance(data, dict) or not data:
+                return None
+            rows = data.get("uploads") or []
+            found += rows
+            if len(rows) < 100:
+                break
+        return found
+
     history_items = None
     public_checked = set()
     try:
@@ -1331,6 +1349,12 @@ def _run_batch_verification(
                 for key, rec in list(pending.items()):
                     size = rec.get("size", 1)
                     already_exists = bool(rec.get("already_exists"))
+                    if listed and not already_exists:
+                        # Broken chapters never show up. One that is only late is found as "Already Exists" by a retry.
+                        mark_failed(key, f"Sent, but MangaDot didn't show it within {verify_timeout} seconds",
+                                    "❌ Not on MangaDot")
+                        del pending[key]
+                        continue
                     label = "✅ Already Exists" if already_exists else "✅ Uploaded (Pending Index)"
                     progress_callback(key, label, 1.0, current=size, total=size, speed=0.0, eta=0.0)
                     if not already_exists:
@@ -1344,15 +1368,8 @@ def _run_batch_verification(
 
             mine_items = None
             try:
-                mine_items = guarded(lambda: net.fetch_my_uploads(
-                    verify_session,
-                    manga_id=manga_id,
-                    upload_type=upload_type,
-                    limit=100,
-                    max_pages=pages,
-                    sort="date_desc",
-                    abort_event=abort_event,
-                ))
+                mine_items = guarded(newest_uploads)
+                listed = listed or mine_items is not None
             except SessionExpiredError:
                 raise
             except (requests.exceptions.RequestException, ValueError, TypeError, ApiProblemError) as e:

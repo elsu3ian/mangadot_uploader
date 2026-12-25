@@ -846,6 +846,15 @@ class UploadProgressScreen(QWidget):
         }
         kind = state["kind"]
 
+        if self.table.cellWidget(row, COL_STATUS) is not None:
+            # Making the widgets again for every row blocks the window for seconds in a big batch.
+            self.table.item(row, COL_FILENAME).setText(filename)
+            self.table.item(row, COL_TITLE).setText(f.get("title") or "-")
+            self.table.cellWidget(row, COL_ACTIONS)._filename = filename
+            self._update_row_cells(row, state["status"], kind, state["fraction"], state.get("speed_str"),
+                                   state.get("eta_str"), state.get("detail") or "")
+            return
+
         mono = theme.mono_font()
 
         filename_item = QTableWidgetItem(filename)
@@ -916,11 +925,15 @@ class UploadProgressScreen(QWidget):
         go through _relayout_table() so concurrent requests keep
         coalescing."""
         ordered = self._visible_ordered_filenames()
-        self.table.setRowCount(len(ordered))
-        self._row_by_filename = {}
-        for row, filename in enumerate(ordered):
-            self._row_by_filename[filename] = row
-            self._populate_row(row, filename)
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(len(ordered))
+            self._row_by_filename = {}
+            for row, filename in enumerate(ordered):
+                self._row_by_filename[filename] = row
+                self._populate_row(row, filename)
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def _make_row_action_button(self, filename):
         """One small pause/resume IconButton per row, centered in the
@@ -937,7 +950,8 @@ class UploadProgressScreen(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setAlignment(Qt.AlignCenter)
         button = IconButton("pause", "Pause this file", size=26, icon_size=14)
-        button.clicked.connect(lambda: self._on_row_action_clicked(filename))
+        wrap._filename = filename               # changes when the row is used for another file
+        button.clicked.connect(lambda: self._on_row_action_clicked(wrap._filename))
         layout.addWidget(button)
         wrap._action_button = button
         return wrap
