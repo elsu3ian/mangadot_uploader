@@ -1,5 +1,6 @@
 """Clear cache removes the chosen parts, and nothing else."""
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -95,7 +96,9 @@ class ClearCacheTest(unittest.TestCase):
 
     def test_a_removed_token_cannot_be_read_from_the_file(self):
         db = self.cache / "uploader_state.db"
-        self.assertIn(SECRET.encode(), db.read_bytes())
+        self.assertEqual(tokens.get_active_token()["token"], SECRET)
+        if sys.platform == "win32":             # sealed, so nobody can read it there anyway
+            self.assertNotIn(SECRET.encode(), db.read_bytes())
         storage.clear(storage.LOGINS)
         self.assertFalse([p for p in self.cache.glob("uploader_state.db*") if SECRET.encode() in p.read_bytes()])
 

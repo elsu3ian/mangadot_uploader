@@ -473,13 +473,24 @@ def _save(im, fmt, **kwargs) -> bytes:
     return out.getvalue()
 
 
-def _repack_jpeg(data, keep_metadata, has_profile) -> bytes | None:
-    """Smaller JPEG with the same pixels: only its internal packing is redone."""
+def _mozjpeg_run(data, keep_markers) -> bytes:
     moz = _mozjpeg()
-    if moz is None:
+    return moz.optimize(data, copy=moz.COPY_MARKERS.ALL if keep_markers else moz.COPY_MARKERS.NONE)
+
+
+def _repack_jpeg(data, keep_metadata, has_profile, ours=False) -> bytes | None:
+    """Smaller JPEG with the same pixels: only its internal packing is redone. None when
+    that isn't possible. A damaged picture can end the process mozjpeg runs in, so one
+    that isn't `ours`, made here a moment ago, goes to a helper process."""
+    if _mozjpeg() is None:
         return None
-    markers = moz.COPY_MARKERS.ALL if keep_metadata or has_profile else moz.COPY_MARKERS.NONE
-    return moz.optimize(data, copy=markers)
+    if ours:
+        return _mozjpeg_run(data, keep_metadata or has_profile)
+    try:
+        return _helpers.run(data, "mozjpeg", keep_metadata or has_profile)
+    except (OSError, struct.error):
+        logger.info("mozjpeg can't read this JPEG", exc_info=True)
+        return None
 
 
 def _oxipng_run(data, effort, keep_metadata) -> bytes:
@@ -496,6 +507,7 @@ def _oxipng_run(data, effort, keep_metadata) -> bytes:
 class _Helpers:
     """Small processes for the work that keeps Python's lock: oxipng, and turning a JPEG
     without loss. In this process pages would wait for each other and the window would freeze.
+    Also for mozjpeg, which ends its process when a JPEG is damaged in the wrong place.
 
     A helper is this file (or the .exe) started with --png-helper. It reads jobs from
     its stdin and ends when that closes, so none is left behind if the app dies."""
@@ -585,7 +597,8 @@ def png_helper() -> int:
         data = _read_exactly(jobs, size)
         try:
             kind = effort.rstrip(b"\0").decode()
-            result = _moved_jpeg(data) if kind == "jpeg" else _oxipng_run(data, kind, keep_metadata)
+            result = (_moved_jpeg(data) if kind == "jpeg" else _mozjpeg_run(data, keep_metadata) if kind == "mozjpeg"
+                      else _oxipng_run(data, kind, keep_metadata))
         except Exception:
             result = b""
         results.write(_HELPER_SIZE.pack(len(result)))
@@ -667,7 +680,7 @@ def _encode_lossy(im, fmt, quality, extra, effort) -> bytes | None:
         encoded = _save(im, "JPEG", quality=min(quality, 95), optimize=True, progressive=True,
                         subsampling=0 if quality >= 90 else 2, **extra)
         if _mozjpeg() is not None:
-            repacked = _repack_jpeg(encoded, bool(extra), False)
+            repacked = _repack_jpeg(encoded, bool(extra), False, ours=True)
             encoded = min(encoded, repacked, key=len)
         return encoded
     if fmt == "webp" and max(im.size) <= WEBP_MAX_SIDE:
@@ -1729,6 +1742,7 @@ def _stitched(first, second, right_to_left, compress):
 
 _COPY_AGE_LIMIT = 7 * 24 * 3600
 _LOCATION_TAG = re.compile(r"#sent=([0-9a-f]{32})\.(\d+)$")
+_SOURCE_TAG = re.compile(r"#src=(\d+)-(\d+)")
 
 
 def _archive_kind(path) -> str:
@@ -1818,24 +1832,42 @@ def remove_old_copies(folder):
                 _remove_folder(home)
 
 
-def tag_location(location, copy):
-    """Marks an upload address with the compressed copy it belongs to, so a resume
-    continues with the same bytes. The mark is a URL fragment: every place that
-    saves the address keeps it, and it is never sent to the server."""
-    if copy is None or not location:
+def source_stamp(path):
+    """(size, time of the last change) of a file, or None. Another stamp means other content."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_size, found.st_mtime_ns
+
+
+def tag_location(location, copy, stamp=None):
+    """Marks an upload address with the compressed copy it belongs to and with the stamp of
+    the original, so a resume continues with the same bytes. The mark is a URL fragment:
+    every place that saves the address keeps it, and it is never sent to the server."""
+    if not location:
         return location
-    copy = Path(copy)
-    return f"{location.split('#')[0]}#sent={copy.parent.name}.{copy.stat().st_size}"
+    location = location.split("#")[0]
+    if stamp:
+        location += f"#src={stamp[0]}-{stamp[1]}"
+    if copy is not None:
+        copy = Path(copy)
+        location += f"#sent={copy.parent.name}.{copy.stat().st_size}"
+    return location
 
 
 def copy_for_location(location, source, folder):
     """(usable, copy) for a saved upload address. (True, None) means the original
-    file was being sent. (False, None) means the copy is gone or damaged, so the
-    upload has to start over."""
+    file was being sent. (False, None) means the copy is gone or damaged, or the
+    original was changed, so the upload has to start over."""
     tag = _LOCATION_TAG.search(location or "")
-    if not tag:
+    copy = Path(folder) / tag.group(1) / _copy_name(source) if tag else None
+    stamp = _SOURCE_TAG.search(location or "")
+    if stamp and source_stamp(source) not in (None, (int(stamp.group(1)), int(stamp.group(2)))):
+        discard_upload_copy(copy)
+        return False, None
+    if copy is None:
         return True, None
-    copy = Path(folder) / tag.group(1) / _copy_name(source)
     try:
         if copy.stat().st_size == int(tag.group(2)):
             return True, copy
@@ -1855,14 +1887,17 @@ def upload_with_copy(file_info, folder, send, *, enabled, resume_hint=None, on_o
     started with, whatever `enabled` says. With `stitch` (see make_upload_copy) there is
     a copy even if `enabled` is off."""
     copy, started = None, False
+    stamp = source_stamp(file_info["filepath"])
     location = (resume_hint or {}).get("upload_location")
     if location:
         usable, copy = copy_for_location(location, file_info["filepath"], folder)
+        if copy is None and stamp and stamp[0] != file_info["size"]:
+            usable = False                      # saved before addresses were stamped, and changed since
         if usable:
             started = True
-            resume_hint = {**resume_hint, "upload_location": _LOCATION_TAG.sub("", location)}
+            resume_hint = {**resume_hint, "upload_location": location.split("#")[0]}
         else:
-            logger.info("%s: its compressed copy is gone, starting the upload over", file_info["filename"])
+            logger.info("%s: it was changed or its compressed copy is gone, starting the upload over", file_info["filename"])
             resume_hint = None
     if (enabled or stitch) and not resume_hint:
         try:
@@ -1874,19 +1909,21 @@ def upload_with_copy(file_info, folder, send, *, enabled, resume_hint=None, on_o
     info = file_info
     if copy is not None:
         info = {**file_info, "send_path": str(copy), "size": copy.stat().st_size}
+    elif stamp:                                 # as it is now, which can be different from when it was listed
+        info = {**file_info, "size": stamp[0], "stamp": stamp}
 
     def offset_changed(_info, new_location, offset):
         nonlocal started
         started = started or bool(new_location)
         if on_offset is not None:
-            on_offset(file_info, tag_location(new_location, copy), offset)
+            on_offset(file_info, tag_location(new_location, copy, stamp), offset)
 
     finished = False
     try:
         result = send(info, resume_hint, offset_changed)
         finished = bool(result.get("success") or result.get("fully_uploaded"))
         if result.get("upload_location"):
-            result["upload_location"] = tag_location(result["upload_location"], copy)
+            result["upload_location"] = tag_location(result["upload_location"], copy, stamp)
         result["sent_size"] = info.get("size")
         return result
     finally:

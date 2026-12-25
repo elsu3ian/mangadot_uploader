@@ -310,6 +310,7 @@ class MultiSeriesWizardAndQueueTests(unittest.TestCase):
             def fake_start_upload(screen_self, files=None, already_done_files=None):
                 launch_order.append(screen_self.manga_id)
                 screen_self._upload_start = 0.0
+                screen_self._status_by_filename = {f["filename"]: "success" for f in files}
                 if screen_self.manga_id == 101:
                     screen_self._finish_upload_after_flush({"ch002.cbz"}, False, {"ch002.cbz": "timeout"})
                 else:

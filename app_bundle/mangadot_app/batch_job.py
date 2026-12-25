@@ -33,7 +33,8 @@ class SeriesJob:
 
     # Upload execution & summary state
     status: str = "pending"  # pending | uploading | done | partial | failed | paused | cancelled
-    failed_set: set = field(default_factory=set)
+    failed_set: set = field(default_factory=set)        # every file that isn't uploaded
+    saved_set: set = field(default_factory=set)         # those of them that can be resumed later
     elapsed: float = 0.0
     last_per_file_group_map: dict = field(default_factory=dict)
     last_per_file_scanlator_map: dict = field(default_factory=dict)

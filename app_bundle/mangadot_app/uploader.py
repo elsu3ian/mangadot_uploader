@@ -195,6 +195,8 @@ def _batch_complete_daemon():
                             e,
                         )
                         break
+        except Exception:                       # the next batches still need this worker
+            logging.exception("Batch %s complete call failed", task.batch_id)
         finally:
             task.completed_event.set()
             _BATCH_COMPLETE_QUEUE.task_done()
@@ -838,8 +840,11 @@ def upload_file_tus(session, file_info, manga_id, group_ids,
                     if f.tell() != offset:
                         f.seek(offset)
 
+                    if file_info.get("stamp") and compressor.source_stamp(filepath) != file_info["stamp"]:
+                        return {"key": filename, "success": False, "error": "The file was changed during the upload"}
                     chunk = f.read(chunk_size)
-                    if not chunk: break
+                    if not chunk:
+                        return {"key": filename, "success": False, "error": "The file is shorter than expected"}
 
                     chunk_done = False
                     resynced   = False
@@ -1314,6 +1319,7 @@ def _run_batch_verification(
     )
     batch_start = time.time()
     since_ts = float(since) if since is not None else batch_start
+    pages = len(pending_records) // 100 + 1         # newest first, so this run's files are in these
     history_items = None
     public_checked = set()
     try:
@@ -1333,19 +1339,20 @@ def _run_batch_verification(
                             filename=key,
                             warning="Upload completed via TUS; awaiting server indexing in /api/uploads/mine.",
                         )
+                    del pending[key]
                 return
 
             mine_items = None
             try:
-                data = guarded(lambda: net.fetch_uploads_page(
+                mine_items = guarded(lambda: net.fetch_my_uploads(
                     verify_session,
-                    page=1,
-                    limit=100,
                     manga_id=manga_id,
                     upload_type=upload_type,
+                    limit=100,
+                    max_pages=pages,
                     sort="date_desc",
+                    abort_event=abort_event,
                 ))
-                mine_items = data.get("uploads") or [] if isinstance(data, dict) else []
             except SessionExpiredError:
                 raise
             except (requests.exceptions.RequestException, ValueError, TypeError, ApiProblemError) as e:
@@ -1448,6 +1455,9 @@ def _run_batch_verification(
             if not _interruptible_sleep(VERIFY_POLL_SECONDS, abort_event):
                 return
     finally:
+        for key, rec in pending.items():        # stopped before it was found, but it was sent
+            size = rec.get("size", 1)
+            progress_callback(key, "✅ Uploaded", 1.0, current=size, total=size, speed=0.0, eta=0.0)
         verify_session.close()
 
 
@@ -1461,9 +1471,13 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                      file_controls=None, on_file_cancelled=None,
                      per_file_language_map=None, skip_verification=False,
                      stitch_spreads=False, auto_volume_cover=False,
-                     on_file_offset=None):
+                     on_file_offset=None, open_batches=()):
     """on_file_offset: optional on_file_offset(file_info, upload_location,
     offset), passed to upload_file_tus as on_offset - see there.
+
+    open_batches: ids of earlier batches with uploaded files that could not be
+    finished on MangaDot because the login had expired. They are finished now.
+    When it happens again, on_batch_event("batch_left_open") names the batch.
 
     abort_event: an optional threading.Event the caller keeps a
     reference to. If provided, setting it from another thread (e.g. a
@@ -1576,14 +1590,26 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
         norm_path = f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])
         return file_controls.get(norm_path)
 
+    def finish_batch(batch_id, abort):
+        evt = _enqueue_batch_complete(
+            batch_id,
+            req_session.cookies.copy(),  # dict() raises CookieConflictError on duplicate names
+            dict(req_session.headers),
+            dict(req_session.proxies) if req_session.proxies else {},
+            req_session.verify,
+            abort,
+            on_batch_event,
+        )
+        if evt is not None:
+            pending_complete_events.append(evt)
+
     try:
+        for batch_id in open_batches or ():
+            finish_batch(batch_id, abort_event)
+        if open_batches:
+            on_batch_event("open_batches_sent", batch_ids=list(open_batches))
         with concurrent.futures.ThreadPoolExecutor(max_workers=thread_count) as executor:
             for chunk in chunks:
-                if pause_event is not None and pause_event.is_set():
-                    for f in chunk:
-                        on_file_paused(f, None, 0, False)
-                    continue
-
                 # A file individually paused/cancelled before its chunk
                 # ever started (still queued, never reached
                 # executor.submit) needs to be pulled out of this chunk
@@ -1597,7 +1623,7 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     if fc is not None and fc.is_cancelled():
                         mark_failed(f["filename"], "Cancelled", "❌ Cancelled")
                         on_file_cancelled(f)
-                    elif fc is not None and fc.is_paused(pause_event):
+                    elif (pause_event is not None and pause_event.is_set()) or (fc is not None and fc.is_paused()):
                         on_file_paused(f, None, 0, False)
                     else:
                         still_queued.append(f)
@@ -1695,16 +1721,19 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     files."""
                     while pending and len(futures) < auth_guard.thread_limit(thread_count):
                         f = pending.pop(0)
-                        if pause_event is not None and pause_event.is_set():
-                            on_file_paused(f, None, 0, False)
-                            continue
                         fc = control_for(f)
-                        if fc is not None and fc.is_cancelled(abort_event):
+                        if fc is not None and fc.is_cancelled():        # only this file, by the user
                             mark_failed(f["filename"], "Cancelled", "❌ Cancelled")
                             on_file_cancelled(f)
                             continue
-                        if fc is not None and fc.is_paused(pause_event):
+                        if (pause_event is not None and pause_event.is_set()) or (fc is not None and fc.is_paused()):
                             on_file_paused(f, None, 0, False)
+                            continue
+                        if session_expired:                 # still to be sent, once signed in again
+                            mark_failed(f["filename"], "Paused — session expired before upload", "⏸️ Paused (Session)")
+                            continue
+                        if abort_event.is_set():
+                            mark_failed(f["filename"], "Cancelled", "❌ Cancelled")
                             continue
 
                         norm_path = f.get("norm_filepath") or parser_mod.norm_filepath(f["filepath"])
@@ -1755,7 +1784,10 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     fc = control_for(f_info)
                     try:
                         result = future.result()
-                        if result.get('paused'):
+                        if result.get('paused') and fc is not None and fc.is_cancelled():
+                            mark_failed(f_info["filename"], "Cancelled", "❌ Cancelled")
+                            on_file_cancelled(f_info)
+                        elif result.get('paused'):
                             on_file_paused(
                                 f_info, result.get('upload_location'), result.get('offset', 0),
                                 result.get('fully_uploaded', False),
@@ -1840,25 +1872,25 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                         on_batch_event("volume_cover_failed", filename=f_info['filename'],
                                        volume=f_info.get('number'), error=cover_err)
 
-                if batch_id and not session_expired and chunk_had_success:
-                    # Enqueue for serialized, rate-limit-protected completion via the centralized daemon worker
-                    evt = _enqueue_batch_complete(
-                        batch_id,
-                        req_session.cookies.copy(),  # dict() raises CookieConflictError on duplicate names
-                        dict(req_session.headers),
-                        dict(req_session.proxies) if req_session.proxies else {},
-                        req_session.verify,
-                        abort_event,
-                        on_batch_event,
-                    )
-                    if evt is not None:
-                        pending_complete_events.append(evt)
+                if chunk_had_success and session_expired:
+                    on_batch_event("batch_left_open", batch_id=batch_id)
+                elif chunk_had_success:
+                    # Enqueue for serialized, rate-limit-protected completion via the centralized daemon worker.
+                    # Also after a cancel: what was sent before it stays on MangaDot.
+                    finish_batch(batch_id, None if abort_event.is_set() else abort_event)
 
+        cancelled_until = None
         for evt in pending_complete_events:
             while not evt.is_set():
                 if abort_event.is_set():
-                    break
+                    cancelled_until = cancelled_until or time.monotonic() + 5
+                    if session_expired or time.monotonic() > cancelled_until:
+                        break
                 evt.wait(timeout=0.2)
+
+        if session_expired or abort_event.is_set():     # sent, but nobody can look any more
+            for rec in verified_candidates:
+                progress_callback(rec["key"], "✅ Uploaded", 1.0, current=rec["size"], total=rec["size"], speed=0.0, eta=0.0)
 
         if not skip_verification and verify_timeout > 0 and verified_candidates and not session_expired and not abort_event.is_set():
             try:
@@ -2023,6 +2055,7 @@ def resume_paused_upload(paused_state, req_session, progress_callback=None,
         # Was missing: a resumed batch silently uploaded every file in the
         # batch-wide language, dropping per-file language choices.
         per_file_language_map=batch_config.get("per_file_language_map"),
+        open_batches=batch_config.get("open_batches"),
         on_file_offset=on_file_offset,
         abort_event=abort_event,
         pause_event=pause_event,

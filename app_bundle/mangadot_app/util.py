@@ -3,7 +3,6 @@ string formatting and sensitive-data redaction used by more than one module."""
 import os
 import re
 import tempfile
-import urllib.parse
 from pathlib import Path
 
 _HOME_DIR_STR = str(Path.home())
@@ -40,17 +39,12 @@ def redact_home_path(text):
     return text
 
 
-def redact_proxy_url(proxy_url):
-    try:
-        parsed = urllib.parse.urlsplit(proxy_url)
-        if parsed.username or parsed.password:
-            netloc = parsed.hostname or ""
-            if parsed.port:
-                netloc += f":{parsed.port}"
-            return urllib.parse.urlunsplit((parsed.scheme, f"[REDACTED]@{netloc}", parsed.path, parsed.query, parsed.fragment))
-        return proxy_url
-    except ValueError:
-        return proxy_url
+_URL_LOGIN_RE = re.compile(r"(\w+://)[^\s/]*@")
+
+
+def redact_proxy_url(text):
+    """Hides the user name and password of every address in `text`, also in the middle of an error."""
+    return _URL_LOGIN_RE.sub(r"\1[REDACTED]@", str(text)) if text else text
 
 
 _STRIP_ANSI_RE = re.compile(r'\033\[[0-9;?]*[A-Za-z]')

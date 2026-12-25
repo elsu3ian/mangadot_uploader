@@ -65,13 +65,11 @@ _AUTOSAVE_INTERVAL_MS = 5000
 
 
 def _status_kind(status: str) -> str:
-    if status.startswith("\u2705"):
+    if status.startswith(("\u2705", "\u26a0")):      # the second one is there, but could not be checked
         return "success"
     if status.startswith("\u274c"):
         return "danger"
     if status.startswith("\u23f8"):
-        return "warning"
-    if status.startswith("\u26a0"):
         return "warning"
     return "info"
 
@@ -364,7 +362,7 @@ class UploadProgressScreen(QWidget):
                  resume_paused_state=None, already_done_files=None, manga_title=None, parent=None,
                  per_file_language_map=None, skip_verification=False,
                  stitch_spreads=False, auto_volume_cover=False,
-                 queue_auto_advance=False, queue_context=None):
+                 queue_auto_advance=False, queue_context=None, run_id=None):
         super().__init__(parent)
         self.all_files = files
         self.session = session
@@ -400,6 +398,16 @@ class UploadProgressScreen(QWidget):
         # not try to resume again from now-stale state.
         self.resume_paused_state = resume_paused_state
         self._was_resuming = resume_paused_state is not None
+        # Under which id the progress is saved (see config.new_run). A new upload replaces
+        # what its run had saved before.
+        self.run_id = run_id or (resume_paused_state or {}).get("run") or config_mod.new_run()
+        self._replace_saved = resume_paused_state is None
+        # Batches with uploaded files that MangaDot wasn't told are complete (see uploader.process_uploads).
+        self._open_batches = list(((resume_paused_state or {}).get("batch_config") or {}).get("open_batches") or ())
+        config_mod.claim_run(self.run_id)
+        self.saved_filenames = set()    # not uploaded, but saved to go on with later
+        self._final_failed_set = set()
+        self._final_elapsed = 0.0
 
         self._row_by_filename = {}
         self._file_info_by_filename = {}
@@ -545,6 +553,7 @@ class UploadProgressScreen(QWidget):
             queue_auto_advance=queue_auto_advance,
             queue_context=queue_context,
             parent=parent,
+            run_id=paused_state.get("run"),
         )
 
     def _build_ui(self):
@@ -836,7 +845,6 @@ class UploadProgressScreen(QWidget):
             "speed_str": "", "eta_str": "", "detail": "",
         }
         kind = state["kind"]
-        is_done = kind == "success"
 
         mono = theme.mono_font()
 
@@ -1254,6 +1262,8 @@ class UploadProgressScreen(QWidget):
         yield back to the event loop reintroduced the exact GUI-thread
         pile-up the capping was meant to prevent - observed as a
         Windows stack-overflow crash specifically on cancel."""
+        if not shiboken6.isValid(self):         # its window was closed in the meantime
+            return
         if not self._pending_progress:
             callback()
             return
@@ -1609,6 +1619,11 @@ class UploadProgressScreen(QWidget):
     def _on_batch_event(self, event, kwargs):
         if event == "batch_init_failed":
             self.status_label.setText(f"A batch failed to start: {kwargs.get('error', 'unknown error')}")
+        elif event == "batch_left_open":
+            self._open_batches.append(kwargs.get("batch_id"))
+        elif event == "open_batches_sent":
+            sent = set(kwargs.get("batch_ids") or ())
+            self._open_batches = [b for b in self._open_batches if b not in sent]
         elif event == "session_expired":
             self._session_expired_info = dict(kwargs or {})
             code = self._session_expired_info.get("status_code")
@@ -1673,13 +1688,14 @@ class UploadProgressScreen(QWidget):
         self._last_failed = failed
         self._last_reasons = reasons
 
-        if self._pause_requested:
+        # Also when only single files were paused, and the others have finished.
+        if self._pause_requested or (self._paused_files and not self._cancel_requested and not session_expired):
             self._handle_paused(failed)
             return
 
         if self._cancel_requested:
             if self._was_resuming or self._autosaved:
-                config_mod.clear_paused_upload()
+                config_mod.clear_paused_upload(self.run_id)
             self._handle_cancelled(failed)
             return
 
@@ -1695,7 +1711,7 @@ class UploadProgressScreen(QWidget):
         elapsed = time.time() - self._upload_start
         if not failed:
             if (self._was_resuming or self._autosaved) and self.queue_context is None:
-                config_mod.clear_paused_upload()
+                config_mod.clear_paused_upload(self.run_id)
             self.status_label.setText("\u2705 All files were processed successfully!")
             self.status_label.setProperty("role", "success")
             self.status_label.style().unpolish(self.status_label)
@@ -1707,8 +1723,7 @@ class UploadProgressScreen(QWidget):
             self.overall_progress.style().polish(self.overall_progress)
             
             self.done_button.setEnabled(True)
-            self._final_failed_set = set()
-            self._final_elapsed = elapsed
+            self._set_final((), elapsed)
             if self.queue_auto_advance:
                 self._stop_timers()
                 QTimer.singleShot(0, self._on_done_clicked)
@@ -1722,16 +1737,24 @@ class UploadProgressScreen(QWidget):
         if self.queue_auto_advance:
             uploader.write_failed_log(self.manga_id, failed, reasons)
             if (self._was_resuming or self._autosaved) and self.queue_context is None:
-                config_mod.clear_paused_upload()
+                config_mod.clear_paused_upload(self.run_id)
             self.status_label.setText(f"{len(failed)} file(s) failed — continuing queue.")
             self.done_button.setEnabled(True)
-            self._final_failed_set = set(failed)
-            self._final_elapsed = elapsed
+            self._set_final(failed, elapsed)
             self._stop_timers()
             QTimer.singleShot(0, self._on_done_clicked)
             return
 
         self._offer_retry(failed, reasons, elapsed)
+
+    def _set_final(self, failed, elapsed, saved=False):
+        """What the summary gets. Every file that isn't uploaded has to be in the set, or it
+        would be recorded as uploaded. `saved`: the rest can be resumed later."""
+        waiting = {f["filename"] for f in self._paused_files + self._not_yet_reported_files()}
+        self.saved_filenames = waiting if saved else set()
+        self._final_failed_set = set(failed) | waiting | {
+            name for name in self._cancelled_filenames if self._status_by_filename.get(name) != "success"}
+        self._final_elapsed = elapsed
 
     def _handle_paused(self, failed):
         elapsed = time.time() - self._upload_start if self._upload_start else 0.0
@@ -1764,13 +1787,13 @@ class UploadProgressScreen(QWidget):
         self.pause_icon_button.setEnabled(resumable_count > 0)
         self.done_button.setEnabled(True)
         self.back_button.setEnabled(True)
-        self._final_failed_set = set(failed)
-        self._final_elapsed = elapsed
-        self.queue_paused.emit(set(failed), elapsed)
+        self._set_final(failed, elapsed, saved=True)
+        self.queue_paused.emit(set(self._final_failed_set), elapsed)
 
     def _handle_cancelled(self, failed):
         elapsed = time.time() - self._upload_start if self._upload_start else 0.0
-        succeeded_count = len(self.all_files) - len(failed)
+        self._set_final(failed, elapsed)
+        succeeded_count = sum(1 for status in self._status_by_filename.values() if status == "success")
 
         self.overall_progress.setProperty("state", "danger" if failed else "")
         self.overall_progress.style().unpolish(self.overall_progress)
@@ -1781,6 +1804,8 @@ class UploadProgressScreen(QWidget):
                 f"Upload cancelled \u2014 {succeeded_count} file(s) had already finished. "
                 f"Returning to chapter selection\u2026"
             )
+            self.done_button.setEnabled(True)
+            self.queue_cancelled.emit(set(self._final_failed_set), elapsed)
             self.back_requested.emit()
             return
 
@@ -1789,9 +1814,7 @@ class UploadProgressScreen(QWidget):
             f"finished before cancelling."
         )
         self.done_button.setEnabled(True)
-        self._final_failed_set = set(failed)
-        self._final_elapsed = elapsed
-        self.queue_cancelled.emit(set(failed), elapsed)
+        self.queue_cancelled.emit(set(self._final_failed_set), elapsed)
 
     def _maybe_auto_refresh_web_session(self):
         """For In-App Browser sessions, prompt once (if unset) and silently refresh via QtWebEngine."""
@@ -1845,7 +1868,7 @@ class UploadProgressScreen(QWidget):
 
         self.auth_recovered.emit(self.session, new_username, new_user_id, auth_label)
 
-        paused_state = config_mod.load_paused_upload()
+        paused_state = config_mod.load_paused_upload(self.run_id)
         if paused_state and paused_state.get("files"):
             files_to_resume = paused_state["files"]
             already_done = paused_state.get("completed_files") or []
@@ -1896,17 +1919,29 @@ class UploadProgressScreen(QWidget):
         )
         if dlg.exec() != QDialog.Accepted or not dlg.recovered_auth:
             self.status_label.setText(
-                "Upload paused \u2014 authentication required. Progress is saved in paused_upload.json."
+                "Upload paused \u2014 authentication required. Your progress is saved: resume it from here or from "
+                "the start page."
             )
+            self._is_paused_state = True
+            self.pause_icon_button.set_kind("resume", "Resume upload")
+            self.pause_icon_button.setEnabled(True)
+            self.cancel_button.setEnabled(False)
             self.done_button.setEnabled(True)
             self.back_button.setEnabled(True)
-            self._final_failed_set = set(failed)
-            self._final_elapsed = time.time() - self._upload_start
+            self._set_final(failed, time.time() - self._upload_start, saved=True)
+            self.queue_paused.emit(set(self._final_failed_set), self._final_elapsed)
             return
 
         self._apply_recovered_auth(dlg.recovered_auth, failed)
 
     def _offer_retry(self, failed, reasons, elapsed):
+        failed = [name for name in failed if name not in self._cancelled_filenames]
+        if not failed:                          # the user cancelled them: nothing to try again
+            config_mod.clear_paused_upload(self.run_id)
+            self.status_label.setText(f"Finished. {len(self._cancelled_filenames)} file(s) were cancelled.")
+            self.done_button.setEnabled(True)
+            self._set_final((), elapsed)
+            return
         log_path = uploader.write_failed_log(self.manga_id, failed, reasons)
         log_note = f"\n\nFailed list saved to: {log_path}" if log_path else ""
 
@@ -1926,11 +1961,10 @@ class UploadProgressScreen(QWidget):
             self._start_upload(remaining)
         else:
             if self._was_resuming or self._autosaved:
-                config_mod.clear_paused_upload()
+                config_mod.clear_paused_upload(self.run_id)
             self.status_label.setText(f"{len(failed)} file(s) left unresolved.")
             self.done_button.setEnabled(True)
-            self._final_failed_set = set(failed)
-            self._final_elapsed = elapsed
+            self._set_final(failed, elapsed)
 
     def _on_cancel_clicked(self):
         self._confirm_and_cancel(then_go_back=False)
@@ -1989,7 +2023,7 @@ class UploadProgressScreen(QWidget):
         wrote out and it keeps this one code path (UploadProgressScreen.for_resume's
         shape) as the single source of truth for "what does a resume
         need" instead of duplicating that assembly here."""
-        paused_state = config_mod.load_paused_upload()
+        paused_state = config_mod.load_paused_upload(self.run_id)
         if paused_state is None:
             QMessageBox.information(
                 self, "Nothing to resume",
@@ -2016,7 +2050,7 @@ class UploadProgressScreen(QWidget):
         # renders once.
         paused_filenames = {f["filename"] for f in paused_state["files"]}
         from_disk = paused_state.get("completed_files") or []
-        from_memory = [f for f in self.all_files if f["filename"] not in paused_filenames]
+        from_memory = [f for f in self.all_files if f["filename"] not in paused_filenames | self._cancelled_filenames]
         already_done_files = list({f["filename"]: f for f in from_disk + from_memory}.values())
 
         self.status_label.setText(f"Resuming {len(paused_state['files'])} paused file(s)\u2026")
@@ -2041,7 +2075,7 @@ class UploadProgressScreen(QWidget):
         self._worker, so this can't be confused with or interfere with
         a subsequent full "Resume all"/"Retry failed" that replaces
         self._worker normally."""
-        paused_state = config_mod.load_paused_upload()
+        paused_state = config_mod.load_paused_upload(self.run_id)
         logging.debug("_on_resume_one_clicked(%r): loaded paused_state=%s", filename, "present" if paused_state else "None")
         if paused_state is None:
             QMessageBox.information(
@@ -2141,7 +2175,7 @@ class UploadProgressScreen(QWidget):
         def merge(files):
             return [f for f in files if f["filename"] != filename] + [updated_entry]
 
-        config_mod.update_paused_upload(merge)
+        config_mod.update_paused_upload(merge, run=self.run_id)
         pct = (offset / file_info["size"]) if file_info.get("size") else 0.0
         self._on_file_progress(filename, "\u23f8\ufe0f Paused", pct)
 
@@ -2182,6 +2216,7 @@ class UploadProgressScreen(QWidget):
                 mutate_completed_fn=lambda done: (
                     [f for f in done if f["filename"] != filename] + ([file_info] if file_info else [])
                 ),
+                run=self.run_id,
             )
             # Also update THIS screen's own self._status_by_filename to
             # "success" - without this, _not_yet_reported_files() (used
@@ -2198,6 +2233,7 @@ class UploadProgressScreen(QWidget):
             # resume" bug this fixes.
             logging.debug("DIAG _on_inline_resume_finished(%r): marking success in self._status_by_filename to prevent later clobber", filename)
             self._on_file_progress(filename, "\u2705 Uploaded", 1.0)
+            self._final_failed_set.discard(filename)
         button = self._row_action_button(filename)
         if button is not None:
             button.setEnabled(True)
@@ -2221,6 +2257,7 @@ class UploadProgressScreen(QWidget):
             "skip_verification": self.skip_verification,
             "stitch_spreads": getattr(self, "stitch_spreads", False),
             "auto_volume_cover": getattr(self, "auto_volume_cover", False),
+            "open_batches": list(self._open_batches),
         }
         if self.queue_context is not None:
             qstate = self.queue_context() if callable(self.queue_context) else self.queue_context
@@ -2399,7 +2436,12 @@ class UploadProgressScreen(QWidget):
             untouched = [f for f in current_completed if f["filename"] not in this_run_filenames]
             return untouched + this_run_succeeded_files
 
-        config_mod.update_paused_upload(merge, batch_config_if_new=self._build_batch_config(), mutate_completed_fn=merge_completed)
+        if self._replace_saved:
+            self._replace_saved = False
+            config_mod.save_paused_upload(self._build_batch_config(), resumable_files, this_run_succeeded_files,
+                                          run=self.run_id)
+            return
+        config_mod.update_paused_upload(merge, self._build_batch_config(), merge_completed, run=self.run_id)
 
     def _on_file_paused(self, file_info, upload_location, offset, fully_uploaded):
         """Collects one file's resumable state as it arrives from the
@@ -2496,10 +2538,13 @@ class UploadProgressScreen(QWidget):
         cfg.pop("upload_table_state", None)  
         config_mod.save_config(cfg)
 
-        self.upload_finished.emit(
-            getattr(self, "_final_failed_set", set()),
-            getattr(self, "_final_elapsed", 0.0),
-        )
+        # A file can still have been resumed on its own, or cancelled, after the batch stopped.
+        self._set_final(self._final_failed_set, self._final_elapsed, saved=bool(self.saved_filenames))
+        if self._is_paused_state and not self.saved_filenames and self.queue_context is None:
+            config_mod.clear_paused_upload(self.run_id)
+        if self.queue_context is None:          # a queue keeps its run until its last series
+            config_mod.release_run(self.run_id)
+        self.upload_finished.emit(set(self._final_failed_set), self._final_elapsed)
 
     def stop_background_work(self):
         self._stop_timers()
@@ -2573,6 +2618,12 @@ class UploadProgressScreen(QWidget):
             if thread is not None and thread_is_running(thread):
                 thread.quit()
                 thread.wait(3000)
+        if not self._cancel_requested:          # any window may go on with what was saved
+            running = [t for t in threads_to_wait if t is not None and thread_is_running(t)]
+            for thread in running:              # still busy with its last request
+                thread.finished.connect(lambda run=self.run_id: config_mod.release_run(run))
+            if not running:
+                config_mod.release_run(self.run_id)
 
 
 class _MidUploadAuthRecoveryDialog(QDialog):

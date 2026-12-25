@@ -11,6 +11,7 @@ import platform
 import subprocess
 import threading
 import logging
+import urllib.parse
 from collections import deque
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -709,12 +710,23 @@ def create_base_session(proxy_url=None, proxy_no_verify=False, debug_enabled=Fal
 
     return session
 
+def may_carry_login(url) -> bool:
+    """Only MangaDot's own addresses may get the login token and cookies."""
+    ours, asked = urllib.parse.urlsplit(BASE_URL), urllib.parse.urlsplit(str(url))
+    host = asked.hostname or ""
+    return asked.scheme == ours.scheme and (
+        asked.netloc == ours.netloc or host.endswith(f".{ours.hostname}"))
+
+
 def fetch_image_bytes(session, url, timeout=10):
     if not url:
         return None
     try:
-        if session:
+        if session and may_carry_login(url):
             resp = session.get(url, timeout=timeout)
+        elif session:                           # a cover on another site: same proxy, no login
+            resp = requests.get(url, timeout=timeout, proxies=dict(session.proxies), verify=session.verify,
+                                headers={"User-Agent": session.headers.get("User-Agent") or "Mozilla/5.0"})
         else:
             resp = requests.get(url, timeout=timeout)
         if resp.status_code == 200:

@@ -473,13 +473,16 @@ def _kill_processes_by_profile_dir(profile_dir):
             pids = []
             if "'" not in profile_dir:
                 escaped = profile_dir.replace("\\", "\\\\")  # WQL LIKE treats \ as its escape char
-                result = subprocess.run(
-                    ["wmic", "process", "where",
-                     f"CommandLine like '%{escaped}%'", "get", "ProcessId"],
-                    capture_output=True, text=True, timeout=10, check=False,
-                )
-                if result.returncode == 0:
-                    pids = [int(p) for p in re.findall(r'\d+', result.stdout)]
+                try:
+                    result = subprocess.run(
+                        ["wmic", "process", "where",
+                         f"CommandLine like '%{escaped}%'", "get", "ProcessId"],
+                        capture_output=True, text=True, timeout=10, check=False,
+                    )
+                    if result.returncode == 0:
+                        pids = [int(p) for p in re.findall(r'\d+', result.stdout)]
+                except (OSError, subprocess.SubprocessError):
+                    pass                # newer Windows versions come without wmic
             if not pids:
                 # The profile dir reaches the filter through an environment
                 # variable rather than being interpolated into the command
@@ -845,18 +848,6 @@ def get_cdp_cookies(browser_key, domains=None, on_launch=None):
 
 # --- Session validation ----------------------------------------------------
 
-def _parse_profile_response(res):
-    """Returns (name, user_id, reason) - name is None if not a genuine login.
-
-    Cloudflare's Cf-Mitigated: challenge header is the documented, reliable
-    marker for a managed/JS challenge response (see
-    developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response).
-    That challenge requires actually executing JavaScript in a browser
-    engine to earn a fresh cf_clearance cookie - no amount of header or
-    TLS-fingerprint spoofing from an HTTP client library clears it, so we
-    detect and name it plainly instead of retrying with something that
-    can't succeed.
-    """
 def _is_cf_challenge_response(res):
     return net.is_cf_challenge_response(res)
 

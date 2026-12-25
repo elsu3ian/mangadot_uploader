@@ -242,7 +242,7 @@ class ConfigAndPausedStateTest(unittest.TestCase):
         cfg_json.write_text(json.dumps({"threads": 12, "language": "en"}), encoding="utf-8")
         paused_json.write_text(json.dumps({
             "schema_version": config_mod.PAUSED_UPLOAD_SCHEMA_VERSION,
-            "manga_id": "77",
+            "batch_config": {"manga_id": "77"},
             "files": [{"filename": "ch3.cbz", "number": 3}],
             "completed_files": [],
         }), encoding="utf-8")
@@ -253,7 +253,7 @@ class ConfigAndPausedStateTest(unittest.TestCase):
              mock.patch.object(config_mod, "PAUSED_UPLOAD_PATH", paused_json):
             self.assertEqual(config_mod.db_uploaded_numbers("77|chapter|en|g10"), {"1", "2"})
             self.assertEqual(config_mod.load_config()["threads"], 12)
-            self.assertEqual(config_mod.load_paused_upload()["manga_id"], "77")
+            self.assertEqual(config_mod.load_paused_upload()["batch_config"]["manga_id"], "77")
 
             config_mod.db_record_batch_completion(
                 {"77|chapter|en|g10": [{"filename": "ch3.cbz", "number": 3}]},

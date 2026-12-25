@@ -91,6 +91,7 @@ class MainResumeLanguagesTest(unittest.TestCase):
             from PySide6.QtWidgets import QWidget
             fake_screen = QWidget()
             fake_screen.upload_finished = MagicMock()
+            fake_screen.back_requested = MagicMock()
             fake_screen.stop_background_work = lambda: None
 
             with patch("main.config_mod.load_paused_upload", return_value=paused_state), \

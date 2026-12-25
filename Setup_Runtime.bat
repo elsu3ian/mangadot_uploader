@@ -64,6 +64,8 @@ if not "%SYS_PY%"=="" (
     )
 )
 
+:: The paths reach PowerShell as environment variables: written into the command, a folder
+:: name with an apostrophe would end the text around it.
 :: Step 2: Download portable Python embeddable package (~11 MB)
 echo [*] No compatible Python found on system.
 :download
@@ -75,10 +77,15 @@ set "GET_PIP=%TEMP%\get-pip.py"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
     "Write-Host 'Downloading Python embed zip...'; " ^
-    "(New-Object System.Net.WebClient).DownloadFile('https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip', '%EMBED_ZIP%'); " ^
+    "(New-Object System.Net.WebClient).DownloadFile('https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip', $env:EMBED_ZIP); " ^
     "Write-Host 'Extracting to runtime...'; " ^
-    "Expand-Archive -Path '%EMBED_ZIP%' -DestinationPath '%RUNTIME_DIR%' -Force; " ^
-    "Remove-Item -Path '%EMBED_ZIP%' -Force;"
+    "Expand-Archive -LiteralPath $env:EMBED_ZIP -DestinationPath $env:RUNTIME_DIR -Force; " ^
+    "Remove-Item -LiteralPath $env:EMBED_ZIP -Force; " ^
+    "foreach ($name in 'python.exe', 'python312.dll') { " ^
+    "  $file = Join-Path $env:RUNTIME_DIR $name; $sign = Get-AuthenticodeSignature -LiteralPath $file; " ^
+    "  if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch 'Python Software Foundation') { " ^
+    "    Write-Host '[ERROR] The downloaded Python is not signed by the Python Software Foundation, so it is not used.'; " ^
+    "    Remove-Item -LiteralPath (Join-Path $env:RUNTIME_DIR 'python.exe') -Force; break } }"
 
 if not exist "%RUNTIME_DIR%\python.exe" (
     echo [ERROR] Failed to download or extract portable Python.
@@ -90,7 +97,7 @@ if not exist "%RUNTIME_DIR%\python.exe" (
 :: Configure python312._pth to enable site-packages and app_bundle
 echo [*] Configuring Python search paths...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "$pth = Join-Path '%RUNTIME_DIR%' 'python312._pth'; " ^
+    "$pth = Join-Path $env:RUNTIME_DIR 'python312._pth'; " ^
     "$lines = @('python312.zip', '.', 'Lib/site-packages', '../app_bundle', 'import site'); " ^
     "[System.IO.File]::WriteAllLines($pth, $lines);"
 
@@ -100,7 +107,7 @@ if not exist "%RUNTIME_DIR%\Lib\site-packages" mkdir "%RUNTIME_DIR%\Lib\site-pac
 echo [*] Bootstrapping pip (~2 MB)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
-    "(New-Object System.Net.WebClient).DownloadFile('https://bootstrap.pypa.io/get-pip.py', '%GET_PIP%');"
+    "(New-Object System.Net.WebClient).DownloadFile('https://bootstrap.pypa.io/get-pip.py', $env:GET_PIP);"
 
 "%RUNTIME_DIR%\python.exe" "%GET_PIP%" --no-warn-script-location
 del "%GET_PIP%" >nul 2>&1

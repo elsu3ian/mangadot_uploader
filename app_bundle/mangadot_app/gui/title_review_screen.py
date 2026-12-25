@@ -1,4 +1,5 @@
 """Title review/editing screen."""
+import re
 import threading
 import logging
 import shiboken6
@@ -589,9 +590,18 @@ class _LanguagePickerDialog(QDialog):
         self.accept()
 
 
+def _title_with_number(title, old, new):
+    """A title that names the chapter's number follows it: "Chapter 1" becomes "Chapter 13"."""
+    found = re.match(r"\s*(?:chapter|chap|ch|volume|vol|episode|ep)[\s.]*(\d+(?:\.\d+)?)(?![\d.]*\d)", title or "", re.IGNORECASE)
+    if not found or float(found.group(1)) != float(old):
+        return title
+    return title[:found.start(1)] + parser_mod.fmt_num(new) + title[found.end(1):]
+
+
 class TitleReviewScreen(QWidget):
     review_finished = Signal(list)
     back_requested = Signal()
+    _remote_numbers_found = Signal(object)      # from the thread that asks MangaDot
 
     def __init__(self, files, upload_type="chapter", group_label=None, session=None, parent=None, preview_only=False, manga_id=None, language=None):
         """preview_only=True renders the same table/warnings but hides all
@@ -610,6 +620,7 @@ class TitleReviewScreen(QWidget):
         self.preview_only = preview_only
         self.manga_id = manga_id
         self.language = language
+        self._remote_numbers_found.connect(self._apply_remote_existing)
         self._stitches = None               # what was picked in the stitch preview
         self._stitch_memory = None          # what that preview starts with the next time
         self._build_ui()
@@ -662,9 +673,8 @@ class TitleReviewScreen(QWidget):
                 remote_numbers = net.fetch_remote_existing_numbers(
                     self.session, self.manga_id, self.upload_type, self.language
                 )
-                if not remote_numbers or not shiboken6.isValid(self):
-                    return
-                QTimer.singleShot(0, lambda: self._apply_remote_existing(remote_numbers))
+                if remote_numbers and shiboken6.isValid(self):
+                    self._remote_numbers_found.emit(remote_numbers)
             except Exception as e:
                 logging.debug("_start_remote_existing_check error: %s", e)
 
@@ -689,6 +699,12 @@ class TitleReviewScreen(QWidget):
             if hasattr(self, "skip_existing_button"):
                 self.skip_existing_button.setText(f"Skip {found_count} file(s) already on MangaDot")
                 self.skip_existing_button.setVisible(True)
+
+    def keep_files(self, names):
+        """Back from an upload that was stopped: what was uploaded leaves the list."""
+        self.files = [f for f in self.files if f["filename"] in names]
+        self._populate_table()
+        self._refresh_warnings()
 
     def _on_skip_existing_clicked(self):
         targets = [f for f in self.files if f.get("already_on_site")]
@@ -1068,6 +1084,8 @@ class TitleReviewScreen(QWidget):
         if item.column() == COL_NUMBER:
             try:
                 new_num = float(item.text())
+                if not 0 <= new_num < 1_000_000:        # also not "nan"
+                    raise ValueError
             except ValueError:
                 self.table.blockSignals(True)
                 try:
@@ -1080,6 +1098,7 @@ class TitleReviewScreen(QWidget):
                 return
 
             if f["number"] != new_num:
+                f["title"] = _title_with_number(f.get("title"), f["number"], new_num)
                 f["number"] = new_num
                 QTimer.singleShot(0, self._resort_and_refresh)
 

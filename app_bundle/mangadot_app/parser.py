@@ -4,8 +4,10 @@ import re
 import json
 import base64
 import shutil
+import struct
 import subprocess
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import Path
 from . import util
@@ -80,7 +82,6 @@ def _language_lookup():
     here pick it up with no other code changes."""
     global _LANG_LOOKUP_CACHE
     if _LANG_LOOKUP_CACHE is None:
-        from . import util
         lookup = {}
         for code, name in util.LANGUAGES:
             lookup[code.lower()] = code
@@ -99,15 +100,25 @@ def is_known_language_code(text):
     return text.strip().lower() in _language_lookup()
 
 
+# Language codes that are also words. See guess_language_from_path.
+_WORDS_LIKE_CODES = frozenset({"no", "it", "my", "la", "he", "hi"})
+
+
 def guess_language_from_path(directory):
     if not directory:
         return None
 
     lang_map = _language_lookup()
-    for part in reversed(Path(directory).parts):
-        clean_part = part.strip().lower()
-        if clean_part in lang_map:
-            return lang_map[clean_part]
+    parts = Path(directory).parts
+    for i in range(len(parts) - 1, -1, -1):
+        part = parts[i].strip()
+        if i and parts[i - 1].lower() in ("users", "home"):
+            continue                            # the name of the Windows or Linux user
+        if part.lower() in _WORDS_LIKE_CODES and (
+                part == part.capitalize() or (i < len(parts) - 1 and part in ("my", "la"))):
+            continue                            # "It" and "No" are titles, "my" is just a folder
+        if part.lower() in lang_map:
+            return lang_map[part.lower()]
     return None
 
 
@@ -476,15 +487,13 @@ def parse_filename_details(filename, upload_type="chapter", chapter_naming="extr
     num_came_from_episode_label = False
 
     if upload_type == "volume":
-        num_pattern = r'(?i)(?:(?:\b|_)?(?:volume|vol)|(?:\b|_)v)[\.\-_\s]*(\d+(?:\.\d+)?)'
+        num_pattern = r'(?i)(?:volume|(?:(?<![^\W\d_])|(?-i:(?<=[a-z])(?=V)))vol|(?:\b|_)v)[\.\-_\s]*(\d+(?:\.\d+)?)'
     else:
         num_pattern = (
-            r"(?i)(?:(?:\b|_)?"
-            r"(?:chap['\-]?t?er|chapter|chap|ch"
-            r'|kapitel|kap'
-            r'|chapitre'
-            r'|cap[ií]tulo|cap'
-            r'|episode|ep)'
+            r"(?i)(?:"
+            r"(?:chap['\-]?t?er|chapter|kapitel|chapitre|cap[ií]tulo|episode"
+            # The short ones not at the end of another word ("Step 3", "Sleep 2"), except as in "MangaCh12".
+            r"|(?:(?<![^\W\d_])|(?-i:(?<=[a-z])(?=[CKE])))(?:chap|ch|kap|cap|ep))"
             r'|(?:\b|_)c)'
             r'[\.\-_\s]*(\d+(?:\.\d+)?)'
         )
@@ -724,8 +733,43 @@ def archive_mime_type(filepath) -> str:
     return _ARCHIVE_MIME_BY_EXT.get(ext, 'application/zip')
 
 
+def _packed_is_damaged(filepath, kind):
+    """True when the headers of a 7z or RAR archive don't match their checksums, as in a
+    file that was only partly downloaded. Needs no 7-Zip."""
+    try:
+        with open(filepath, "rb") as f:
+            head = f.read(64)
+            if kind == "7z":
+                offset, size, crc = struct.unpack("<QQI", head[12:32])
+                if zlib.crc32(head[12:32]) != struct.unpack("<I", head[8:12])[0]:
+                    return True
+                if 32 + offset + size > os.path.getsize(filepath):
+                    return True
+                f.seek(32 + offset)
+                return zlib.crc32(f.read(size)) != crc
+            if head[6:8] == b"\x01\x00":        # RAR 5: checksum, length in groups of 7 bits, header
+                length = shift = 0
+                for end in range(12, 15):
+                    length |= (head[end] & 127) << shift
+                    shift += 7
+                    if head[end] < 128:
+                        break
+                f.seek(12)
+                body = f.read(end - 11 + length)
+                return zlib.crc32(body) != struct.unpack("<I", head[8:12])[0]
+            flags, size = struct.unpack("<HH", head[10:14])     # RAR 4
+            if flags & 2 or size > 57:
+                return False                    # with a comment, which the checksum leaves out
+            return zlib.crc32(head[9:7 + size]) & 0xFFFF != struct.unpack("<H", head[7:9])[0]
+    except struct.error:
+        return True
+    except OSError:
+        return False
+
+
 def _list_nonzip_names(filepath, kind):
-    """Lists entry names inside 7z/RAR archives if 7-Zip or py7zr is installed; None otherwise."""
+    """Lists entry names inside 7z/RAR archives if 7-Zip or py7zr is installed; None otherwise.
+    False when 7-Zip can't open it, although it knows the format."""
     try:
         sevenzip = _find_7z_binary()
         if sevenzip:
@@ -734,8 +778,8 @@ def _list_nonzip_names(filepath, kind):
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 stdin=subprocess.DEVNULL, timeout=120,
             )
-            if out.returncode != 0:
-                return None
+            if out.returncode != 0:         # the small 7za can't read RAR, so its "no" means nothing
+                return False if out.returncode == 2 and Path(sevenzip).stem.lower() == "7z" else None
             entries = {}
             cur = None
             for line in out.stdout.splitlines():
@@ -798,6 +842,8 @@ def validate_archive(filepath):
         return None
 
     file_names = _list_nonzip_names(filepath, kind)
+    if file_names is False or (file_names is None and _packed_is_damaged(filepath, kind)):
+        return "damaged archive"
     if file_names is None:
         return None
     if not file_names:

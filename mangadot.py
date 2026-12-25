@@ -152,6 +152,7 @@ CBZ OPTIMIZER (lossless by default; requires: pip install Pillow mozjpeg-lossles
 """
 import io
 import os
+import contextlib
 import re
 import sys
 import html
@@ -175,9 +176,11 @@ import tempfile
 import shutil
 import zipfile
 import sqlite3
+import struct
+import zlib
 from collections import deque, Counter
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 # ==============================================================================
 # 🔄 UV CACHE REFRESH (handled before the dependency check, on purpose: this
@@ -709,12 +712,32 @@ def _next_token_id(tokens_map):
     return f"tok_{idx}"
 
 
+_SECRET_STORE = None
+
+def _load_secret_store():
+    """What keeps tokens unreadable on disk, shared with the GUI. None for a lone mangadot.py."""
+    global _SECRET_STORE
+    if _SECRET_STORE is None:
+        path = Path(__file__).resolve().parent / "app_bundle" / "mangadot_app" / "secret_store.py"
+        if not path.is_file():
+            return None
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_mangadot_secret_store", path)
+        _SECRET_STORE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_SECRET_STORE)
+    return _SECRET_STORE
+
+
 def _normalize_token_entry(tid, raw):
     if not isinstance(raw, dict):
         return None
-    secret = clean_token(raw.get("token"))
+    store = _load_secret_store()
+    secret = str(raw.get("token") or "")
+    secret = clean_token(store.unseal(secret) if store is not None else secret)
     if not secret:
         return None
+    if secret.startswith("dpapi:"):
+        raw = {**raw, "status": "invalid", "status_message": "Can't be read here. Add it again."}
     name = str(raw.get("name") or raw.get("label") or "").strip()
     if not name:
         name = str(raw.get("username") or mask_token(secret) or tid)
@@ -825,11 +848,14 @@ def load_tokens(path=None):
             return {"version": TOKENS_SCHEMA_VERSION, "active_token_id": active_id, "tokens": tokens_map}
         except Exception as e:
             logging.debug("load_tokens: failed reading %s (%s)", db_path, e)
-            return default_data
+            return {**default_data, "unread": True}
 
 
 def save_tokens(data, path=None):
+    if data.get("unread"):      # saving now would throw away the ones that are there
+        raise ValueError("Your saved tokens can't be read right now, so nothing was changed. Try again in a moment.")
     ns, _legacy_json, db_path = _cli_token_db_coords(path)
+    store = _load_secret_store()
     with _TOKENS_LOCK:
         tokens_out = {}
         for tid, entry in (data.get("tokens") or {}).items():
@@ -839,6 +865,8 @@ def save_tokens(data, path=None):
         active_id = str(data.get("active_token_id") or "").strip()
         if active_id not in tokens_out:
             active_id = _first_preferred_token_id(tokens_out)
+        if store is not None:
+            tokens_out = {tid: {**t, "token": store.seal(t["token"])} for tid, t in tokens_out.items()}
         payload = {"version": TOKENS_SCHEMA_VERSION, "active_token_id": active_id, "tokens": tokens_out}
         import sqlite3 as _sqlite3
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -862,6 +890,8 @@ def save_tokens(data, path=None):
                 )
         finally:
             conn.close()
+        if store is not None:
+            store.only_for_owner(db_path)
         return db_path
 
 
@@ -1276,18 +1306,9 @@ def _redact_home_path(text):
         text = text.replace(_HOME_DIR_STR, "~")
     return text
 
-def _redact_proxy_url(proxy_url):
-    import urllib.parse
-    try:
-        parsed = urllib.parse.urlsplit(proxy_url)
-        if parsed.username or parsed.password:
-            netloc = parsed.hostname or ""
-            if parsed.port:
-                netloc += f":{parsed.port}"
-            return urllib.parse.urlunsplit((parsed.scheme, f"[REDACTED]@{netloc}", parsed.path, parsed.query, parsed.fragment))
-        return proxy_url
-    except ValueError:
-        return proxy_url
+def _redact_proxy_url(text):
+    """Hides the user name and password of every address in `text`, also in the middle of an error."""
+    return re.sub(r"(\w+://)[^\s/]*@", r"\1[REDACTED]@", str(text)) if text else text
 
 def log_request_response(response, *args, **kwargs):
     req = response.request
@@ -1491,6 +1512,10 @@ LANGUAGES = [
     ("th", "Thai"), ("tr", "Turkish"), ("uk", "Ukrainian"), ("vi", "Vietnamese"),
 ]
 
+# Language codes that are also words. See _guess_language_from_path.
+_WORDS_LIKE_CODES = frozenset({"no", "it", "my", "la", "he", "hi"})
+
+
 def _guess_language_from_path(directory):
     """Checks folder names in the path (right to left) for a language code or
     name match (e.g. a folder named 'French' or 'fr') to pre-fill a default.
@@ -1501,10 +1526,16 @@ def _guess_language_from_path(directory):
     for code, name in LANGUAGES:
         lang_map[code.lower()] = code
         lang_map[name.lower()] = code
-    for part in reversed(Path(directory).parts):
-        clean_part = part.strip().lower()
-        if clean_part in lang_map:
-            return lang_map[clean_part]
+    parts = Path(directory).parts
+    for i in range(len(parts) - 1, -1, -1):
+        part = parts[i].strip()
+        if i and parts[i - 1].lower() in ("users", "home"):
+            continue                            # the name of the Windows or Linux user
+        if part.lower() in _WORDS_LIKE_CODES and (
+                part == part.capitalize() or (i < len(parts) - 1 and part in ("my", "la"))):
+            continue                            # "It" and "No" are titles, "my" is just a folder
+        if part.lower() in lang_map:
+            return lang_map[part.lower()]
     return None
 
 def ask_autocomplete(message, choices, default=None, required=True, meta_information=None):
@@ -1650,7 +1681,12 @@ def _render_cover(image_url: str, session: requests.Session, silent: bool = Fals
         return
 
     try:
-        resp = session.get(image_url, timeout=10)
+        # Only MangaDot's own addresses may get the login token and cookies.
+        asked, ours = urlsplit(str(image_url)), urlsplit(BASE_URL)
+        own = asked.scheme == ours.scheme and (
+            asked.netloc == ours.netloc or (asked.hostname or "").endswith(f".{ours.hostname}"))
+        resp = session.get(image_url, timeout=10) if own else requests.get(
+            image_url, timeout=10, proxies=dict(session.proxies), verify=session.verify)
         resp.raise_for_status()
         tmp = tempfile.NamedTemporaryFile(suffix='.jpg', delete=False)
         tmp.write(resp.content)
@@ -1861,18 +1897,16 @@ def parse_filename_details(filename, upload_type="chapter", chapter_naming="extr
     num_came_from_episode_label = False 
 
     if upload_type == "volume":
-        num_pattern = r'(?i)(?:(?:\b|_)?(?:volume|vol)|(?:\b|_)v)[\.\-_\s]*(\d+(?:\.\d+)?)'
+        num_pattern = r'(?i)(?:volume|(?:(?<![^\W\d_])|(?-i:(?<=[a-z])(?=V)))vol|(?:\b|_)v)[\.\-_\s]*(\d+(?:\.\d+)?)'
     else:
         # Latin-script chapter labels: English/British (chapter/chap/ch),
         # German (kapitel/kap), French (chapitre/chap), Spanish/Portuguese
         # (capitulo/capítulo/cap), plus episode/ep.
         num_pattern = (
-            r"(?i)(?:(?:\b|_)?"
-            r"(?:chap['\-]?t?er|chapter|chap|ch"  # incl. "chap'er"/"chaper" stylized typo
-            r'|kapitel|kap'
-            r'|chapitre'
-            r'|cap[ií]tulo|cap'
-            r'|episode|ep)'
+            r"(?i)(?:"
+            r"(?:chap['\-]?t?er|chapter|kapitel|chapitre|cap[ií]tulo|episode"  # incl. "chap'er"/"chaper" stylized typo
+            # The short ones not at the end of another word ("Step 3", "Sleep 2"), except as in "MangaCh12".
+            r"|(?:(?<![^\W\d_])|(?-i:(?<=[a-z])(?=[CKE])))(?:chap|ch|kap|cap|ep))"
             r'|(?:\b|_)c)'
             r'[\.\-_\s]*(\d+(?:\.\d+)?)'
         )
@@ -2137,6 +2171,40 @@ def archive_mime_type(filepath):
     return _ARCHIVE_MIME_BY_EXT.get(ext, 'application/zip')
 
 
+def _packed_is_damaged(filepath, kind):
+    """True when the headers of a 7z or RAR archive don't match their checksums, as in a
+    file that was only partly downloaded. Needs no 7-Zip."""
+    try:
+        with open(filepath, "rb") as f:
+            head = f.read(64)
+            if kind == "7z":
+                offset, size, crc = struct.unpack("<QQI", head[12:32])
+                if zlib.crc32(head[12:32]) != struct.unpack("<I", head[8:12])[0]:
+                    return True
+                if 32 + offset + size > os.path.getsize(filepath):
+                    return True
+                f.seek(32 + offset)
+                return zlib.crc32(f.read(size)) != crc
+            if head[6:8] == b"\x01\x00":        # RAR 5: checksum, length in groups of 7 bits, header
+                length = shift = 0
+                for end in range(12, 15):
+                    length |= (head[end] & 127) << shift
+                    shift += 7
+                    if head[end] < 128:
+                        break
+                f.seek(12)
+                body = f.read(end - 11 + length)
+                return zlib.crc32(body) != struct.unpack("<I", head[8:12])[0]
+            flags, size = struct.unpack("<HH", head[10:14])     # RAR 4
+            if flags & 2 or size > 57:
+                return False                    # with a comment, which the checksum leaves out
+            return zlib.crc32(head[9:7 + size]) & 0xFFFF != struct.unpack("<H", head[7:9])[0]
+    except struct.error:
+        return True
+    except OSError:
+        return False
+
+
 def _list_nonzip_names(filepath, kind):
     try:
         sevenzip = _find_7z_binary()
@@ -2146,8 +2214,8 @@ def _list_nonzip_names(filepath, kind):
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 stdin=subprocess.DEVNULL, timeout=120,
             )
-            if out.returncode != 0:
-                return None
+            if out.returncode != 0:         # the small 7za can't read RAR, so its "no" means nothing
+                return False if out.returncode == 2 and Path(sevenzip).stem.lower() == "7z" else None
             entries = {}
             cur = None
             for line in out.stdout.splitlines():
@@ -2209,6 +2277,8 @@ def validate_archive(filepath):
         return None
 
     file_names = _list_nonzip_names(filepath, kind)
+    if file_names is False or (file_names is None and _packed_is_damaged(filepath, kind)):
+        return "damaged archive"
     if file_names is None:
         return None
     if not file_names:
@@ -3143,21 +3213,37 @@ def _check_duplicates(files, upload_type):
         files.sort(key=lambda x: x["number"])
         console.print()
 
+class _Unread(dict):
+    """A file that is there but can't be read right now: empty, and never written back."""
+
+def _read_json_file(path):
+    """The dict in a JSON file, {} when there is none, or an _Unread."""
+    for wait in (0.1, 0.4, 0):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except ValueError as e:
+            logging.debug("%s is damaged (%s); starting with an empty one.", path, e)
+            return {}
+        except OSError as e:
+            logging.debug("could not read %s: %s", path, e)
+            time.sleep(wait)
+    return _Unread()
+
 def load_config():
-    try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, json.JSONDecodeError) as e:
-        logging.debug("load_config: could not read %s (%s); starting with empty config.", CONFIG_PATH, e)
-        return {}
+    return _read_json_file(CONFIG_PATH)
 
 def save_config(cfg):
+    if isinstance(cfg, _Unread):
+        saved = load_config()
+        if isinstance(saved, _Unread):
+            return
+        cfg = {**saved, **cfg}
     try:
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
+        _atomic_write_text(CONFIG_PATH, json.dumps(cfg, indent=2))
     except (OSError, TypeError, ValueError) as e:
         logging.debug("save_config: failed to write %s: %s", CONFIG_PATH, e)
 
@@ -3282,29 +3368,23 @@ def _format_paused_age(paused_at):
 # ==============================================================================
 
 def load_db():
-    try:
-        with open(DB_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return {"version": 1, "uploaded": {}}
-        data.setdefault("version", 1)
-        if not isinstance(data.get("uploaded"), dict):
-            data["uploaded"] = {}
-        # Normalize every bucket to a compact sorted list of numbers, migrating
-        # any legacy dict-shaped bucket in place. Persisted on the next save_db.
-        uploaded = data["uploaded"]
-        for k in list(uploaded.keys()):
-            uploaded[k] = _normalize_uploaded_bucket(uploaded[k])
-        return data
-    except FileNotFoundError:
-        return {"version": 1, "uploaded": {}}
-    except (OSError, json.JSONDecodeError) as e:
-        logging.debug("load_db: could not read %s (%s); starting with empty DB.", DB_PATH, e)
-        return {"version": 1, "uploaded": {}}
+    data = _read_json_file(DB_PATH)
+    data.setdefault("version", 1)
+    if not isinstance(data.get("uploaded"), dict):
+        data["uploaded"] = {}
+    # Normalize every bucket to a compact sorted list of numbers, migrating
+    # any legacy dict-shaped bucket in place. Persisted on the next save_db.
+    uploaded = data["uploaded"]
+    for k in list(uploaded.keys()):
+        uploaded[k] = _normalize_uploaded_bucket(uploaded[k])
+    return data
 
 def save_db(db):
     """Write the DB atomically (temp file + os.replace) so an interrupted write
     can never corrupt the accumulated upload history."""
+    if isinstance(db, _Unread):
+        print_warning("The upload history can't be read right now, so this upload was not added to it.")
+        return
     try:
         fd, tmp = tempfile.mkstemp(
             dir=str(DB_PATH.parent), prefix=".mangadot_db_", suffix=".tmp")
@@ -4019,7 +4099,12 @@ def _optimize_image_bytes(Image, mozjpeg, name, data, lossy, jpeg_quality, png_l
     try:
         if ext in ('.jpg', '.jpeg'):
             if not lossy:
-                new_bytes = mozjpeg.optimize(data)
+                # In a process of its own: a damaged JPEG can end the one mozjpeg runs in.
+                done = subprocess.run(
+                    [sys.executable, "-c", "import sys, mozjpeg_lossless_optimization as m; "
+                     "sys.stdout.buffer.write(m.optimize(sys.stdin.buffer.read()))"],
+                    input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+                new_bytes = done.stdout or data
             else:
                 with Image.open(io.BytesIO(data)) as im:
                     im.load()
@@ -5343,13 +5428,16 @@ def _kill_processes_by_profile_dir(profile_dir):
                 # A WQL string literal cannot escape an apostrophe at all,
                 # so paths containing ' skip straight to PowerShell.
                 escaped = profile_dir.replace("\\", "\\\\")  # WQL LIKE treats \ as its escape char
-                result = subprocess.run(
-                    ["wmic", "process", "where",
-                     f"CommandLine like '%{escaped}%'", "get", "ProcessId"],
-                    capture_output=True, text=True, timeout=10, check=False,
-                )
-                if result.returncode == 0:
-                    pids = [int(p) for p in re.findall(r'\d+', result.stdout)]
+                try:
+                    result = subprocess.run(
+                        ["wmic", "process", "where",
+                         f"CommandLine like '%{escaped}%'", "get", "ProcessId"],
+                        capture_output=True, text=True, timeout=10, check=False,
+                    )
+                    if result.returncode == 0:
+                        pids = [int(p) for p in re.findall(r'\d+', result.stdout)]
+                except (OSError, subprocess.SubprocessError):
+                    pass                # newer Windows versions come without wmic
             if not pids:
                 env = dict(os.environ)
                 env["MANGADOT_PROFILE_DIR"] = profile_dir
@@ -6119,8 +6207,13 @@ def upload_file_tus_worker(session, renderer, file_info, manga_id, group_ids,
                     if f.tell() != offset:
                         f.seek(offset)
 
+                    if file_info.get("stamp"):
+                        now = os.stat(filepath)
+                        if (now.st_size, now.st_mtime_ns) != file_info["stamp"]:
+                            return {"key": filename, "success": False, "error": "The file was changed during the upload"}
                     chunk = f.read(chunk_size)
-                    if not chunk: break
+                    if not chunk:
+                        return {"key": filename, "success": False, "error": "The file is shorter than expected"}
 
                     chunk_done = False
                     resynced   = False
@@ -6337,6 +6430,11 @@ def _upload_one(compressor, compress, session, renderer, file_info, *args, abort
     if compressor is None:
         if "#sent=" in str((resume_hint or {}).get("upload_location")):
             resume_hint = None          # started with a compressed copy we can't look up
+        with contextlib.suppress(OSError):
+            now = os.stat(file_info["filepath"])
+            if now.st_size != file_info["size"]:
+                resume_hint = None
+            file_info = {**file_info, "size": now.st_size, "stamp": (now.st_size, now.st_mtime_ns)}
         return send(file_info, resume_hint, on_offset)
     return compressor.upload_with_copy(
         file_info, _upload_copies_dir(), send, enabled=compress, resume_hint=resume_hint, on_offset=on_offset,
@@ -6782,6 +6880,8 @@ def _batch_complete_daemon():
                             e,
                         )
                         break
+        except Exception:                       # the next batches still need this worker
+            logging.exception("Batch %s complete call failed", task.batch_id)
         finally:
             task.completed_event.set()
             _BATCH_COMPLETE_QUEUE.task_done()
@@ -7031,6 +7131,7 @@ def _run_batch_verification(
     )
     batch_start = time.time()
     since_ts = float(since) if since is not None else batch_start
+    pages = len(pending_records) // 100 + 1         # newest first, so this run's files are in these
     history_items = None
     public_checked = set()
     try:
@@ -7047,15 +7148,15 @@ def _run_batch_verification(
 
             mine_items = None
             try:
-                data = guarded(lambda: fetch_uploads_page(
+                mine_items = guarded(lambda: fetch_my_uploads(
                     verify_session,
-                    page=1,
-                    limit=100,
                     manga_id=manga_id,
                     upload_type=upload_type,
+                    limit=100,
+                    max_pages=pages,
                     sort="date_desc",
+                    abort_event=abort_event,
                 ))
-                mine_items = data.get("uploads") or [] if isinstance(data, dict) else []
             except SessionExpiredError:
                 raise
             except (requests.exceptions.RequestException, ValueError, TypeError, ApiProblemError) as e:
@@ -7287,7 +7388,13 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                             pending.remove(p)
                             mark_cancelled(name)
 
+    # Batches with uploaded files that MangaDot wasn't told are complete, because the login had expired.
+    open_batches = tracker.batch_config.setdefault("open_batches", []) if tracker is not None else []
     try:
+        while open_batches:
+            evt = _send_batch_complete(open_batches.pop(), req_session, abort_event)
+            if evt is not None:
+                pending_complete_events.append(evt)
         with concurrent.futures.ThreadPoolExecutor(max_workers=thread_count) as executor:
             for chunk in chunks:
                 if session_expired:
@@ -7506,7 +7613,9 @@ def process_uploads(files_to_upload, req_session, manga_id, group_ids,
                     elif not file_controls[name].is_cancelled():
                         mark_failed(name, "Aborted", "❌ Aborted")
 
-                if batch_id and not session_expired and chunk_had_success:
+                if chunk_had_success and session_expired:
+                    open_batches.append(batch_id)
+                elif chunk_had_success:
                     evt = _send_batch_complete(batch_id, req_session, abort_event)
                     if evt is not None:
                         pending_complete_events.append(evt)
@@ -8056,6 +8165,7 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
     be resumed — byte-exact for files that were mid-transfer."""
     upload_start    = time.time()
     failed_chapters = []
+    cancelled       = set()     # in any pass: a retry of other files must not make these count as uploaded
     batch_config = {
         "manga_id": manga_id,
         "upload_type": upload_type,
@@ -8115,6 +8225,7 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
                 on_session_expired=_on_auth_err,
             )
             tracker.persist(force=True)
+            cancelled |= {n for n in failed_chapters if failure_reasons.get(n) == "Cancelled"}
 
             if session_expired:
                 status_code = last_auth_err.get("status_code")
@@ -8152,7 +8263,7 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
                 if choice != "same":
                     current_browser, current_user_id = authenticate_session(req_session)
                     batch_config["current_user_id"] = current_user_id
-                current_files_to_upload = _still_pending(set(failed_chapters) | set(paused))
+                current_files_to_upload = _still_pending((set(failed_chapters) | set(paused)) - cancelled)
                 tracker.persist(force=True)
                 console.print()
                 console.rule("[dim]Resuming Upload[/dim]")
@@ -8219,7 +8330,7 @@ def _run_upload_loop(files, req_session, manga_id, group_ids, upload_type,
             print_info("Discarded paused state.")
         sys.exit(0)
 
-    return set(failed_chapters), time.time() - upload_start, current_browser
+    return set(failed_chapters) | cancelled, time.time() - upload_start, current_browser
 
 # ==============================================================================
 # 🚀 MAIN

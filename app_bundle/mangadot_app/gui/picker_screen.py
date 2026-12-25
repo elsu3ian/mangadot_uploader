@@ -986,6 +986,7 @@ class PickerScreen(QWidget):
 
         cfg = config_mod.load_config()
         saved_lang = cfg.get("language", "en")
+        self._chosen_lang = None
         saved_threads = cfg.get("threads", 5)
 
         outer_screen_layout = QVBoxLayout(self)
@@ -1441,6 +1442,12 @@ class PickerScreen(QWidget):
         self.timeout_spinner.setEnabled(not checked)
         config_mod.remember_setting_force("skip_verification", bool(checked))
 
+    def _own_language(self) -> str:
+        """The language the user chose, not one that came from a folder's name."""
+        if self._chosen_lang is None:
+            self._chosen_lang = self._current_lang_code()
+        return self._chosen_lang
+
     def _current_lang_code(self) -> str:
         current_idx = self.lang_combo.currentIndex()
         if current_idx >= 0 and self.lang_combo.itemText(current_idx) == self.lang_combo.currentText():
@@ -1484,7 +1491,8 @@ class PickerScreen(QWidget):
         if getattr(self, "_suppress_job_sync", False):
             return
         if not self._series_jobs:
-            config_mod.remember_setting_force("language", self._current_lang_code())
+            self._chosen_lang = self._current_lang_code()
+            config_mod.remember_setting_force("language", self._chosen_lang)
             return
         job = self._current_job()
         if job is not None:
@@ -1678,9 +1686,8 @@ class PickerScreen(QWidget):
         else:
             self.search_input.clear()
 
-        guessed_lang = parser_mod.guess_language_from_path(directory)
-        if guessed_lang:
-            self._apply_lang_code(guessed_lang)
+        lang = self._own_language()
+        self._apply_lang_code(parser_mod.guess_language_from_path(directory) or lang)
 
         self._update_continue_state()
 
@@ -1696,7 +1703,7 @@ class PickerScreen(QWidget):
         self._multi_root_label = os.path.normpath(root_label) if root_label else ""
         self._selected_folder = os.path.normpath(anchor)
 
-        default_lang = self._current_lang_code()
+        default_lang = self._own_language()
         default_type = self.upload_type_combo.currentText() or "chapter"
         self._series_jobs = [
             SeriesJob.from_folder(p, default_language=default_lang, default_upload_type=default_type)
@@ -1717,7 +1724,7 @@ class PickerScreen(QWidget):
     def _append_series_folders(self, series_folders):
         self._save_active_job_ui()
         existing = {parser_mod.norm_filepath(j.folder) for j in self._series_jobs}
-        default_lang = self._current_lang_code()
+        default_lang = self._own_language()
         default_type = self.upload_type_combo.currentText() or "chapter"
         first_added = None
         for p in series_folders:

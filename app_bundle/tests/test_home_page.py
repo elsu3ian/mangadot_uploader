@@ -6,14 +6,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 import main
 from mangadot_app import config as config_mod
@@ -194,7 +193,7 @@ class MainWindowTest(_WindowCase):
 
     def test_paused_upload(self):
         paused = {"batch_config": {"manga_id": 1}, "files": [{}]}
-        self.patch(config_mod, "load_paused_upload", lambda: paused)
+        self.patch(config_mod, "load_paused_upload", lambda **_kwargs: paused)
         clear = self.patch(config_mod, "clear_paused_upload")
         self.window._refresh_home()
         self.assertFalse(self.home.resume_link.isHidden())
@@ -207,11 +206,25 @@ class MainWindowTest(_WindowCase):
             self.home.upload_tile.click()
             self.assertEqual((self.current() is self.home, clear.call_count), (stays, cleared))
 
-    def test_another_running_window_hides_the_resume_button(self):
-        self.patch(config_mod, "load_paused_upload", lambda: {"files": []})
-        self.patch(self.app, "_open_windows", [SimpleNamespace(busy_reason=lambda: "busy")], create=True)
+    def test_only_uploads_of_other_windows_are_hidden(self):
+        config_mod.clear_paused_upload()
+        for run in ("theirs", "mine"):
+            config_mod.save_paused_upload({"manga_id": run}, [{"filename": "a"}], run=run)
+            config_mod.claim_run(run)
+            self.addCleanup(config_mod.release_run, run)
         self.window._refresh_home()
         self.assertTrue(self.home.resume_link.isHidden())
+        screen = self.window.upload_progress_screen = QWidget()
+        screen.run_id, screen._thread, screen._inline_resume_threads, screen._upload_running = "mine", None, (), False
+        self.window._refresh_home()
+        self.assertFalse(self.home.resume_link.isHidden())
+        self.assertEqual(self.window._paused_upload()["run"], "mine")
+        screen._upload_running = True
+        self.window._refresh_home()
+        self.assertTrue(self.home.resume_link.isHidden())
+        self.window.upload_progress_screen = None
+        config_mod.release_run("theirs")
+        self.assertEqual(self.window._paused_upload()["run"], "theirs")
 
     def test_changing_the_token_signs_in_again(self):
         self.token()

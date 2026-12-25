@@ -264,7 +264,6 @@ class MainWindow(QMainWindow):
         self._multi_summary_threads = []
         self._multi_summary_workers = []
         self._multi_jobs = []
-        self._target_key = None
         self._last_per_file_group_map = {}
         self._last_per_file_scanlator_map = {}
         self._last_per_file_language_map = {}
@@ -360,12 +359,12 @@ class MainWindow(QMainWindow):
         self.home_page.set_paused(self._paused_upload() is not None)
         self.home_page.refresh()
 
-    @staticmethod
-    def _paused_upload():
-        """The paused upload, unless one is running: that one is saved in the same place."""
-        if any(w.busy_reason() for w in getattr(QApplication.instance(), "_open_windows", ())):
-            return None
-        return config_mod.load_paused_upload()
+    def _paused_upload(self):
+        """The newest saved upload that no other window has on its screen. This window's own
+        counts unless it is running."""
+        screens = () if self.busy_reason() else (self.upload_progress_screen, self.multi_upload_screen)
+        return config_mod.load_paused_upload(
+            mine=[s.run_id for s in screens if s is not None and shiboken6.isValid(s) and hasattr(s, "run_id")])
 
     def _worth_keeping(self, screen):
         if screen in (None, self.home_page, self.profile_page, self.summary_screen, self.multi_summary_screen):
@@ -850,7 +849,7 @@ class MainWindow(QMainWindow):
         msg.exec()
 
         if msg.clickedButton() == delete_btn:
-            config_mod.clear_paused_upload()
+            config_mod.clear_paused_upload(paused_state.get("run"))
             self._refresh_home()
             return False
         if msg.clickedButton() != resume_btn:
@@ -879,6 +878,7 @@ class MainWindow(QMainWindow):
             )
             self.multi_upload_screen.series_completed.connect(self._on_multi_series_completed)
             self.multi_upload_screen.queue_finished.connect(self._on_multi_queue_finished)
+            self.multi_upload_screen.back_requested.connect(self._leave_resumed_upload)
             self.multi_upload_screen.auth_recovered.connect(self._on_upload_auth_recovered)
             self._show(self.multi_upload_screen)
             return True
@@ -903,11 +903,8 @@ class MainWindow(QMainWindow):
         self._last_per_file_scanlator_map = bc.get("per_file_scanlator_map") or {}
         self._last_per_file_language_map = bc.get("per_file_language_map") or {}
         self._per_file_language_map = dict(self._last_per_file_language_map)
-        self._target_key = config_mod.make_target_key(
-            self._manga_id, self._upload_type, self._lang,
-            self._group_config["group_ids"], self._group_config["scanlator_name"],
-        )
-        resumed_files = paused_state["files"]
+        # With the ones that were uploaded before the pause: they count in the summary and the history.
+        resumed_files = [*paused_state["files"], *(paused_state.get("completed_files") or ())]
         for f in resumed_files:
             if not f.get("language"):
                 norm_path = (
@@ -944,10 +941,26 @@ class MainWindow(QMainWindow):
         self._set_step(_STEP_UPLOAD)
         self.upload_progress_screen = UploadProgressScreen.for_resume(paused_state, self.session)
         self.upload_progress_screen.upload_finished.connect(self._on_upload_finished)
+        self.upload_progress_screen.back_requested.connect(self._leave_resumed_upload)
         if hasattr(self.upload_progress_screen, "auth_recovered"):
             self.upload_progress_screen.auth_recovered.connect(self._on_upload_auth_recovered)
         self._show(self.upload_progress_screen)
         return True
+
+    def _leave_resumed_upload(self):
+        """Back on an upload that was resumed: there is no review to go back to."""
+        self._record_uploaded_so_far()
+        self._go_home(keep=False)
+        self._refresh_home()
+
+    def _record_uploaded_so_far(self):
+        """For an upload that is left without its summary."""
+        screen = self.upload_progress_screen
+        if screen is not None:
+            self._record_finished_series(
+                self._manga_id, self._manga_title, getattr(self, "_manga_details", None), self._upload_type, self._lang,
+                self._group_config, getattr(self.title_review_screen, "files", []), set(screen._final_failed_set),
+                self._last_per_file_scanlator_map, self._last_per_file_language_map, self._last_per_file_group_map)
 
     @staticmethod
     def _format_paused_age(paused_at):
@@ -1171,14 +1184,17 @@ class MainWindow(QMainWindow):
             {p: lang for p, lang in folder_chosen_langs.items() if lang and lang != default_lang}
         )
 
-        target_key = config_mod.make_target_key(
-            manga_id, upload_type, default_lang,
-            group_config.get("group_ids") or [],
-            group_config.get("scanlator_name")
-        )
-        already_uploaded = config_mod.db_uploaded_numbers(target_key)
-        if already_uploaded:
-            skip_candidates = [f for f in files if config_mod._chapter_number_key(f["number"]) in already_uploaded]
+        if files:
+            uploaded = {}           # what was uploaded before, for each group or scanlator
+            skip_candidates = []
+            for f in files:
+                key = config_mod.file_target_key(
+                    manga_id, upload_type, default_lang, group_config, f, group_config.get("per_file_group_map"),
+                    group_config.get("per_file_scanlator_map"), per_file_language_map)
+                if key not in uploaded:
+                    uploaded[key] = config_mod.db_uploaded_numbers(key)
+                if config_mod._chapter_number_key(f["number"]) in uploaded[key]:
+                    skip_candidates.append(f)
             if skip_candidates:
                 msg = QMessageBox(self)
                 msg.setWindowTitle(f"{series_prefix}Already Uploaded")
@@ -1258,11 +1274,6 @@ class MainWindow(QMainWindow):
             return
 
         self._per_file_language_map = pf_lang or {}
-        self._target_key = config_mod.make_target_key(
-            self._manga_id, self._upload_type, self._lang,
-            self._group_config.get("group_ids") or [],
-            self._group_config.get("scanlator_name")
-        )
         self._scanned_files = files
 
         if len(files) <= 3:
@@ -1310,6 +1321,8 @@ class MainWindow(QMainWindow):
         self._last_per_file_scanlator_map = per_file_scanlator_map
         self._last_per_file_language_map = per_file_language_map
 
+        # Back in the review after a pause: this upload takes the place of the one that was saved.
+        earlier = getattr(self.upload_progress_screen, "run_id", None)
         stitch_spreads = getattr(self.title_review_screen, "stitch_spreads", False)
         auto_volume_cover = getattr(self.title_review_screen, "auto_volume_cover", False)
 
@@ -1326,6 +1339,7 @@ class MainWindow(QMainWindow):
             skip_verification=self._skip_verification,
             stitch_spreads=stitch_spreads,
             auto_volume_cover=auto_volume_cover,
+            run_id=earlier if isinstance(earlier, str) else None,
         )
         self.upload_progress_screen.upload_finished.connect(self._on_upload_finished)
         self.upload_progress_screen.back_requested.connect(self._on_upload_back_requested)
@@ -1348,6 +1362,9 @@ class MainWindow(QMainWindow):
 
     def _on_upload_back_requested(self):
         self._set_step(_STEP_REVIEW)
+        if isinstance(self.title_review_screen, TitleReviewScreen):
+            self._record_uploaded_so_far()
+            self.title_review_screen.keep_files(self.upload_progress_screen._final_failed_set)
         # title_review_screen is always set by this point - it's the only
         # path that leads into the upload screen - so this is the normal
         # case. The elif/else are defensive fallbacks only.
@@ -1360,12 +1377,12 @@ class MainWindow(QMainWindow):
 
     def _record_finished_series(self, manga_id, manga_title, manga_details, upload_type, default_lang,
                                 group_config, all_files, failed_set, per_file_scanlator_map,
-                                per_file_language_map):
+                                per_file_language_map, per_file_group_map=None):
         uploaded_files = [f for f in all_files if f["filename"] not in failed_set]
         if not uploaded_files:
             return
         gc = group_config or {}
-        by_lang = {}
+        target_buckets = {}
         for f in uploaded_files:
             norm_path = (
                 f.get("norm_filepath")
@@ -1376,15 +1393,10 @@ class MainWindow(QMainWindow):
                 or (per_file_language_map.get(norm_path) if norm_path else None)
                 or default_lang
             )
-            by_lang.setdefault(lang, []).append(f)
-        target_buckets = {}
-        for lang, group_files in by_lang.items():
-            target_key = config_mod.make_target_key(
-                manga_id, upload_type, lang,
-                gc.get("group_ids") or [],
-                gc.get("scanlator_name"),
-            )
-            target_buckets[target_key] = group_files
+            key = config_mod.file_target_key(
+                manga_id, upload_type, lang, gc, {**f, "norm_filepath": norm_path, "language": lang},
+                per_file_group_map or gc.get("per_file_group_map"), per_file_scanlator_map)
+            target_buckets.setdefault(key, []).append(f)
 
         meta = manga_details or {}
         groups = []
@@ -1420,7 +1432,7 @@ class MainWindow(QMainWindow):
             self._manga_id, self._manga_title, getattr(self, "_manga_details", None),
             self._upload_type, self._lang, self._group_config,
             all_files, failed_set, self._last_per_file_scanlator_map,
-            self._last_per_file_language_map,
+            self._last_per_file_language_map, self._last_per_file_group_map,
         )
 
         # 1. Initialize the UI strictly with data (no network session passed)
@@ -1431,6 +1443,8 @@ class MainWindow(QMainWindow):
             per_file_scanlator_map=self._last_per_file_scanlator_map,
             is_group_upload=self._group_config.get("is_group_upload"),
             batch_group_ids=self._group_config.get("group_ids") or [],
+            saved_set=set(getattr(self.upload_progress_screen, "saved_filenames", None) or ()),
+            cancelled=getattr(self.upload_progress_screen, "_cancel_requested", False) is True,
         )
         self.summary_screen.done_requested.connect(self._go_home)
         self.summary_screen.upload_again_requested.connect(self._advance_to_manga_picker)
@@ -1557,7 +1571,12 @@ class MainWindow(QMainWindow):
         self.multi_upload_screen.series_completed.connect(self._on_multi_series_completed)
         self.multi_upload_screen.queue_finished.connect(self._on_multi_queue_finished)
         self.multi_upload_screen.auth_recovered.connect(self._on_upload_auth_recovered)
+        self.multi_upload_screen.back_requested.connect(self._back_to_multi_review)
         self._show(self.multi_upload_screen)
+
+    def _back_to_multi_review(self):
+        self._set_step(_STEP_REVIEW)
+        self._show(self.multi_review_screen)
 
     def _on_multi_series_completed(self, job):
         self._record_finished_series(
@@ -1571,6 +1590,7 @@ class MainWindow(QMainWindow):
             job.failed_set or set(),
             job.last_per_file_scanlator_map or {},
             job.last_per_file_language_map or {},
+            job.last_per_file_group_map or {},
         )
 
     def _on_multi_queue_finished(self, jobs):

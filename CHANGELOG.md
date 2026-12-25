@@ -49,12 +49,35 @@ All notable changes to this project will be documented in this file.
 - **Automatic Setup (GUI & CLI):** The launchers check your PC for Python and every package. If anything is missing they install it all into the `runtime` folder without asking, and leave your PC's own Python alone.
 - **One Compression Tab (GUI):** Replaces the CBZ Optimizer tab in Settings. The compressor does what the optimizer did, for more kinds of files.
 - **CLI Optimizer:** `--optimize` and `--optimize-only` use the new compressor, so PNG and WebP pages can come out smaller than before.
+- **Saved Uploads (GUI):** Every window saves its own upload, also when you open the program twice. The start page offers the newest one that no window has open.
+- **Upload Tokens (GUI & CLI):** On Windows, saved tokens can only be read by your own Windows account. Older versions of the uploader on the same PC can't read them any more, so add your token there again if you still use one.
 - **Compressor Output (GUI & CLI):** A `compressed` folder is never taken for a scanlator group.
 
 ### Removed
 - **Pingo (GUI & CLI):** The built-in compressor makes files as small or smaller, so `pingo.exe` is gone and the download is 2.9 MB smaller. `--pingo` is still accepted and uses the built-in compressor.
 
 ### Fixed
+- **Paused Chapters Counted as Uploaded (GUI):** Pause and then Done marked every chapter as uploaded, and the app later offered to skip the ones that were missing. The summary now shows how many are uploaded and how many are saved for later.
+- **Expired Login (GUI):** When the login expired during an upload, the chapters still waiting were dropped without a word. They are uploaded after you sign in again, or saved if you don't. In a queue the next series no longer overwrites them.
+- **Wrong Manga (GUI):** With two windows open, pausing and resuming in one could send its chapters to the manga of the other, and finishing one deleted the saved upload of the other.
+- **Changed Files (GUI & CLI):** A chapter that was changed during a pause was uploaded as a mix of the old and the new file. It starts over now. One that changes while it is being sent fails and tells you why, and one that got shorter is no longer called uploaded when only a part was sent.
+- **Lost Tokens and Settings (GUI & CLI):** If the saved tokens or settings couldn't be read for a moment, the next change wiped the rest.
+- **Cancelled Chapters (GUI & CLI):** A cancelled chapter was uploaded anyway after a pause. In the CLI, one was recorded as uploaded after you retried another.
+- **Single Paused Chapters (GUI):** A chapter you paused on its own was lost when the others finished.
+- **Damaged JPEGs (GUI & CLI):** Some damaged JPEGs closed the whole program while compressing. They are left as they are now.
+- **Login Sent to Other Sites (GUI & CLI):** The token was also sent when a cover or profile picture was on another site. Only MangaDot gets it now.
+- **Back During a Resumed Upload (GUI):** The window got stuck. Back leads to the start page now, and in a queue to the review or the summary. After a cancel or a pause, the review leaves out what is already uploaded.
+- **Skip Files Already on MangaDot (GUI):** The button never showed up.
+- **Queue Summary (GUI):** After cancelling a queue, chapters that were never sent were counted as uploaded.
+- **Language of the Last Folder (GUI):** After a folder with a language in its name, the next folder without one got the same language. Folders called No, It or my are no longer taken for languages (GUI & CLI).
+- **Chapter Numbers (GUI & CLI):** `12 - Step 3.cbz` was read as chapter 3 and `12 - Sleep 2.cbz` as chapter 2. If you change a number on the review screen, "Chapter 1" in the title follows it (GUI).
+- **Rejected Chapters in Big Uploads (GUI & CLI):** In uploads of more than 100 files, only the newest 100 were checked. The others were shown as uploaded even if MangaDot had refused them.
+- **Damaged cb7 and cbr Files (GUI & CLI):** They are reported before the upload.
+- **Several Groups in One Folder (GUI):** The upload history mixed them up, so chapter 5 of one group could count as chapter 5 of another.
+- **Unfinished Batches (GUI & CLI):** After an unexpected error the next batch waited forever. After a cancel (GUI) or an expired login, MangaDot is told that the chapters already sent are complete.
+- **Proxy Passwords (GUI & CLI):** They could show up in error messages.
+- **Leftover Sign-in Browsers (GUI & CLI):** They stayed open on PCs without `wmic`.
+- **Setup (GUI & CLI):** `Setup_Runtime.bat` works in folders with an apostrophe in their name, and checks that the Python it downloads is signed by the Python Software Foundation.
 - **Cut Off Buttons (GUI):** The buttons in the sign-in window, in the list of upload reminders and in the upload table were cut off at the edge.
 - **Logo (GUI):** The white part of the logo could not be seen in light themes.
 - **Theme Switch (GUI):** Button icons and two titles in Settings could not be seen after switching from a dark to a light theme.

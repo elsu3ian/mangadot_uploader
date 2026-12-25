@@ -446,6 +446,7 @@ class MultiUploadHostScreen(QWidget):
     queue_finished = Signal(list)  # emits list[SeriesJob]
     auth_recovered = Signal(object, str, object, str)
     series_completed = Signal(object)  # emits SeriesJob immediately after each series finishes
+    back_requested = Signal()  # cancelled with Back before anything was uploaded
 
     def __init__(self, jobs, session, threads: int, verify_timeout: int,
                  skip_verification: bool, current_user_id=None,
@@ -459,6 +460,8 @@ class MultiUploadHostScreen(QWidget):
         self.current_user_id = current_user_id
         self._current_index = start_index
         self._resumed_first_state = resumed_first_state
+        self.run_id = (resumed_first_state or {}).get("run") or config_mod.new_run()    # one saved upload for the whole queue
+        config_mod.claim_run(self.run_id)
         self._user_clicked_tab = False
         self._screens = {}  # index -> QWidget (UploadProgressScreen or placeholder)
         self._stopped = False
@@ -541,11 +544,11 @@ class MultiUploadHostScreen(QWidget):
             }
             for f in files
         ]
-        config_mod.save_paused_upload(batch_cfg, checkpoint_files, completed_files=[])
+        config_mod.save_paused_upload(batch_cfg, checkpoint_files, completed_files=[], run=self.run_id)
 
     def _start_series(self, idx: int):
         if self._stopped or idx >= len(self.jobs):
-            config_mod.clear_paused_upload()
+            config_mod.clear_paused_upload(self.run_id)
             self.queue_finished.emit(self.jobs)
             return
 
@@ -593,8 +596,10 @@ class MultiUploadHostScreen(QWidget):
                 auto_volume_cover=job.auto_volume_cover,
                 queue_auto_advance=True,
                 queue_context=self._build_queue_context,
+                run_id=self.run_id,
             )
 
+        screen.back_requested.connect(self._on_child_back)
         screen.upload_finished.connect(
             lambda failed_set, elapsed, _i=idx: self._on_series_finished(_i, failed_set, elapsed)
         )
@@ -634,9 +639,7 @@ class MultiUploadHostScreen(QWidget):
         job = self.jobs[idx]
         if job.status in ("paused", "cancelled"):
             # User paused or cancelled first and later clicked Done manually.
-            job.failed_set = set(failed_set or ())
-            job.elapsed = float(elapsed or 0.0)
-            self.queue_finished.emit(self.jobs)
+            self._stop_queue(idx, failed_set, elapsed)
             return
 
         job.failed_set = set(failed_set or ())
@@ -656,8 +659,36 @@ class MultiUploadHostScreen(QWidget):
         if next_idx < len(self.jobs):
             QTimer.singleShot(0, lambda: self._start_series(next_idx))
         else:
-            config_mod.clear_paused_upload()
+            config_mod.clear_paused_upload(self.run_id)
+            config_mod.release_run(self.run_id)
             self.queue_finished.emit(self.jobs)
+
+    def _stop_queue(self, idx, failed_set, elapsed):
+        """The queue ends here: the series that come after this one were not uploaded."""
+        job = self.jobs[idx]
+        saved = job.status == "paused"
+        job.failed_set = set(failed_set or ())
+        job.elapsed = float(elapsed or 0.0)
+        job.saved_set = set(getattr(self._screens.get(idx), "saved_filenames", ()))
+        for later in self.jobs[idx + 1:]:
+            later.failed_set = {f["filename"] for f in later.review_files or []}
+            later.saved_set = set(later.failed_set) if saved else set()
+        self.series_completed.emit(job)
+        config_mod.release_run(self.run_id)
+        self.queue_finished.emit(self.jobs)
+
+    def _on_child_back(self):
+        """Back on the upload itself. Its summary, or the review when nothing was uploaded."""
+        idx = self._current_index
+        job, screen = self.jobs[idx], self._screens[idx]
+        failed = set(screen._final_failed_set)
+        if job.status not in ("paused", "cancelled"):
+            job.status = "cancelled"
+        if job.status == "cancelled" and idx == 0 and len(failed) >= len(job.review_files or []):
+            config_mod.release_run(self.run_id)
+            self.back_requested.emit()
+        else:
+            self._stop_queue(idx, failed, screen._final_elapsed)
 
     def _on_series_paused(self, idx: int, failed_set, elapsed: float):
         if not (0 <= idx < len(self.jobs)):
@@ -683,7 +714,8 @@ class MultiUploadHostScreen(QWidget):
         job.elapsed = float(elapsed or 0.0)
         for j in self.jobs[idx + 1:]:
             j.status = "cancelled"
-        config_mod.clear_paused_upload()
+            j.failed_set = {f["filename"] for f in j.review_files or []}
+        config_mod.clear_paused_upload(self.run_id)
         self._refresh_bar(active_index=idx)
 
     def _refresh_bar(self, active_index: int = None):
@@ -739,11 +771,15 @@ class MultiSummaryScreen(QWidget):
         total_files = sum(len(j.review_files or []) for j in self.jobs)
         total_failed = sum(len(j.failed_set or ()) for j in self.jobs)
         total_uploaded = total_files - total_failed
+        total_saved = sum(len(j.saved_set or ()) for j in self.jobs)
+        total_failed -= total_saved
         total_elapsed = sum(float(j.elapsed or 0.0) for j in self.jobs)
-        all_ok = (total_failed == 0)
+        all_ok = total_uploaded == total_files
+        stopped = any(j.status in ("paused", "cancelled") for j in self.jobs)
 
         tw.addWidget(heading(
-            "Multi-series upload complete" if all_ok else "Multi-series upload finished with errors",
+            "Multi-series upload complete" if all_ok else "Multi-series upload paused" if total_saved
+            else "Multi-series upload cancelled" if stopped else "Multi-series upload finished with errors",
             f"{total_uploaded} of {total_files} item(s) across {len(self.jobs)} series in {util.fmt_duration(total_elapsed)}.",
             glyph="check" if all_ok else "warning",
         ))
@@ -752,8 +788,10 @@ class MultiSummaryScreen(QWidget):
         stats_row.setSpacing(10)
         stats_row.addWidget(StatCard(str(len(self.jobs)), "Series", kind="accent", glyph="folder", clickable=False), 1)
         stats_row.addWidget(StatCard(str(total_uploaded), "Uploaded", kind="success", glyph="check", clickable=False), 1)
+        if total_saved:
+            stats_row.addWidget(StatCard(str(total_saved), "Saved for later", kind="warning", glyph="pause", clickable=False), 1)
         if total_failed:
-            stats_row.addWidget(StatCard(str(total_failed), "Failed", kind="danger", glyph="error", clickable=False), 1)
+            stats_row.addWidget(StatCard(str(total_failed), "Not uploaded" if stopped else "Failed", kind="danger", glyph="error", clickable=False), 1)
         stats_row.addWidget(StatCard(util.fmt_duration(total_elapsed), "Total time", kind="neutral", glyph="clock", clickable=False), 1)
         tw.addLayout(stats_row)
 
@@ -773,6 +811,8 @@ class MultiSummaryScreen(QWidget):
                 job.review_files or [],
                 set(job.failed_set or ()),
                 float(job.elapsed or 0.0),
+                saved_set=set(job.saved_set or ()),
+                cancelled=job.status == "cancelled",
                 per_file_group_map=job.last_per_file_group_map,
                 per_file_scanlator_map=job.last_per_file_scanlator_map,
                 is_group_upload=gc.get("is_group_upload"),

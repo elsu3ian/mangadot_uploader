@@ -13,7 +13,10 @@ import time
 import shutil
 import logging
 import threading
+import uuid
 from pathlib import Path
+
+from . import update_helper
 
 
 def _default_cache_dir():
@@ -123,6 +126,22 @@ def _ensure_state_schema(conn: sqlite3.Connection):
         "files_json TEXT NOT NULL, "
         "completed_files_json TEXT NOT NULL)"
     )
+    # One row for each upload. The table above held a single one, for every window together.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS paused_uploads ("
+        "run TEXT PRIMARY KEY, "
+        "schema_version INTEGER NOT NULL, "
+        "paused_at REAL NOT NULL, "
+        "batch_config_json TEXT NOT NULL, "
+        "files_json TEXT NOT NULL, "
+        "completed_files_json TEXT NOT NULL)"
+    )
+    if conn.execute("SELECT 1 FROM paused_upload").fetchone():
+        conn.execute(
+            "INSERT OR IGNORE INTO paused_uploads "
+            "SELECT 'first', schema_version, paused_at, batch_config_json, files_json, completed_files_json FROM paused_upload"
+        )
+        conn.execute("DELETE FROM paused_upload")
 
 
 def _state_flag(conn: sqlite3.Connection, flag_name: str) -> bool:
@@ -149,15 +168,27 @@ def _state_db_path_for(custom_path: Path | None, db_filename: str = "uploader_st
     return p.with_name(db_filename)
 
 
+class Unread(dict):
+    """What a failed read gives: empty, but known not to be the saved data, so that
+    nothing writes it back over what is there."""
+
+
 def read_state_dict(namespace: str, legacy_json_path: Path | None = None, db_path: Path | None = None) -> dict:
-    """Thread-safe SQLite dict store keyed by `namespace`, auto-migrating `legacy_json_path` once."""
+    """Thread-safe SQLite dict store keyed by `namespace`, auto-migrating `legacy_json_path` once.
+    Gives an `Unread` when the database can't be read right now."""
     target_db = Path(db_path) if db_path is not None else _effective_state_db_path("config")
-    with _state_lock:
+    for wait in (0.1, 0.3, 0):
         try:
-            conn = open_sqlite(target_db)
+            return _read_state_dict_once(namespace, legacy_json_path, target_db)
         except (OSError, sqlite3.DatabaseError) as e:
-            logging.debug("read_state_dict: failed opening %s (%s)", target_db, e)
-            return {}
+            logging.debug("read_state_dict: failed reading %s (%s)", target_db, e)
+        time.sleep(wait)
+    return Unread()
+
+
+def _read_state_dict_once(namespace, legacy_json_path, target_db) -> dict:
+    with _state_lock:
+        conn = open_sqlite(target_db)
         try:
             with conn:
                 _ensure_state_schema(conn)
@@ -222,19 +253,25 @@ def _legacy_config_path() -> Path:
     return Path(CACHE_DIR) / ".mangadot_uploader.json"
 
 
+def _read_config():
+    return read_state_dict("config", legacy_json_path=_legacy_config_path(), db_path=_effective_state_db_path("config"))
+
+
 def load_config():
     with _config_lock:
-        data = read_state_dict(
-            "config",
-            legacy_json_path=_legacy_config_path(),
-            db_path=_effective_state_db_path("config"),
-        )
-        return dict(data) if isinstance(data, dict) else {}
+        data = _read_config()
+        return data if isinstance(data, Unread) else dict(data)
 
 
 def save_config(cfg):
     """Thread-safe SQLite persistence for uploader config."""
     with _config_lock:
+        if isinstance(cfg, Unread):         # the settings could not be read: only add what changed
+            saved = _read_config()
+            if isinstance(saved, Unread):
+                logging.warning("save_config: the settings can't be read right now, so nothing was saved")
+                return
+            cfg = {**saved, **cfg}
         try:
             write_state_dict(
                 "config",
@@ -668,6 +705,20 @@ def make_target_key(manga_id, upload_type, language, group_ids, scanlator_name):
     else:
         group_key = "none"
     return f"{manga_id}|{upload_type}|{language}|{group_key}"
+
+
+def file_target_key(manga_id, upload_type, language, group_config, f, group_map=None, scanlator_map=None, language_map=None):
+    """make_target_key with what this one file is credited to. Files of several groups must
+    not share a key, or another group's chapter 5 looks like one that is already uploaded."""
+    path = f.get("norm_filepath") or os.path.normcase(os.path.normpath(f.get("filepath") or ""))
+    config = group_config or {}
+    groups, scanlator = config.get("group_ids") or [], config.get("scanlator_name")
+    if (scanlator_map or {}).get(path):
+        groups, scanlator = [], scanlator_map[path]
+    elif (group_map or {}).get(path):
+        groups = group_map[path]
+    language = (language_map or {}).get(path) or f.get("language") or language
+    return make_target_key(manga_id, upload_type, language, groups, scanlator)
 
 
 def db_uploaded_numbers(target_key):
@@ -1167,38 +1218,81 @@ def _validate_paused_payload(data):
     return data
 
 
-def load_paused_upload():
+# Each upload has a run id and saves its progress under it, so two windows (or two copies of
+# the program) never touch each other's. While an upload is on a screen its run is claimed
+# with a lock file, which Windows lets go of however the program ends.
+FIRST_RUN = "first"
+_claims = {}
+
+
+def new_run() -> str:
+    return uuid.uuid4().hex
+
+
+def _claim_path(run) -> Path:
+    return _effective_state_db_path("paused").parent / "running" / f"{run}.lock"
+
+
+def claim_run(run):
     with _paused_upload_lock:
-        return _load_paused_upload_unlocked()
-
-
-def _load_paused_upload_unlocked():
-    state_db = _effective_state_db_path("paused")
-    with _state_lock:
+        if run in _claims:
+            return
         try:
-            conn = open_sqlite(state_db)
-        except (OSError, sqlite3.DatabaseError):
+            handle = update_helper._try_lock(_claim_path(run))
+        except OSError as e:
+            logging.debug("claim_run: %s", e)
+            return
+        if handle is not None:
+            _claims[run] = handle
+
+
+def release_run(run):
+    with _paused_upload_lock:
+        handle = _claims.pop(run, None)
+        if handle is not None:
+            handle.close()
+            try:
+                _claim_path(run).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def load_paused_upload(run=None, mine=()):
+    """The saved upload of `run`. Without it the newest one that isn't on a screen
+    somewhere; the runs in `mine` count as free. Its id is under "run"."""
+    with _paused_upload_lock:
+        try:
+            found = _read_paused_uploads(run)
+        except (OSError, sqlite3.DatabaseError) as e:
+            logging.debug("load_paused_upload: %s", e)
             return None
+        for data in found:
+            if run is not None or data["run"] in mine or not update_helper._is_locked(_claim_path(data["run"])):
+                return data
+        return None
+
+
+def _insert_paused(conn, run, paused_at, batch_config, files, completed_files):
+    conn.execute(
+        "INSERT OR REPLACE INTO paused_uploads "
+        "(run, schema_version, paused_at, batch_config_json, files_json, completed_files_json) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            run, PAUSED_UPLOAD_SCHEMA_VERSION, paused_at,
+            json.dumps(batch_config, default=str),
+            json.dumps(files, default=str),
+            json.dumps(_dedupe_by_filename(completed_files or []), default=str),
+        ),
+    )
+
+
+def _read_paused_uploads(run=None) -> list[dict]:
+    """The saved uploads, newest first. Raises when they can't be read."""
+    with _state_lock:
+        conn = open_sqlite(_effective_state_db_path("paused"))
         try:
             with conn:
                 _ensure_state_schema(conn)
-                row = conn.execute(
-                    "SELECT schema_version, paused_at, batch_config_json, files_json, completed_files_json "
-                    "FROM paused_upload WHERE id = 1"
-                ).fetchone()
-                if row is not None:
-                    try:
-                        data = {
-                            "schema_version": row[0],
-                            "paused_at": row[1],
-                            "batch_config": json.loads(row[2]),
-                            "files": json.loads(row[3]),
-                            "completed_files": json.loads(row[4]),
-                        }
-                    except ValueError:
-                        return None
-                    return _validate_paused_payload(data)
-
                 lp = _legacy_paused_path()
                 if not _state_flag(conn, "migrated:paused") and lp.is_file():
                     try:
@@ -1208,27 +1302,35 @@ def _load_paused_upload_unlocked():
                     _set_state_flag(conn, "migrated:paused")
                     valid = _validate_paused_payload(raw)
                     if valid is not None:
-                        conn.execute(
-                            "INSERT OR REPLACE INTO paused_upload "
-                            "(id, schema_version, paused_at, batch_config_json, files_json, completed_files_json) "
-                            "VALUES (1, ?, ?, ?, ?, ?)",
-                            (
-                                PAUSED_UPLOAD_SCHEMA_VERSION,
-                                float(valid.get("paused_at") or time.time()),
-                                json.dumps(valid.get("batch_config") or {}, default=str),
-                                json.dumps(valid.get("files") or [], default=str),
-                                json.dumps(_dedupe_by_filename(valid.get("completed_files") or []), default=str),
-                            ),
-                        )
-                        return valid
-                return None
+                        _insert_paused(conn, FIRST_RUN, float(valid.get("paused_at") or time.time()),
+                                       valid.get("batch_config") or {}, valid.get("files") or [],
+                                       valid.get("completed_files"))
+                found = []
+                for row in conn.execute(
+                    "SELECT run, schema_version, paused_at, batch_config_json, files_json, completed_files_json "
+                    "FROM paused_uploads WHERE ? IS NULL OR run = ? ORDER BY paused_at DESC", (run, run)
+                ).fetchall():
+                    try:
+                        data = _validate_paused_payload({
+                            "run": row[0],
+                            "schema_version": row[1],
+                            "paused_at": row[2],
+                            "batch_config": json.loads(row[3]),
+                            "files": json.loads(row[4]),
+                            "completed_files": json.loads(row[5]),
+                        })
+                    except ValueError:
+                        continue
+                    if data is not None:
+                        found.append(data)
+                return found
         finally:
             conn.close()
 
 
-def save_paused_upload(batch_config, files, completed_files=None):
+def save_paused_upload(batch_config, files, completed_files=None, run=FIRST_RUN):
     with _paused_upload_lock:
-        _save_paused_upload_unlocked(batch_config, files, completed_files)
+        _save_paused_upload_unlocked(run, batch_config, files, completed_files)
 
 
 def _dedupe_by_filename(file_dicts):
@@ -1238,7 +1340,7 @@ def _dedupe_by_filename(file_dicts):
     return list(seen.values())
 
 
-def _save_paused_upload_unlocked(batch_config, files, completed_files=None):
+def _save_paused_upload_unlocked(run, batch_config, files, completed_files=None):
     state_db = _effective_state_db_path("paused")
     with _state_lock:
         try:
@@ -1249,18 +1351,7 @@ def _save_paused_upload_unlocked(batch_config, files, completed_files=None):
         try:
             with conn:
                 _ensure_state_schema(conn)
-                conn.execute(
-                    "INSERT OR REPLACE INTO paused_upload "
-                    "(id, schema_version, paused_at, batch_config_json, files_json, completed_files_json) "
-                    "VALUES (1, ?, ?, ?, ?, ?)",
-                    (
-                        PAUSED_UPLOAD_SCHEMA_VERSION,
-                        time.time(),
-                        json.dumps(batch_config, default=str),
-                        json.dumps(files, default=str),
-                        json.dumps(_dedupe_by_filename(completed_files or []), default=str),
-                    ),
-                )
+                _insert_paused(conn, run, time.time(), batch_config, files, completed_files)
                 _set_state_flag(conn, "migrated:paused")
         except (OSError, sqlite3.DatabaseError, TypeError, ValueError) as e:
             logging.warning("save_paused_upload: failed to write %s: %s", state_db, e)
@@ -1268,33 +1359,40 @@ def _save_paused_upload_unlocked(batch_config, files, completed_files=None):
             conn.close()
 
 
-def update_paused_upload(mutate_files_fn, batch_config_if_new=None, mutate_completed_fn=None):
+def update_paused_upload(mutate_files_fn, batch_config=None, mutate_completed_fn=None, run=FIRST_RUN):
+    """Changes the saved upload of `run` in one step. A given `batch_config` replaces the saved one."""
     with _paused_upload_lock:
-        existing = _load_paused_upload_unlocked()
+        try:
+            existing = next(iter(_read_paused_uploads(run)), None)
+        except (OSError, sqlite3.DatabaseError) as e:
+            logging.warning("update_paused_upload: can't read the saved upload, so it was left alone: %s", e)
+            return None
         current_files = existing["files"] if existing else []
         current_completed = existing["completed_files"] if existing else []
-        batch_config = existing["batch_config"] if existing else batch_config_if_new
+        if batch_config is None and existing:
+            batch_config = existing["batch_config"]
 
         new_files = mutate_files_fn(current_files)
         new_completed = mutate_completed_fn(current_completed) if mutate_completed_fn else current_completed
 
         if not new_files and not new_completed:
-            _clear_paused_upload_unlocked()
+            _clear_paused_upload_unlocked(run)
             return None
         if batch_config is None:
             logging.debug("update_paused_upload: no batch_config available; not saving.")
             return None
 
-        _save_paused_upload_unlocked(batch_config, new_files, new_completed)
+        _save_paused_upload_unlocked(run, batch_config, new_files, new_completed)
         return new_files
 
 
-def clear_paused_upload():
+def clear_paused_upload(run=None):
+    """Forgets the saved upload of `run`, or every one that isn't on a screen."""
     with _paused_upload_lock:
-        _clear_paused_upload_unlocked()
+        _clear_paused_upload_unlocked(run)
 
 
-def _clear_paused_upload_unlocked():
+def _clear_paused_upload_unlocked(run=None):
     state_db = _effective_state_db_path("paused")
     with _state_lock:
         try:
@@ -1304,7 +1402,10 @@ def _clear_paused_upload_unlocked():
         try:
             with conn:
                 _ensure_state_schema(conn)
-                conn.execute("DELETE FROM paused_upload WHERE id = 1")
+                runs = [run] if run is not None else [
+                    r for (r,) in conn.execute("SELECT run FROM paused_uploads").fetchall()
+                    if not update_helper._is_locked(_claim_path(r))]
+                conn.executemany("DELETE FROM paused_uploads WHERE run = ?", [(r,) for r in runs])
                 _set_state_flag(conn, "migrated:paused")
         except sqlite3.DatabaseError as e:
             logging.debug("clear_paused_upload: failed to clear DB: %s", e)

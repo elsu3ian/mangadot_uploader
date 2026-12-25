@@ -27,12 +27,20 @@ import requests
 from . import auth
 from . import config as config_mod
 from . import net
+from . import secret_store
 from . import util
 
 logger = logging.getLogger(__name__)
 
 _TOKENS_LOCK = threading.RLock()
 TOKENS_SCHEMA_VERSION = 1
+
+
+class TokensUnreadable(ValueError):
+    """The saved tokens can't be read right now, so saving would throw them away."""
+
+    def __init__(self):
+        super().__init__("Your saved tokens can't be read right now, so nothing was changed. Try again in a moment.")
 
 
 def get_tokens_path(custom_path: Optional[str] = None) -> Path:
@@ -90,9 +98,11 @@ def get_token_display_name(entry: Dict[str, Any]) -> str:
 def _normalize_token_entry(tid: str, raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
-    secret = clean_token(raw.get("token"))
+    secret = clean_token(secret_store.unseal(str(raw.get("token") or "")))
     if not secret:
         return None
+    if secret_store.is_foreign(secret):
+        raw = {**raw, "status": "invalid", "status_message": "Saved on another PC or by another Windows user. Add it again."}
     name = str(raw.get("name") or raw.get("label") or "").strip()
     if not name:
         name = str(raw.get("username") or mask_token(secret) or tid)
@@ -149,6 +159,8 @@ def load_tokens(path: Optional[str] = None) -> Dict[str, Any]:
         }
         try:
             raw_data = config_mod.read_state_dict(ns, legacy_json_path=legacy_json, db_path=db_path)
+            if isinstance(raw_data, config_mod.Unread):
+                return {**default_data, "unread": True}
             if not isinstance(raw_data, dict) or not raw_data:
                 return default_data
 
@@ -171,19 +183,45 @@ def load_tokens(path: Optional[str] = None) -> Dict[str, Any]:
             if active_id not in tokens:
                 active_id = _first_preferred_token_id(tokens)
 
-            return {
+            data = {
                 "version": TOKENS_SCHEMA_VERSION,
                 "active_token_id": active_id,
                 "tokens": tokens,
             }
+            stored = tokens_raw.values() if isinstance(tokens_raw, dict) else tokens_raw or ()
+            if any(isinstance(e, dict) and e.get("token") and secret_store.seal(str(e["token"])) != e["token"] for e in stored):
+                _seal_old_tokens(data, path, legacy_json, db_path)
+            return data
         except Exception as e:
             logger.warning("Failed to read upload tokens from %s (%s); treating as empty", db_path, e)
             return default_data
 
 
+def _seal_old_tokens(data, path, legacy_json, db_path):
+    """Tokens that an older version saved as plain text. What it left behind goes too."""
+    try:
+        save_tokens(data, path=path)
+        conn = config_mod.open_sqlite(db_path)
+        try:
+            conn.execute("VACUUM")          # deleted text stays in the file until it is rebuilt
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+        old = json.loads(legacy_json.read_text(encoding="utf-8")).get("tokens") if legacy_json.is_file() else None
+        if old:
+            entries = old.values() if isinstance(old, dict) else old
+            known = {t["token"] for t in data["tokens"].values()}
+            if all(clean_token(e.get("token")) in known for e in entries):
+                legacy_json.unlink()
+    except Exception as e:
+        logger.info("tokens: could not seal the saved tokens: %s", e)
+
+
 def save_tokens(data: Dict[str, Any], path: Optional[str] = None) -> Path:
     """Persists upload token registry atomically to SQLite with RLock thread safety."""
     ns, _legacy_json, db_path = _token_store_coords(path)
+    if data.get("unread"):
+        raise TokensUnreadable
     with _TOKENS_LOCK:
         tokens_out: Dict[str, Dict[str, Any]] = {}
         for tid, entry in (data.get("tokens") or {}).items():
@@ -198,9 +236,11 @@ def save_tokens(data: Dict[str, Any], path: Optional[str] = None) -> Path:
         clean_payload = {
             "version": TOKENS_SCHEMA_VERSION,
             "active_token_id": active_id,
-            "tokens": tokens_out,
+            "tokens": {tid: {**t, "token": secret_store.seal(t["token"])} for tid, t in tokens_out.items()},
         }
-        return config_mod.write_state_dict(ns, clean_payload, db_path=db_path)
+        saved = config_mod.write_state_dict(ns, clean_payload, db_path=db_path)
+        secret_store.only_for_owner(db_path)
+        return saved
 
 
 def get_active_token_id(path: Optional[str] = None) -> str:

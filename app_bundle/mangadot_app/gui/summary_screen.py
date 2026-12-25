@@ -38,8 +38,12 @@ class SummaryScreen(QWidget):
     def __init__(self, manga_id, upload_type, username, group_label,
                  all_files, failed_set, elapsed, per_file_group_map=None,
                  per_file_scanlator_map=None, is_group_upload=None,
-                 batch_group_ids=None, parent=None):
+                 batch_group_ids=None, parent=None, saved_set=(), cancelled=False):
+        """failed_set: every file that isn't uploaded. saved_set: those of them that can
+        be resumed later. cancelled: the user stopped it."""
         super().__init__(parent)
+        self.saved_set = set(saved_set) & set(failed_set)
+        self.cancelled = cancelled
         self.manga_id = manga_id
         self.upload_type = upload_type
         self.username = username
@@ -192,8 +196,10 @@ class SummaryScreen(QWidget):
         speed_str = f"{util.fmt_size(int(round(avg_speed)))}/s"
 
         unit = "volume" if self.upload_type == "volume" else "chapter"
+        lost = set(self.failed_set) - self.saved_set
         outer.addWidget(heading(
-            "Upload complete" if all_ok else "Upload finished with some failures",
+            "Upload complete" if all_ok else "Upload paused" if self.saved_set
+            else "Upload cancelled" if self.cancelled else "Upload finished with some failures",
             f"{uploaded} of {total} {unit}(s) processed in {util.fmt_duration(self.elapsed)}.",
             glyph="check" if all_ok else "warning",
         ))
@@ -202,22 +208,29 @@ class SummaryScreen(QWidget):
         stats_row = QHBoxLayout()
         stats_row.setSpacing(10)
         stats_row.addWidget(StatCard(str(uploaded), "Uploaded", kind="success", glyph="check", clickable=False), 1)
-        if self.failed_set:
-            stats_row.addWidget(StatCard(str(len(self.failed_set)), "Failed", kind="danger", glyph="error",
+        if self.saved_set:
+            stats_row.addWidget(StatCard(str(len(self.saved_set)), "Saved for later", kind="warning", glyph="pause",
+                                         clickable=False), 1)
+        if lost:
+            stats_row.addWidget(StatCard(str(len(lost)), "Not uploaded" if self.cancelled else "Failed", kind="danger", glyph="error",
                                          clickable=False), 1)
         stats_row.addWidget(StatCard(util.fmt_duration(self.elapsed), "Time taken", kind="accent", glyph="clock",
                                      clickable=False), 1)
         stats_row.addWidget(StatCard(speed_str, "Avg speed", kind="neutral", glyph="speed", clickable=False), 1)
         outer.addLayout(stats_row)
 
-        if self.failed_set:
-            names = sorted(os.path.basename(f) for f in self.failed_set)
+        if self.saved_set:
+            saved_label = QLabel("The rest is saved. Resume it from the start page.")
+            saved_label.setProperty("role", "muted")
+            outer.addWidget(saved_label)
+        if lost:
+            names = sorted(os.path.basename(f) for f in lost)
             fail_label = QLabel(
-                "<b>Failed:</b> " + ", ".join(names[:10]) +
+                f"<b>{'Not uploaded' if self.cancelled else 'Failed'}:</b> " + ", ".join(names[:10]) +
                 (f"  (+{len(names) - 10} more)" if len(names) > 10 else "")
             )
             fail_label.setWordWrap(True)
-            fail_label.setToolTip("\n".join(sorted(self.failed_set)))
+            fail_label.setToolTip("\n".join(sorted(lost)))
             fail_label.setProperty("notice", "danger")
             outer.addWidget(fail_label)
 
