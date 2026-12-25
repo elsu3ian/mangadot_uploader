@@ -11,6 +11,9 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ![Start Page](docs/screenshots/gui-start-page.jpg)
 *Start page: upload chapters, compress files, or go on with what you did last.*
 
+![Profile](docs/screenshots/gui-profile.jpg)
+*Profile: shown once after you sign in. Click your name on the start page to see it again.*
+
 ![Settings](docs/screenshots/gui-settings-themes.jpg)
 *Settings: 15 color themes and window glass. Tokens, compression, proxy and updates are here too.*
 
@@ -20,8 +23,17 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ![Review Before Uploading](docs/screenshots/gui-title-review.jpg)
 *Review: fix titles and numbers for every series and change the upload order.*
 
+![Pick the Pages to Stitch](docs/screenshots/gui-stitch-pages.jpg)
+*Stitch pages: double pages that were cut in two are found for you. Click a page to stitch it to the next one, or a pair to take it apart.*
+
 ![Live Multi-Series Upload Progress](docs/screenshots/gui-upload-progress.jpg)
 *Upload: every chapter has its own progress bar, speed and pause button.*
+
+![Summary of a Paused Upload](docs/screenshots/gui-summary.jpg)
+*Summary: what is uploaded, and what is saved for later.*
+
+![Image Compressor](docs/screenshots/gui-compressor.jpg)
+*Image compressor: make images, comics and videos smaller, or convert them. No account needed.*
 
 ![What's New](docs/screenshots/gui-whats-new.jpg)
 *What's new: the latest release, with the full changelog one click away.*
@@ -47,14 +59,14 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ## Key Features (v3.1.0)
 
 ### Authentication & Anti-Bot Resilience
-- **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. One refused request doesn't stop the upload: it checks your login, slows down and tries again. Tokens are persisted in SQLite (`uploader_state.db`) and shared between the GUI and CLI.
+- **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. One refused request doesn't stop the upload: it checks your login, slows down and tries again. Tokens are saved in SQLite (`uploader_state.db`) and shared between the GUI and CLI. On Windows only your own Windows account can read them, and they are only ever sent to MangaDot.
 - **In-App Browser Login & Optional Auto-Refresh (GUI)**: Self-contained `QtWebEngine` login dialog lets you sign in and pass Cloudflare checks directly inside the app without reading external browser profiles. Enable optional silent session auto-refresh to renew expired in-app sessions mid-upload automatically.
 - **Browser Cookie, CDP & Gecko Debug Login (CLI)**: Automatically reads active MangaDot cookies from Chrome, Firefox, Brave, Edge, Opera, Vivaldi, or Zen, with Chromium CDP mode and isolated Gecko debug-profile login (`-profile -no-remote`) for clearing Cloudflare challenges cleanly.
 - **Proxy & RFC 7807 Classification**: HTTP/SOCKS proxy support with optional TLS bypass (`--proxy-no-verify`), rotating debug HTTP logs (`api_requests.log`), and smart handling of `problem+json` 403 errors (`csrf_origin_missing` retry vs Cloudflare challenge vs 401 session expiry).
 
 ### Multi-Series Queue, Archive Support & Attribution
 - **Drag-and-Drop Multi-Series Queue (GUI)**: Drop a single series folder, a group-subfolder series, or an entire multi-series parent folder onto the Manga Picker. Switch between queued series, check match counts, or reorder upload sequence with the wrapping `SeriesSwitcherBar` (`◀` / `▶` controls).
-- **Broader Archive Support (GUI & CLI)**: Supports `.cbz`, `.cb7`, `.cbr`, `.zip`, `.7z`, and `.rar` archives with magic-byte validation and a 900 MiB per-archive ceiling.
+- **Broader Archive Support (GUI & CLI)**: Supports `.cbz`, `.cb7`, `.cbr`, `.zip`, `.7z`, and `.rar` archives with magic-byte validation and a 900 MiB per-archive ceiling. Damaged archives are reported before the upload.
 - **Bracket Tag & Group Subfolder Attribution**: Assigns scanlator groups automatically from `[Bracket]` tags or group subfolders (e.g., `Solo Leveling/Asura Scans [EN]/`), filters technical tags (`[1080p]`), queries `/api/groups/lookup` (with `filters=off` search fallback), and prompts cleanly for untagged chapters or unresolved folders.
 - **Folder & Per-File Languages**: Reads language tags from subfolder names (`Asura Scans [EN]`, `Asura Scans (French)`, `Asura Scans - es`) or prompts interactively; override individual chapter languages or scanlator credits during review.
 - **Skip Existing, Auto Volume Cover & Spread Stitching**: Pre-checks published, pending, and queued numbers on MangaDot (`--skip-existing`), auto-uploads page 1 as volume cover (`--volume-cover`), and enables double-page spread stitching (`--stitch-spreads`). In the GUI you can see every page first and pick which ones are stitched.
@@ -62,6 +74,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ### Review, Upload Engine & Compression
 - **Pre-Upload Title & Number Review**: Sortable/editable chapter table (GUI) and interactive review menu (CLI) with live bulk find-and-replace previews, range syntax (`103-108,110,115-117`), duplicate-number highlights, and homoglyph normalization for Cyrillic/Greek look-alikes.
 - **20MB Native TUS Resumable Engine & Rate Limiters**: Streams 20MB chunks with `HEAD /api/tus/{id}` offset recovery, byte-exact crash-safe resume (saving continuously during uploads and atomically tracking multi-series queues), shared `ReadRateLimiter` (`<= 30 rps`) + `WriteRateLimiter`, paced background `/complete`, and optional batched post-complete `/api/uploads/mine` verification.
+- **Pause, Resume & Several Windows**: Pause an upload or a single chapter and go on later, even after a crash or an expired login. In the GUI every window saves its own upload (Ctrl+N opens another one), and the start page offers to resume it. A chapter that you changed in the meantime starts over, so old and new pages are never mixed.
 - **MangaDot Compression (on by default)**: Before a chapter is uploaded, its pages go through MangaDot's own image settings (WebP quality 82, lossless for black and white). Pages that are already WebP or AVIF are only compressed losslessly. Pages or chapters that wouldn't get smaller are uploaded as they are, and your files are never changed. `.cbr`, `.rar`, `.cb7` and `.7z` are included when 7-Zip is installed, and are sent as `.cbz`. Turn it off in Settings -> Compression or with `--no-mangadot-compression`.
 - **Image Compressor & Converter**: Shrink any image, comic, video or folder without logging in, or convert images from any format to any other. Lossless, "looks the same", your own quality or a target file size. Crop, turn, mirror, stretch or smart resize, cut double pages in two, compare before and after side by side, and see what you have saved so far. Videos need [ffmpeg](https://ffmpeg.org/) (`winget install Gyan.FFmpeg`). Open it from Settings, with `Image Compressor.bat`, or with `--compress` in the CLI.
 - **MangaBaka Integration**: Search MangaBaka or paste a MangaBaka series link to prefill metadata and cover art and create missing manga titles directly on MangaDot.
@@ -77,7 +90,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 - **SQLite WAL Persistence**: History (`upload_history.db`), app state/tokens/paused uploads (`uploader_state.db`), and reminders (`series_reminders.db`) live in SQLite WAL databases under `%LOCALAPPDATA%\MangaDotUploader\cache` (Windows) with automatic one-time migration from legacy `.json` files.
 - **Saved Choices**: The manga picker and review screen remember what you picked last time (type, language, threads, naming mode, verification, spread stitching and its preview).
 - **In-App Updates & What's New**: Tells you when a new version is out and can install it for you. What's new above `My uploads` shows the latest release and the full changelog.
-- **Clear Cache**: Settings -> Updates and data -> Clear cache. Pick what to remove: temporary files, paused upload, upload history, reminders, settings or saved logins.
+- **Clear Cache**: Settings -> Updates and data -> Clear cache. Pick what to remove: temporary files, paused uploads, upload history, reminders, settings or saved logins.
 
 ### CLI-Specific Features
 - **Rich Terminal Dashboard**: Live multi-bar progress display, animated spinners, real-time speed/ETA meters, and optional inline cover art via `chafa`.
@@ -142,7 +155,7 @@ This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` +
 2. **Start page**: Click **Upload chapters** or drop a folder on it. **Preview without uploading** shows how your files are read without an account. Themes, tokens, proxy and compression are under **Settings**.
 3. **Sign in**: Happens by itself with a saved Upload Token. The first time, add one (`mdot_...`) or click **Sign in with In-App Browser**.
 4. **Manga Picker**: Browse or drag & drop a series folder (or a multi-series parent folder), match each queued series on MangaDot (or create via MangaBaka), and configure chapter naming + spread stitching / volume cover / skip-existing options.
-5. **Attribution -> Subset -> Review -> Upload -> Summary**: Assign group folders or `[Bracket]` tags, optionally filter chapter ranges, clean titles/numbers in the review grid, and upload sequentially across your queued series.
+5. **Attribution -> Subset -> Review -> Upload -> Summary**: Assign group folders or `[Bracket]` tags, optionally filter chapter ranges, clean titles/numbers in the review grid, pick the double pages to stitch if you want, and upload sequentially across your queued series. If you pause, resume from the start page.
 
 ### Uploading Several Groups at Once
 
