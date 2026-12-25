@@ -1,6 +1,6 @@
 # MangaDot Uploader: Desktop GUI (`app_bundle`)
 
-Modular PySide6 desktop GUI for MangaDot Uploader **v3.1.0**.
+Modular PySide6 desktop GUI for MangaDot Uploader **v3.2.0**.
 
 ## Setup & Running
 

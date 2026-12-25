@@ -1,4 +1,4 @@
-# MangaDot Uploader (v3.1.0)
+# MangaDot Uploader (v3.2.0)
 
 A multi-threaded batch uploader for [MangaDot.net](https://mangadot.net), available as a **PySide6 desktop GUI application** (`app_bundle/`) and an **interactive terminal CLI** (`mangadot.py`).
 
@@ -56,7 +56,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 | **Multi-Series** | Drag-and-drop multi-series parent folders with queue bar & reorder arrows | `--library DIR` interactive picker + single-series batch flow |
 | **Storage** | SQLite WAL databases in `%LOCALAPPDATA%\MangaDotUploader\cache` | Shared `uploader_state.db` tokens + `~/.mangadot_*.json` CLI state |
 
-## Key Features (v3.1.0)
+## Key Features (v3.2.0)
 
 ### Authentication & Anti-Bot Resilience
 - **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. One refused request doesn't stop the upload: it checks your login, slows down and tries again. Tokens are saved in SQLite (`uploader_state.db`) and shared between the GUI and CLI. On Windows only your own Windows account can read them, and they are only ever sent to MangaDot.

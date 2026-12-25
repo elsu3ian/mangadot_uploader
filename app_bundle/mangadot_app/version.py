@@ -4,7 +4,7 @@ tools/release.py refuses to build a release when the git tag, this constant,
 mangadot.py's __version__ and CHANGELOG.md do not agree.
 """
 
-__version__ = "3.1.0"
+__version__ = "3.2.0"
 
 REPO_URL = "https://github.com/elsu3ian/mangadot_uploader"
 RELEASES_URL = REPO_URL + "/releases"

@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [3.2.0] - 2026-12-25
 
 ### Added
 - **Start Page (GUI):** The app opens on a start page instead of the Settings window. Upload chapters, compress or convert files, resume a paused upload and see what you uploaded last. You can drop a folder on it to start right away.
