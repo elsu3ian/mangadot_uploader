@@ -1,6 +1,6 @@
 # MangaDot Uploader: Desktop GUI (`app_bundle`)
 
-Modular PySide6 desktop GUI for MangaDot Uploader **v3.2.0**.
+Modular PySide6 desktop GUI for MangaDot Uploader **v3.2.1**.
 
 ## Setup & Running
 
@@ -11,7 +11,7 @@ python main.py
 ```
 
 ### Building a Standalone Windows `.exe`
-Run `build_exe.bat` inside this folder. It provisions an isolated `.venv-build`, installs `requirements.txt` + `pyinstaller`, and builds `dist\MangaDot Uploader.exe` from `MangaDot Uploader.spec` (collecting `PySide6.QtWebEngineCore`, `PySide6.QtWebEngineWidgets`, `PySide6.QtSvg`, `PySide6.QtSvgWidgets`, `PySide6.QtNetwork`, `mangadot_app/assets`, `oxipng`, and `mozjpeg_lossless_optimization`).
+Run `build_exe.bat` inside this folder. It provisions an isolated `.venv-build`, installs `requirements.txt` + `PySide6` + `pyinstaller`, and builds `dist\MangaDot Uploader.exe` from `MangaDot Uploader.spec` (collecting `PySide6.QtWebEngineCore`, `PySide6.QtWebEngineWidgets`, `PySide6.QtSvg`, `PySide6.QtSvgWidgets`, `PySide6.QtNetwork`, `mangadot_app/assets`, `oxipng`, and `mozjpeg_lossless_optimization`).
 
 ## Runtime Data Location
 All persistent GUI state lives in the per-user app-data directory (`%LOCALAPPDATA%\MangaDotUploader\cache` on Windows; `$XDG_DATA_HOME/MangaDotUploader/cache` or `~/.local/share/MangaDotUploader/cache` on Linux; `~/Library/Application Support/MangaDotUploader/cache` on macOS) in SQLite WAL databases with automatic one-time migration from legacy `.json` files:
@@ -35,6 +35,7 @@ The update tests also need `pip install cryptography`. For headless/CI environme
   - `theme.py` (glass QSS + 15 live themes + Unicode font registration), `glass.py` (see-through windows on Windows 11), `widgets.py` (`Card`, `FlowLayout`, `SeriesSwitcherBar`, `StatCard`, `rotating_glyph_frames`, etc.)
   - `home_page.py` (the start page), `profile_page.py` (your MangaDot profile after signing in), `settings_dialog.py` (Settings: Account, Appearance, Compression, Network, Updates and data), `clear_cache_dialog.py`, `compressor_window.py` (also an app of its own, `compressor_app.py`), `compressor_dialogs.py`, `stitch_dialog.py` (pick the pages to stitch)
   - `login_screen.py` & `web_login_dialog.py` (Upload Token primary auth + In-App `QtWebEngine` login & silent session refresh)
+  - `browser_setup.py` & `../browser_part.py` (download the browser for that login when it is first needed)
   - `picker_screen.py` & `multi_step_hosts.py` (single/multi-series folder browsing & drag-and-drop, MangaBaka creation, multi-series wizard hosts)
   - `group_config_dialog.py`, `folder_language_dialog.py`, `subset_picker_screen.py`, `title_review_screen.py`
   - `upload_progress_screen.py`, `summary_screen.py`

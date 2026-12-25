@@ -4,8 +4,9 @@
 :: It looks in "runtime", ".venv" and then at the Python of this PC. When none of
 :: them has everything, all of it is installed into "runtime", without asking and
 :: without changing the PC's own Python. Ends with an error if that fails too.
+:: The browser for the in-app sign-in is not checked: the app downloads it when it is needed.
 
-set "NEED=PySide6.QtWebEngineWidgets PySide6.QtSvg requests websocket PIL mozjpeg_lossless_optimization"
+set "NEED=PySide6.QtWidgets PySide6.QtSvg requests websocket PIL mozjpeg_lossless_optimization"
 if /i "%~1"=="compressor" set "NEED=PySide6.QtWidgets PySide6.QtSvg requests PIL mozjpeg_lossless_optimization"
 if /i "%~1"=="cli" set "NEED=requests rookiepy questionary rich websocket PIL"
 :: pyoxipng makes PNG pages smaller. There is none for Python 3.14 yet, and the apps work without it.

@@ -413,7 +413,7 @@ class Helper:
             wait_for_exit(pid, max(0, deadline - time.monotonic()))
 
     def _pip(self, folder, names):
-        command = [self.plan["python"], "-m", "pip", "install", "--no-input",
+        command = [self.plan["python"], "-m", "pip", "install", "--no-input", "--no-cache-dir",
                    "--disable-pip-version-check", "--no-warn-script-location"]
         for name in names:
             command += ["-r", str(Path(folder) / name)]

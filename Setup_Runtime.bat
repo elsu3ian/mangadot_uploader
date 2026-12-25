@@ -109,7 +109,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
     "(New-Object System.Net.WebClient).DownloadFile('https://bootstrap.pypa.io/get-pip.py', $env:GET_PIP);"
 
-"%RUNTIME_DIR%\python.exe" "%GET_PIP%" --no-warn-script-location
+"%RUNTIME_DIR%\python.exe" "%GET_PIP%" --no-cache-dir --no-warn-script-location
 del "%GET_PIP%" >nul 2>&1
 
 set "TARGET_PY=%RUNTIME_DIR%\python.exe"
@@ -121,10 +121,10 @@ echo   Installing / Upgrading Dependencies
 echo ============================================================
 echo [*] Target Python: %TARGET_PY%
 echo [*] Upgrading pip...
-"%TARGET_PY%" -m pip install --upgrade pip --no-warn-script-location
+"%TARGET_PY%" -m pip install --upgrade pip --no-cache-dir --no-warn-script-location
 
 echo [*] Installing MangaDot requirements (GUI and CLI)...
-"%TARGET_PY%" -m pip install -r requirements.txt -r app_bundle\requirements.txt --no-warn-script-location
+"%TARGET_PY%" -m pip install -r requirements.txt -r app_bundle\requirements.txt --no-cache-dir --no-warn-script-location
 
 if errorlevel 1 (
     echo.

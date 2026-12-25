@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.2.1] - 2026-12-25
+
+### Changed
+- **Smaller Install (GUI):** A new install takes about 300 MB instead of 1 GB, and downloads about 110 MB instead of 270. Most of it was the browser for signing in without an Upload Token. The app offers to download it (169 MB) the first time you click Sign in with In-App Browser. If you have it already, nothing changes.
+  - The packages are not kept a second time in pip's cache anymore.
+
 ## [3.2.0] - 2026-12-25
 
 ### Added

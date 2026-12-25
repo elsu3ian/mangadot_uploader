@@ -1,4 +1,4 @@
-# MangaDot Uploader (v3.2.0)
+# MangaDot Uploader (v3.2.1)
 
 A multi-threaded batch uploader for [MangaDot.net](https://mangadot.net), available as a **PySide6 desktop GUI application** (`app_bundle/`) and an **interactive terminal CLI** (`mangadot.py`).
 
@@ -56,7 +56,7 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 | **Multi-Series** | Drag-and-drop multi-series parent folders with queue bar & reorder arrows | `--library DIR` interactive picker + single-series batch flow |
 | **Storage** | SQLite WAL databases in `%LOCALAPPDATA%\MangaDotUploader\cache` | Shared `uploader_state.db` tokens + `~/.mangadot_*.json` CLI state |
 
-## Key Features (v3.2.0)
+## Key Features (v3.2.1)
 
 ### Authentication & Anti-Bot Resilience
 - **Upload Token Primary Auth (GUI & CLI)**: Create named MangaDot Upload Tokens (`mdot_...`) with unlimited saved accounts, masked log/UI rendering, live verification, and mid-upload 401/403 recovery prompts. One refused request doesn't stop the upload: it checks your login, slows down and tries again. Tokens are saved in SQLite (`uploader_state.db`) and shared between the GUI and CLI. On Windows only your own Windows account can read them, and they are only ever sent to MangaDot.
@@ -111,7 +111,8 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 ### 1. 1-Click Windows Setup (No Python Required)
 1. Clone or download this repository.
 2. Double-click **`Start MangaDot GUI.bat`** (GUI) or **`Run MangaDot Uploader.bat`** (CLI), or run **`Setup_Runtime.bat`** directly.
-3. The launchers first look for Python 3.12+ and every package on your PC. If it is all there, the app just opens. If anything is missing, a portable Python with all packages is installed into `runtime/`, once and without asking. Your PC's own Python isn't changed.
+3. The launchers first look for Python 3.12+ and every package on your PC. If it is all there, the app just opens. If anything is missing, a portable Python with all packages is installed into `runtime/`, once and without asking (about 110 MB to download, 300 MB on disk). Your PC's own Python isn't changed.
+4. The browser for **Sign in with In-App Browser** is not part of that. The app offers to download it (169 MB, 460 MB on disk) the first time you use it. With an Upload Token you never need it.
 
 #### Updates
 
@@ -132,6 +133,9 @@ pip install -r requirements.txt
 
 # Both GUI and CLI:
 pip install -r requirements.txt -r app_bundle/requirements.txt
+
+# The same with the in-app sign-in browser:
+pip install -r requirements.txt -r app_bundle/requirements.txt PySide6
 ```
 > **Tip:** With [uv](https://docs.astral.sh/uv/), run `uv run mangadot.py` with zero manual environment setup.
 
@@ -146,7 +150,7 @@ If you want a single-file GUI executable without distributing Python:
 cd app_bundle
 build_exe.bat
 ```
-This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` + `pyinstaller`, and builds `app_bundle\dist\MangaDot Uploader.exe` using `MangaDot Uploader.spec` (including `PySide6.QtWebEngineCore`/`QtWebEngineWidgets`, `QtSvg`, `oxipng`, and `mozjpeg_lossless_optimization`).
+This creates an isolated `.venv-build`, installs `app_bundle\requirements.txt` + `PySide6` + `pyinstaller`, and builds `app_bundle\dist\MangaDot Uploader.exe` using `MangaDot Uploader.spec` (including `PySide6.QtWebEngineCore`/`QtWebEngineWidgets`, `QtSvg`, `oxipng`, and `mozjpeg_lossless_optimization`).
 
 ## Usage Overview
 

@@ -10,7 +10,8 @@ if not exist ".venv-build\Scripts\activate.bat" (
 call ".venv-build\Scripts\activate.bat" || goto :fail
 
 python -m pip install --upgrade pip || goto :fail
-pip install -r requirements.txt pyinstaller || goto :fail
+rem PySide6 adds the sign-in browser, which the .exe can't download later.
+pip install -r requirements.txt PySide6 pyinstaller || goto :fail
 
 pyinstaller --noconfirm --clean "MangaDot Uploader.spec" || goto :fail
 

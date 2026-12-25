@@ -6,6 +6,7 @@ QtWebEngine modules are imported lazily so headless tests and token-only
 sessions never initialize Chromium unless explicitly invoked.
 """
 import logging
+import sys
 from urllib.parse import urlparse
 
 import requests
@@ -21,10 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from .. import auth
+from .. import browser_part
 from .. import config as config_mod
 from .. import tokens
 from .. import util
-from . import theme, workers
+from . import browser_setup, theme, workers
 from .theme import Color
 from .widgets import action_button, glyph_label
 
@@ -54,6 +56,8 @@ def _is_valid(obj) -> bool:
 
 def _import_webengine():
     """Lazy-import QtWebEngine classes; returns (View, Page, Profile) or Nones."""
+    if "PySide6.QtWebEngineWidgets" not in sys.modules and not browser_part.is_complete():
+        return None, None, None
     try:
         from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
         from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -622,7 +626,11 @@ def authenticate_with_webengine(req_session, parent=None, status_callback=None, 
     Returns (winner_dict, status_reason). Shared by LoginScreen and mid-upload recovery.
     """
     if not is_webengine_available():
-        return None, "QtWebEngine is unavailable in this environment; use an Upload Token."
+        reason = browser_setup.offer(req_session, parent)
+        if reason:
+            return None, reason
+        if not is_webengine_available():
+            return None, "The sign-in browser is installed. Close the uploader and open it again to use it."
 
     tokens.clear_bearer_from_session(req_session)
     app = QApplication.instance()

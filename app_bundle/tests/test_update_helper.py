@@ -310,6 +310,7 @@ class FindPythonTest(unittest.TestCase):
             self.assertEqual(self.run_finder(pc=(package,)), ("runtime", "--runtime"), package)
         self.assertEqual(self.run_finder("cli", pc=("rookiepy",)), ("runtime", "--runtime"))
         self.assertEqual(self.run_finder("cli", pc=("PySide6", "oxipng")), ("py -3.12", ""))
+        self.assertEqual(self.run_finder(pc=("PySide6.QtWebEngineWidgets",)), ("py -3.12", ""))
         self.assertEqual(self.run_finder("compressor", pc=("PySide6.QtWebEngineWidgets", "websocket")), ("py -3.12", ""))
 
     def test_no_internet(self):

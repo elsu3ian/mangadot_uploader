@@ -12,8 +12,10 @@
 # ///
 """
 ==============================================================================
-🚀 MANGADOT UPLOADER v3.2.0: ADVANCED FEATURES & USAGE
+🚀 MANGADOT UPLOADER v3.2.1: ADVANCED FEATURES & USAGE
 ==============================================================================
+[v3.2.1: A new install is much smaller. See CHANGELOG.md.]
+
 [v3.2.0: MangaDot's own image compression before every upload, a compressor
   for images, comics and videos (--compress), broken pages are named before
   the upload, and many fixes for paused and interrupted uploads.
@@ -227,7 +229,7 @@ if "--refresh-uv-cache" in sys.argv:
 # ⚙️  DEPENDENCY CHECK
 # ==============================================================================
 
-__version__ = "3.2.0"  # keep equal to app_bundle/mangadot_app/version.py (a test checks this)
+__version__ = "3.2.1"  # keep equal to app_bundle/mangadot_app/version.py (a test checks this)
 APP_RELEASES_URL = "https://github.com/elsu3ian/mangadot_uploader/releases"
 
 REQUIRED_PACKAGES = {
