@@ -378,7 +378,7 @@ class SettingsDialog(QDialog):
     def _build_updates_page(self, layout):
         box = self._group(layout, "Updates")
         self.update_check_checkbox = self._checkbox(
-            "Check for new versions once a day", updates.checks_enabled(), updates.set_checks_enabled,
+            "Check for new versions when the uploader opens", updates.checks_enabled(), updates.set_checks_enabled,
             "Asks GitHub for the newest version. No account or upload data is sent.")
         box.addWidget(self.update_check_checkbox)
         row = QHBoxLayout()

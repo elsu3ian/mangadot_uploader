@@ -5,7 +5,6 @@ import io
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -178,13 +177,17 @@ class CliNoticeTest(unittest.TestCase):
             cli._notify_new_version(*args)
         return out.getvalue()
 
-    def test_one_line_once_a_day_check(self):
+    def test_one_line_and_a_check_at_every_start(self):
         self.server.publish(Signer(), "99.1.0", b"zip")
         text = self.notice()
         self.assertEqual(text.count("\n"), 1)
         self.assertIn("MangaDot Uploader 99.1.0 is available", text)
         self.assertEqual(self.notice(), text)
-        self.assertEqual(len(self.server.requests), 1)
+        self.assertEqual(len(self.server.requests), 2)
+        self.server.publish(Signer(), "99.2.0", b"zip")
+        self.assertIn("99.2.0", self.notice())                          # the next start already sees it
+        self.server.files.clear()
+        self.assertIn("99.2.0", self.notice())
         self.assertNotIn("Authorization", self.server.requests[0][1])
 
     def test_silent_when_current_offline_damaged_or_switched_off(self):
@@ -200,7 +203,6 @@ class CliNoticeTest(unittest.TestCase):
             self.assertEqual(self.notice(), "")
         self.server.close()
         self.assertEqual(self.notice(), "")
-        self.assertAlmostEqual(self.config["app_update_checked"], time.time(), delta=60)
 
     def test_uses_the_proxy(self):
         proxy = ReleaseServer()

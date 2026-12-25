@@ -51,6 +51,7 @@ All notable changes to this project will be documented in this file.
 - **CLI Optimizer:** `--optimize` and `--optimize-only` use the new compressor, so PNG and WebP pages can come out smaller than before.
 - **Saved Uploads (GUI):** Every window saves its own upload, also when you open the program twice. The start page offers the newest one that no window has open.
 - **Upload Tokens (GUI & CLI):** On Windows, saved tokens can only be read by your own Windows account. Older versions of the uploader on the same PC can't read them any more, so add your token there again if you still use one.
+- **Update Check (GUI & CLI):** The uploader looks for a new version every time you open it, not once a day.
 - **Compressor Output (GUI & CLI):** A `compressed` folder is never taken for a scanlator group.
 
 ### Removed

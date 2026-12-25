@@ -115,10 +115,10 @@ Both frontends authenticate cleanly with MangaDot Upload Tokens (plus an In-App 
 
 #### Updates
 
-The GUI checks for a new version once a day and shows a banner when there is one. Click **Update and restart** and it does the rest. If the new version doesn't start, the old one comes back.
+The GUI checks for a new version every time you open it and shows a banner when there is one. Click **Update and restart** and it does the rest. If the new version doesn't start, the old one comes back.
 
 - Your chapters, settings, `runtime/`, `.venv/` and your own files are not touched. The old program files are kept in `.update\backup`, and the log is in `.update\helper.log`.
-- You can check by hand or turn off the daily check in Settings -> Updates and data. No token, cookie or account data is sent, and it uses the proxy you entered.
+- You can check by hand or turn off the automatic check in Settings -> Updates and data. No token, cookie or account data is sent, and it uses the proxy you entered.
 - If you cloned with git, use `git pull`. `.exe` builds only show a link to the new version.
 - 3.0.0 and older don't have the updater. Download 3.1.0 or newer by hand once.
 

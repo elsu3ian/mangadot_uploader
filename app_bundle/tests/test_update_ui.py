@@ -146,6 +146,20 @@ class UpdateUiTest(unittest.TestCase):
             check.assert_called()
         self.assertFalse(banner.isHidden())
 
+    def test_checks_once_each_time_the_app_is_opened(self):
+        updates.remember_proxy_use(None)
+        with patch.object(updates, "check", return_value=None) as check:
+            for opened in (1, 2, 3):                        # right after each other, on the same day
+                app = self.new_controller()
+                app.start()
+                self.wait(lambda: not app.checking)
+                app.settings_confirmed(None, False)         # signing in does not ask again
+                self.assertFalse(app.checking)
+                self.assertEqual(check.call_count, opened)
+            updates.set_checks_enabled(False)
+            self.new_controller().start()
+            self.assertEqual(check.call_count, 3)
+
     def test_switch_in_settings(self):
         dialog = self.settings()
         dialog.update_check_checkbox.setChecked(False)

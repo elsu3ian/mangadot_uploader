@@ -163,7 +163,6 @@ class NetworkTest(TempConfigTest):
         self.server.close()
         with self.assertRaisesRegex(updates.UpdateError, "Could not reach GitHub"):
             updates.check()
-        self.assertFalse(updates.check_is_due())
 
     def test_release_without_update_information(self):
         with self.assertRaisesRegex(updates.UpdateError, "no update information"):
@@ -302,19 +301,11 @@ class UnpackTest(TempConfigTest):
 
 
 class PreferencesTest(TempConfigTest):
-    def test_at_most_one_check_a_day(self):
-        now = time.time()
-        self.assertTrue(updates.check_is_due())
-        updates._update_prefs(update_last_check=now)
-        self.assertFalse(updates.check_is_due(now + 23 * 3600))
-        self.assertTrue(updates.check_is_due(now + 25 * 3600))
-        self.assertTrue(updates.check_is_due(now - 60), "a clock that was set back must not block checks")
-
     def test_switched_off(self):
         updates.set_checks_enabled(False)
-        self.assertFalse(updates.check_is_due())
+        self.assertFalse(updates.checks_enabled())
         updates.set_checks_enabled(True)
-        self.assertTrue(updates.check_is_due())
+        self.assertTrue(updates.checks_enabled())
 
     def test_skip_and_later(self):
         info = updates.UpdateInfo("3.1.0")

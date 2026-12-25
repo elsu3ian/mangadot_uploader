@@ -39,7 +39,6 @@ MANIFEST_NAME = "latest.json"
 SCHEMA = 1
 PROGRAM_FILES_LIST = "app_bundle/program_files.json"
 
-CHECK_INTERVAL = 24 * 3600
 SNOOZE = 24 * 3600
 MAX_MANIFEST_BYTES = 512 * 1024
 MAX_ZIP_BYTES = 200 * 1024 * 1024
@@ -183,8 +182,6 @@ def fetch_manifest(proxy_url=None, proxy_no_verify=False) -> UpdateInfo:
 
 def check(proxy_url=None, proxy_no_verify=False, current=None):
     """The newest version when it is newer than this one, else None. Raises UpdateError."""
-    now = time.time()
-    _update_prefs(update_last_check=now)        # also after a failure: offline must not mean "retry every start"
     info = fetch_manifest(proxy_url, proxy_no_verify)
     if not is_newer(info.version, current or version.__version__):
         _update_prefs(update_cached_manifest=None)
@@ -406,14 +403,6 @@ def checks_enabled() -> bool:
 
 def set_checks_enabled(enabled):
     _update_prefs(update_check_enabled=bool(enabled))
-
-
-def check_is_due(now=None) -> bool:
-    if not checks_enabled():
-        return False
-    last = config_mod.load_config().get("update_last_check")
-    now = time.time() if now is None else now
-    return not isinstance(last, (int, float)) or not 0 <= now - last < CHECK_INTERVAL
 
 
 def skip(new_version):

@@ -3871,30 +3871,27 @@ def _mangadot_compression_on():
     return bool(chosen) if chosen is not None else _gui_setting("mangadot_compression", True)
 
 def _notify_new_version(proxy=None, proxy_no_verify=False):
-    """One line when a newer MangaDot Uploader is out. Asks GitHub at most once a
-    day, sends no token, cookie or saved login, and stays silent on any problem.
+    """One line when a newer MangaDot Uploader is out. Asks GitHub at every
+    start, sends no token, cookie or saved login, and stays silent on any problem.
     Only a plain version number is taken from the answer, so nothing else in it
     can reach the terminal (the GUI's updater is what verifies the signature)."""
     if not _app_update_checks_enabled():
         return
-    cfg = load_config()
-    now = time.time()
-    last = cfg.get("app_update_checked")
-    if not isinstance(last, (int, float)) or not 0 <= now - last < 24 * 3600:
-        try:
-            session = requests.Session()
-            session.trust_env = False  # no .netrc login; the system proxy is applied below instead
-            url = f"{APP_RELEASES_URL}/latest/download/latest.json"
-            proxies = {"http": proxy, "https": proxy} if proxy else requests.utils.get_environ_proxies(url)
-            resp = session.get(url, proxies=proxies, timeout=3, verify=not (proxy and proxy_no_verify),
-                               headers={"User-Agent": "MangaDot-Uploader"})
-            if resp.status_code == 200:
-                cfg["app_update_latest"] = str(json.loads(resp.json()["signed"])["version"])[:20]
-        except Exception as e:
-            logging.debug("_notify_new_version: %s", type(e).__name__)
-        cfg["app_update_checked"] = now
-        save_config(cfg)
-    latest = str(cfg.get("app_update_latest") or "")
+    latest = str(load_config().get("app_update_latest") or "")     # what an earlier start found, for when this fails
+    try:
+        session = requests.Session()
+        session.trust_env = False  # no .netrc login; the system proxy is applied below instead
+        url = f"{APP_RELEASES_URL}/latest/download/latest.json"
+        proxies = {"http": proxy, "https": proxy} if proxy else requests.utils.get_environ_proxies(url)
+        resp = session.get(url, proxies=proxies, timeout=3, verify=not (proxy and proxy_no_verify),
+                           headers={"User-Agent": "MangaDot-Uploader"})
+        if resp.status_code == 200:
+            found = str(json.loads(resp.json()["signed"])["version"])[:20]
+            if found != latest:
+                latest = found
+                save_config({**load_config(), "app_update_latest": found})
+    except Exception as e:
+        logging.debug("_notify_new_version: %s", type(e).__name__)
     if re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){2}", latest) and _version_lt(__version__, latest):
         print(f"  MangaDot Uploader {latest} is available (you have {__version__}): {APP_RELEASES_URL}/latest")
 

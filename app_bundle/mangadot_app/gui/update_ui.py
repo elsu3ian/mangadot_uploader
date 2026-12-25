@@ -91,6 +91,7 @@ class UpdateController(QObject):
         self.message = ""
         self.progress = 0
         self.checking = False
+        self._checked = False                   # the automatic check runs once each time the app is opened
         self._hidden = False
         self._plan = None
         self._worker = None
@@ -115,7 +116,8 @@ class UpdateController(QObject):
         self._automatic_check()
 
     def _automatic_check(self):
-        if not self.checking and updates.check_is_due():
+        if not self.checking and not self._checked and updates.checks_enabled():
+            self._checked = True
             self._run_check(self._on_automatic_result)
 
     def check_now(self, proxy_url=None, proxy_no_verify=False):
@@ -134,6 +136,7 @@ class UpdateController(QObject):
         info, error = result
         if error:
             logger.info("updates: %s", error)       # offline and similar: say nothing
+            self._checked = False
             return
         if self.state in (IDLE, AVAILABLE):
             self._offer(info)
